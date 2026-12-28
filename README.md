@@ -4,15 +4,17 @@
 
 ## 快速启动
 
-需要 [Conda](https://docs.conda.io/)（如 Miniforge / Anaconda）和 DeepSeek API Key。
+需要 Python 3.11+、Conda（如 Miniforge / Anaconda）和 DeepSeek API Key。
 
 ```bash
+# 使用你已有的 conda 环境
+conda activate <你的环境名>
+pip install -r requirements.txt
+
 export DEEPSEEK_API_KEY="你的 DeepSeek API Key"
 # 可选：指定模型，默认 deepseek-chat
 # export MODEL="deepseek-chat"
 
-conda env create -f environment.yml
-conda activate nanocode-web
 uvicorn web_server:app --host 127.0.0.1 --port 8001
 ```
 
