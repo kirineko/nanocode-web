@@ -1,0 +1,208 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>nanocode · Agent Trace</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0b0e14; --panel: #111620; --panel2: #161d2b; --border: #242e40;
+      --text: #e7edf7; --muted: #8d9bb0; --cyan: #5eead4; --blue: #7dd3fc;
+      --green: #86efac; --red: #fca5a5; --amber: #fcd34d;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: radial-gradient(circle at 15% 0%, #17253b 0, transparent 35%), var(--bg); color: var(--text); font: 14px/1.6 Inter, ui-sans-serif, system-ui, -apple-system, "PingFang SC", sans-serif; height: 100vh; display: flex; flex-direction: column; }
+    header { padding: 14px 24px; border-bottom: 1px solid var(--border); background: rgba(11,14,20,.85); backdrop-filter: blur(12px); display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+    .brand { display: flex; align-items: center; gap: 12px; font-weight: 750; font-size: 18px; letter-spacing: -.3px; }
+    .logo { width: 34px; height: 34px; border-radius: 10px; display: grid; place-items: center; background: linear-gradient(135deg, var(--cyan), #38bdf8); color: #082f2b; font-family: monospace; font-size: 16px; }
+    .badge { font: 12px/1 monospace; color: var(--cyan); background: rgba(94,234,212,.1); border: 1px solid rgba(94,234,212,.25); padding: 5px 8px; border-radius: 999px; }
+    .meta { color: var(--muted); font-size: 12px; display: flex; align-items: center; gap: 14px; flex-wrap: wrap; justify-content: flex-end; }
+    .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 6px; background: var(--amber); }
+    .dot.ok { background: var(--green); }
+    button { font: inherit; cursor: pointer; }
+    .ghost { background: transparent; color: var(--muted); border: 1px solid var(--border); border-radius: 8px; padding: 6px 12px; }
+    .ghost:hover { color: var(--text); border-color: var(--muted); }
+    main { flex: 1; overflow-y: auto; padding: 28px 20px 20px; }
+    .stream { max-width: 920px; margin: 0 auto; }
+    .welcome { border: 1px dashed var(--border); border-radius: 16px; padding: 30px; text-align: center; color: var(--muted); margin-top: 5vh; background: rgba(17,22,32,.55); }
+    .welcome h1 { color: var(--text); font-size: 25px; margin: 0 0 8px; }
+    .examples { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; margin-top: 22px; }
+    .chip { color: var(--blue); background: var(--panel2); border: 1px solid var(--border); padding: 8px 12px; border-radius: 10px; text-align: left; }
+    .chip:hover { border-color: var(--blue); }
+    .row { margin: 0 0 18px; animation: in .18s ease-out; }
+    @keyframes in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+    .user { margin-left: auto; max-width: 78%; width: fit-content; background: #1d2c42; border: 1px solid #2d4363; padding: 11px 16px; border-radius: 14px 14px 3px 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
+    .ai { background: rgba(17,22,32,.9); border: 1px solid var(--border); border-left: 3px solid var(--cyan); border-radius: 10px; padding: 13px 16px; }
+    .label { font-size: 11px; text-transform: uppercase; letter-spacing: .1em; color: var(--muted); margin-bottom: 7px; font-weight: 700; }
+    .ai-body { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.7; }
+    .ai-body code { background: #1b2433; padding: 2px 5px; border-radius: 4px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; }
+    .ai-body pre { background: #0b0f17; border: 1px solid var(--border); border-radius: 8px; padding: 12px; overflow: auto; }
+    .ai-body pre code { background: none; padding: 0; }
+    .tool { border: 1px solid var(--border); border-radius: 11px; background: #0e131c; overflow: hidden; }
+    .tool-head { display: flex; align-items: center; justify-content: space-between; padding: 9px 13px; background: var(--panel2); border-bottom: 1px solid var(--border); font-size: 12px; }
+    .tool-name { color: var(--green); font-family: ui-monospace, Menlo, monospace; font-weight: 700; }
+    .status { color: var(--amber); }
+    .status.done { color: var(--green); }
+    .cmd { padding: 10px 14px; font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--blue); background: #0b1018; border-bottom: 1px solid var(--border); white-space: pre-wrap; overflow-wrap: anywhere; }
+    .term { margin: 0; padding: 10px 14px; max-height: 360px; overflow: auto; font: 12.5px/1.55 ui-monospace, SFMono-Regular, Menlo, monospace; color: #cbd5e1; white-space: pre-wrap; overflow-wrap: anywhere; }
+    .term:empty::before { content: "等待命令输出…"; color: #64748b; }
+    details { border-top: 1px solid var(--border); padding: 7px 14px; color: var(--muted); font-size: 12px; }
+    details pre { margin: 8px 0 2px; white-space: pre-wrap; word-break: break-all; color: #cbd5e1; font-family: ui-monospace, monospace; }
+    .error { border: 1px solid rgba(252,165,165,.35); background: rgba(127,29,29,.18); color: var(--red); padding: 12px 15px; border-radius: 10px; white-space: pre-wrap; }
+    .notice { color: var(--amber); font-size: 13px; padding: 4px 0; }
+    footer { border-top: 1px solid var(--border); background: rgba(11,14,20,.95); padding: 12px 20px 14px; }
+    .composer { max-width: 920px; margin: auto; background: var(--panel); border: 1px solid var(--border); border-radius: 13px; padding: 10px 12px; display: flex; align-items: flex-end; gap: 10px; box-shadow: 0 10px 30px rgba(0,0,0,.2); }
+    .composer:focus-within { border-color: #3b6b78; }
+    textarea { flex: 1; resize: none; border: 0; outline: 0; background: transparent; color: var(--text); font: inherit; line-height: 1.5; max-height: 180px; min-height: 25px; padding: 3px 4px; }
+    .send { border: 0; border-radius: 9px; padding: 8px 16px; font-weight: 700; background: var(--cyan); color: #062c2a; min-width: 76px; }
+    .send.stop { background: var(--red); color: #3b0707; }
+    .hint { max-width: 920px; margin: 6px auto 0; color: #68778d; font-size: 11px; display: flex; justify-content: space-between; }
+    @media (max-width: 640px) { header { padding: 10px 14px; } .meta .cwd { display: none; } .user { max-width: 92%; } main { padding: 18px 12px; } }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand"><div class="logo">❯_</div><span>nanocode</span><span class="badge" id="model">loading…</span></div>
+    <div class="meta">
+      <span><i class="dot" id="keyDot"></i><span id="keyText">检查 API Key…</span></span>
+      <span class="cwd" id="cwd"></span>
+      <button class="ghost" id="clearBtn" title="清空当前会话上下文">清空会话</button>
+    </div>
+  </header>
+
+  <main id="main"><div class="stream" id="stream">
+    <div class="welcome" id="welcome">
+      <h1>观察 Agent 的思考与工具调用</h1>
+      <div>模型回复、Bash 命令和实时标准输出都会按执行顺序展示</div>
+      <div class="examples">
+        <button class="chip" data-prompt="查看当前目录的文件结构，并简单介绍这个项目">📁 查看当前项目结构</button>
+        <button class="chip" data-prompt="用 Python 计算 1 到 100 的和，并告诉我结果">🐍 运行 Python 计算</button>
+        <button class="chip" data-prompt="查看 nanocode.py 中 bash 工具的实现并解释它的工作过程">🔍 解读 bash 工具实现</button>
+      </div>
+    </div>
+  </div></main>
+
+  <footer>
+    <form class="composer" id="form">
+      <textarea id="input" rows="1" placeholder="给 nanocode 下达任务，例如：查看当前目录有哪些文件…" autofocus></textarea>
+      <button class="send" id="sendBtn" type="submit">发送</button>
+    </form>
+    <div class="hint"><span>Enter 发送 · Shift + Enter 换行</span><span>命令由模型生成，请仅在受信任环境运行</span></div>
+  </footer>
+
+  <script>
+    const $ = id => document.getElementById(id);
+    const stream = $('stream'), main = $('main'), input = $('input'), sendBtn = $('sendBtn');
+    let sessionId = crypto.randomUUID ? crypto.randomUUID() : String(Date.now());
+    let running = false, abortController = null;
+    const toolCards = new Map();
+
+    const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    function md(text) {
+      const blocks = String(text).split(/```/);
+      return blocks.map((part, i) => {
+        if (i % 2 === 1) return `<pre><code>${esc(part.replace(/^[a-zA-Z0-9_+-]+\n/, ''))}</code></pre>`;
+        return esc(part).replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>').replace(/`([^`]+)`/g, '<code>$1</code>');
+      }).join('');
+    }
+    function scrollBottom() { main.scrollTop = main.scrollHeight; }
+    function add(el) { $('welcome')?.remove(); stream.appendChild(el); scrollBottom(); return el; }
+
+    fetch('/api/health').then(r => r.json()).then(info => {
+      $('model').textContent = info.model;
+      $('cwd').textContent = info.cwd;
+      $('cwd').title = info.cwd;
+      $('keyDot').className = 'dot' + (info.has_api_key ? ' ok' : '');
+      $('keyText').textContent = info.has_api_key ? 'DeepSeek 已连接' : '未设置 DEEPSEEK_API_KEY';
+    }).catch(() => { $('keyText').textContent = '服务状态未知'; });
+
+    function setRunning(value) {
+      running = value;
+      sendBtn.textContent = value ? '停止' : '发送';
+      sendBtn.className = 'send' + (value ? ' stop' : '');
+      input.disabled = false;
+    }
+
+    async function send(text) {
+      text = text.trim();
+      if (!text || running) return;
+      input.value = '';
+      input.style.height = 'auto';
+      const u = document.createElement('div');
+      u.className = 'row user'; u.textContent = text; add(u);
+      toolCards.clear();
+      setRunning(true);
+      abortController = new AbortController();
+      try {
+        const resp = await fetch('/api/chat', {
+          method: 'POST', headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({message: text, session_id: sessionId}), signal: abortController.signal
+        });
+        if (!resp.ok) {
+          const detail = await resp.text();
+          throw new Error(`HTTP ${resp.status}: ${detail}`);
+        }
+        const reader = resp.body.getReader(), decoder = new TextDecoder();
+        let buffer = '';
+        while (true) {
+          const {value, done} = await reader.read();
+          buffer += decoder.decode(value || new Uint8Array(), {stream: !done});
+          const lines = buffer.split('\n'); buffer = lines.pop();
+          for (const line of lines) if (line.trim()) handleEvent(JSON.parse(line));
+          if (done) { if (buffer.trim()) handleEvent(JSON.parse(buffer)); break; }
+        }
+      } catch (err) {
+        if (err.name !== 'AbortError') {
+          const e = document.createElement('div'); e.className = 'row error'; e.textContent = '请求失败：' + err.message; add(e);
+        } else {
+          const e = document.createElement('div'); e.className = 'row notice'; e.textContent = '已停止当前页面接收（后台命令可能仍会执行完毕）'; add(e);
+        }
+      } finally {
+        setRunning(false); input.focus();
+      }
+    }
+
+    function handleEvent(ev) {
+      if (ev.type === 'meta') { sessionId = ev.session_id; return; }
+      if (ev.type === 'assistant') {
+        const el = document.createElement('div'); el.className = 'row ai';
+        el.innerHTML = `<div class="label">✦ AI 返回</div><div class="ai-body">${md(ev.content)}</div>`;
+        add(el);
+      } else if (ev.type === 'tool_start') {
+        const el = document.createElement('div'); el.className = 'row tool';
+        const argText = ev.args?.cmd ?? JSON.stringify(ev.args);
+        el.innerHTML = `<div class="tool-head"><span class="tool-name">⏺ ${esc(ev.name)} · bash 调用</span><span class="status">● 执行中</span></div><div class="cmd">$ ${esc(argText)}</div><pre class="term"></pre><details><summary>完整工具返回值</summary><pre></pre></details>`;
+        add(el);
+        toolCards.set(ev.id, {el, output: el.querySelector('.term'), full: el.querySelector('details pre'), status: el.querySelector('.status'), text: ''});
+      } else if (ev.type === 'tool_output') {
+        const t = toolCards.get(ev.id);
+        if (t) { t.text += ev.data; t.output.textContent = t.text; scrollBottom(); }
+      } else if (ev.type === 'tool_end') {
+        const t = toolCards.get(ev.id);
+        if (t) { t.status.textContent = '✓ 已完成'; t.status.className = 'status done'; t.full.textContent = ev.result; if (!t.text) t.output.textContent = '(无标准输出)'; }
+      } else if (ev.type === 'error') {
+        const e = document.createElement('div'); e.className = 'row error'; e.textContent = 'Agent 错误：' + ev.content; add(e);
+      } else if (ev.type === 'notice') {
+        const e = document.createElement('div'); e.className = 'row notice'; e.textContent = ev.content; add(e);
+      }
+    }
+
+    $('form').addEventListener('submit', e => {
+      e.preventDefault();
+      if (running) { abortController?.abort(); return; }
+      send(input.value);
+    });
+    input.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(input.value); } });
+    input.addEventListener('input', () => { input.style.height = 'auto'; input.style.height = Math.min(input.scrollHeight, 180) + 'px'; });
+    document.querySelectorAll('.chip').forEach(b => b.onclick = () => send(b.dataset.prompt));
+    $('clearBtn').onclick = async () => {
+      if (running) abortController?.abort();
+      try { await fetch('/api/reset', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({session_id: sessionId})}); } catch {}
+      sessionId = crypto.randomUUID ? crypto.randomUUID() : String(Date.now());
+      stream.innerHTML = `<div class="welcome" id="welcome"><h1>会话已清空</h1><div>开始一个新的 Agent 任务吧</div></div>`;
+      input.focus();
+    };
+  </script>
+</body>
+</html>
