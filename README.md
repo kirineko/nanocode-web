@@ -4,15 +4,16 @@
 
 ## 快速启动
 
-需要 Python 3.11+、[uv](https://docs.astral.sh/uv/) 和 DeepSeek API Key。
+需要 [Conda](https://docs.conda.io/)（如 Miniforge / Anaconda）和 DeepSeek API Key。
 
 ```bash
 export DEEPSEEK_API_KEY="你的 DeepSeek API Key"
 # 可选：指定模型，默认 deepseek-chat
 # export MODEL="deepseek-chat"
 
-uv sync
-uv run uvicorn web_server:app --host 127.0.0.1 --port 8001
+conda env create -f environment.yml
+conda activate nanocode-web
+uvicorn web_server:app --host 127.0.0.1 --port 8001
 ```
 
 打开 <http://127.0.0.1:8001>。
@@ -20,7 +21,7 @@ uv run uvicorn web_server:app --host 127.0.0.1 --port 8001
 命令行模式仍可使用：
 
 ```bash
-uv run python nanocode.py
+python nanocode.py
 ```
 
 ## 功能
