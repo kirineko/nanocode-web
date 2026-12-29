@@ -105,7 +105,7 @@ def validate_images(images: list[str]) -> str | None:
     return None
 
 
-app = FastAPI(title="coding-agent Web")
+app = FastAPI(title="graph code Web")
 
 # vite dev server (5173) 等本地前端跨域调试用;生产走同域/代理
 app.add_middleware(
@@ -1016,3 +1016,12 @@ if os.path.exists(os.path.join(DIST_DIR, "index.html")):
     @app.get("/")
     def index():
         return FileResponse(os.path.join(DIST_DIR, "index.html"))
+
+    # 站点图标由 vite 从 frontend/public 复制到 dist 根目录;只挂了 /assets,
+    # 这里单独把它暴露出来,否则生产模式下 /favicon.svg 会 404
+    @app.get("/favicon.svg")
+    def favicon():
+        path = os.path.join(DIST_DIR, "favicon.svg")
+        if not os.path.exists(path):
+            return JSONResponse(status_code=404, content={"error": "favicon not found"})
+        return FileResponse(path, media_type="image/svg+xml")

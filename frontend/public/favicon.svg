@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32" role="img" aria-label="graph code">
+  <defs>
+    <linearGradient id="gc-fav" x1="4" y1="2" x2="28" y2="30" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#5b9bff" />
+      <stop offset="0.55" stop-color="#2563eb" />
+      <stop offset="1" stop-color="#16297a" />
+    </linearGradient>
+  </defs>
+  <rect width="32" height="32" rx="9" fill="url(#gc-fav)" />
+  <!-- 三条边:两条实线,一条虚线 —— 一个 agent 循环(llm_call ⇄ tool_node) -->
+  <g fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" opacity="0.72">
+    <path d="M17.4 10.6 L10.6 20.2" />
+    <path d="M11.9 21.4 L21.6 21.1" />
+    <path d="M23.2 19.9 L19.4 12.4" stroke-dasharray="2.4 2.6" />
+  </g>
+  <!-- 节点:上方主节点稍大,另外两个稍小,位置不完全对称,读起来更像「图」而不是三角形警示标 -->
+  <circle cx="17.6" cy="9.2" r="3.4" fill="#ffffff" />
+  <circle cx="9.6" cy="22.2" r="2.7" fill="#ffffff" />
+  <circle cx="23.6" cy="21.4" r="2.7" fill="#ffffff" />
+</svg>

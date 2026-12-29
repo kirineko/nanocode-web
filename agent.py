@@ -1420,7 +1420,7 @@ def ask_approval(request: dict) -> str:
 
 
 def main():
-    print(f"coding-agent | {MODEL} | {workspace()}")
+    print(f"graph code | {MODEL} | {workspace()}")
     # 历史由 checkpointer 管理,每轮只传新增的用户消息;
     # /c 通过切换 thread_id 开启全新会话
     thread_no = 0

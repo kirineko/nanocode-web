@@ -1,6 +1,10 @@
-# coding-agent
+# graph code
 
 极简编码 Agent:LangGraph Agent Loop(`agent.py`)+ FastAPI 流式服务(`web_server.py`)+ Vite/React 前端(`frontend/`),会话与历史由 SQLite 持久化(`storage.py`)。
+
+界面上的品牌标识是一枚「三节点循环图」(两条实线 + 一条虚线),对应项目自身的 LangGraph 结构 `llm_call ⇄ tool_node`:
+- 顶栏 logo 用 React 组件 `frontend/src/Logo.tsx`(内联 SVG,尺寸可调);
+- 站点图标是 `frontend/public/favicon.svg`,构建时由 vite 复制到 `dist/`,生产模式下由 `web_server.py` 的 `/favicon.svg` 路由提供。
 
 ## 架构
 

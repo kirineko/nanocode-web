@@ -18,6 +18,7 @@ import type { AgentEvent } from "./api";
 import { ApprovalModal } from "./ApprovalModal";
 import { ApprovalToggle } from "./ApprovalToggle";
 import { ContextBar } from "./ContextBar";
+import { Logo } from "./Logo";
 import { Markdown } from "./Markdown";
 import { ReasoningBlock } from "./ReasoningBlock";
 import { ToolCard } from "./ToolCard";
@@ -1148,7 +1149,10 @@ export default function App() {
       <div className="main">
         <header className="header">
           <div className="header-title">
-            <span className="logo">⏺</span> coding-agent
+            <span className="brand">
+              <Logo size={22} />
+              <span className="brand-name">graph code</span>
+            </span>
             {health && (
               <span className="badge" title={health.model}>
                 {health.model}

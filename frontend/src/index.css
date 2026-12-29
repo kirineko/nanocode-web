@@ -299,9 +299,35 @@ body {
   white-space: nowrap;
 }
 
-.logo {
-  color: var(--accent);
+.brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
   flex: 0 0 auto;
+}
+
+.brand-logo {
+  display: block;
+  flex: 0 0 auto;
+  border-radius: 6px;
+  box-shadow: 0 1px 2px rgba(22, 41, 122, 0.28);
+}
+
+.brand-name {
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: 0.2px;
+  color: var(--text);
+}
+
+/* 渐变色文字:支持的浏览器才用,不支持时退回上面的纯色,避免整段文字看不见 */
+@supports ((-webkit-background-clip: text) or (background-clip: text)) {
+  .brand-name {
+    background: linear-gradient(92deg, #1f2328 0%, #2563eb 55%, #6d3bef 100%);
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+  }
 }
 
 .badge {
