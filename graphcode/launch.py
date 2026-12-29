@@ -1,0 +1,119 @@
+"""命令行入口:`graphcode` 起 Web 服务(随机空闲端口 + 自动开浏览器),`graphcode chat` 走终端。
+
+为什么默认随机端口:本机可能同时开好几个服务,固定端口容易撞车;启动时先自己 bind 一个
+空闲端口再把 socket 交给 uvicorn,不存在「查完端口又被别人抢走」的竞态。
+"""
+
+import argparse
+import os
+import socket
+import sys
+import threading
+import time
+import webbrowser
+
+import uvicorn
+
+DEFAULT_HOST = "127.0.0.1"
+NO_BROWSER_ENV = "GRAPHCODE_NO_BROWSER"
+
+
+def bind_socket(host: str, port: int) -> socket.socket:
+    """占住一个监听 socket(port=0 时由系统挑一个空闲端口)。"""
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    sock.bind((host, port))
+    sock.listen(128)
+    return sock
+
+
+def open_browser_when_ready(server: uvicorn.Server, url: str, timeout: float = 20.0):
+    """等 uvicorn 真正起来之后再开浏览器,免得浏览器先打开看到「无法连接」。"""
+
+    def run() -> None:
+        deadline = time.monotonic() + timeout
+        while not server.started and not server.should_exit:
+            if time.monotonic() >= deadline:
+                return
+            time.sleep(0.05)
+        if server.should_exit:
+            return
+        try:
+            webbrowser.open(url)
+        except Exception:
+            pass  # 没有图形环境(服务器/容器)时打开失败不影响服务
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    return thread
+
+
+def serve(host: str = DEFAULT_HOST, port: int = 0, open_browser: bool = True) -> int:
+    """启动 Web 服务;port=0 表示随机空闲端口。返回进程退出码。"""
+    from graphcode import config
+    from graphcode.api.app import DIST_DIR, app
+    from graphcode.settings import MODEL
+
+    sock = bind_socket(host, port)
+    actual_port = int(sock.getsockname()[1])
+    # 监听 0.0.0.0 时浏览器要访问 127.0.0.1(0.0.0.0 不是可访问的地址)
+    browse_host = "127.0.0.1" if host in ("0.0.0.0", "::", "") else host
+    url = f"http://{browse_host}:{actual_port}"
+
+    # 只打印自己的两行信息:uvicorn 的访问日志会刷屏,降到 warning
+    server = uvicorn.Server(uvicorn.Config(app, log_level="warning", lifespan="on"))
+    print(f"graphcode | {MODEL}")
+    print(f"➜  {url}" + (f"  (监听 {host}:{actual_port})" if browse_host != host else ""))
+    print(f"   数据目录 {config.DATA_DIR}  ·  Ctrl+C 停止")
+    if DIST_DIR is None:
+        print("   注意:没有找到前端构建产物,只有接口可用(/docs)")
+    sys.stdout.flush()
+
+    if open_browser and not os.environ.get(NO_BROWSER_ENV):
+        open_browser_when_ready(server, url)
+    try:
+        server.run(sockets=[sock])
+    finally:
+        sock.close()
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="graphcode", description="极简编码 Agent:默认启动 Web 界面"
+    )
+    parser.add_argument(
+        "command",
+        nargs="?",
+        default="web",
+        choices=("web", "chat"),
+        help="web = 起 Web 界面(默认);chat = 终端里交互",
+    )
+    parser.add_argument("--host", default=DEFAULT_HOST, help=f"监听地址(默认 {DEFAULT_HOST})")
+    parser.add_argument(
+        "--port", type=int, default=0, help="端口,0 = 随机空闲端口(默认;指定后撞端口会报错退出)"
+    )
+    parser.add_argument(
+        "--no-browser",
+        action="store_true",
+        help=f"不自动打开浏览器(也可用环境变量 {NO_BROWSER_ENV}=1)",
+    )
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    """`graphcode` 的总入口:默认起 Web,`chat` 走终端 REPL。"""
+    args = build_parser().parse_args(argv)
+    if args.command == "chat":
+        from graphcode.cli import main as chat_main
+
+        chat_main()
+        return 0
+    try:
+        return serve(host=args.host, port=args.port, open_browser=not args.no_browser)
+    except OSError as err:
+        print(f"启动失败: {err}", file=sys.stderr)
+        print("端口可能被占用,去掉 --port 用随机端口即可。", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        return 0

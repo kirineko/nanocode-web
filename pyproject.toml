@@ -2,6 +2,7 @@
 name = "graphcode"
 version = "0.1.0"
 description = "Minimal coding agent (LangGraph + LangChain) with a FastAPI web UI"
+readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
     "langchain>=1.0",
@@ -13,7 +14,26 @@ dependencies = [
     "httpx>=0.27,<1.0",
 ]
 
+[project.scripts]
+graphcode = "graphcode.launch:main"
+
 [dependency-groups]
 dev = [
     "ty>=1.5.0",
 ]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build]
+# frontend/dist 在 .gitignore 里,但发版时要进 sdist/wheel:artifacts 让它绕过 VCS 忽略
+artifacts = ["frontend/dist"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["graphcode"]
+
+# 把前端构建产物打进 wheel:graphcode/web/ 由 api/app.py 的 find_dist() 找到。
+# 发版前先 `cd frontend && npm run build`(见 README「发布」)。
+[tool.hatch.build.targets.wheel.force-include]
+"frontend/dist" = "graphcode/web"

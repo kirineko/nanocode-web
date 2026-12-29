@@ -12,7 +12,8 @@
 graphcode/
 ├─ settings.py      全局常量(模型名、上限与阈值)
 ├─ config.py        API Key 配置(~/.graphcode/config.json)
-├─ cli.py           命令行交互入口
+├─ launch.py        `graphcode` 命令入口:起 Web 服务(随机端口 + 自动开浏览器)/ `chat` 走终端
+├─ cli.py           终端交互(REPL:对话、/c、/compact)
 ├─ common/          通用:runtime.py(按线程隔离的停止信号/审批/思考强度/工作区)、text.py(截断、content 解析、token 估算)
 ├─ storage/         db.py(连接/表结构/checkpoint 清理)、sessions.py(会话表读写)
 ├─ jobs/            job.py(Job 模型/端口探测/杀进程组)、manager.py(JobManager + 单例 JOBS + 会话归属)
@@ -33,7 +34,8 @@ frontend/src/
 │                   Composer、ConfigPanel(含配置动作)、WorkspacePicker、ApprovalModal、ContextBar、JobsDrawer
 └─ utils/           turns.ts(工具卡片状态变换)、workspace.ts(工作区归拢/时间格式)
 
-web_server.py / agent.py 只是向后兼容的入口(转发到 graphcode.api.app / graphcode.cli)。
+web_server.py / agent.py 只是向后兼容的入口(转发到 graphcode.api.app / graphcode.cli);
+`graphcode` 命令(`graphcode/launch.py`)默认起 Web 服务。
 ```
 
 ## 架构
@@ -322,12 +324,35 @@ DeepSeek API Key 有两种来源,**本地保存的优先,其次环境变量**:
 顶栏不再显示模型名(原来那个 `deepseek-flash` 徽标),只在缺 key 时显示上述警告按钮;
 模型名仍可通过 `GET /api/health` 取到。
 
-## 快速启动
+## 安装与启动
 
-需要 [uv](https://docs.astral.sh/uv/)(Python ≥3.11)、Node.js ≥18 和 DeepSeek API Key。
+需要 [uv](https://docs.astral.sh/uv/)(Python ≥3.11)和 DeepSeek API Key:可以在网页端左侧「配置」
+里填,或者 `export DEEPSEEK_API_KEY=...`。
+
+**作为工具安装**(推荐,`uv tool`):
 
 ```bash
-uv sync                                   # 安装 Python 依赖
+uv tool install graphcode        # 从 PyPI;本地目录用 `uv tool install .`
+graphcode                        # 起 Web 界面:随机空闲端口 + 自动打开浏览器
+```
+
+`graphcode` 的默认行为就是「起 Web 服务 + 拉浏览器」:
+
+- 端口默认 **0 = 系统随机分配空闲端口**(同时开几个也不会撞车;先自己 bind 再把 socket 交给
+  uvicorn,不存在「查完端口被抢走」的竞态),实际地址会打印出来;
+- 服务真正启动(`uvicorn` 报告 started)之后才 `webbrowser.open`,不会出现浏览器先打开看到
+  「无法连接」;没有图形环境(服务器/容器)时静默跳过,只打印 URL;
+- `--port 8001` 指定端口(被占用会报错退出并提示去掉 `--port`)、`--host 0.0.0.0` 对外监听、
+  `--no-browser`(或环境变量 `GRAPHCODE_NO_BROWSER=1`)不自动开浏览器;
+- `graphcode chat` 走终端交互(与网页端功能对应:/q 退出、/c 清空会话、/compact 压缩);
+- `python -m graphcode` 等价于 `graphcode` 命令;`uvicorn graphcode.api.app:app` 与老的
+  `uvicorn web_server:app` 也仍然可用;
+- 数据在 `~/.graphcode/`(`graphcode.db` + `config.json`),与项目目录无关,换工作区/重装都不丢历史。
+
+## 开发
+
+```bash
+uv sync                                          # 安装 Python 依赖
 export DEEPSEEK_API_KEY="你的 DeepSeek API Key"   # 也可以启动后在网页端「配置」里填写
 ```
 
@@ -343,20 +368,35 @@ cd frontend && npm install && npm run dev
 
 打开 <http://localhost:5173>。
 
-**生产模式**(前端构建后由 FastAPI 直接托管):
+**生产模式**(前端构建后由 FastAPI 直接托管,也可以直接用 `uv run graphcode`):
 
 ```bash
 cd frontend && npm run build && cd ..
-uv run uvicorn graphcode.api.app:app --host 127.0.0.1 --port 8001   # web_server:app 仍可用
+uv run graphcode                 # 随机端口 + 自动开浏览器
+uv run graphcode --port 8001     # 或指定端口
 ```
-
-打开 <http://127.0.0.1:8001>。
 
 **纯命令行**:
 
 ```bash
-uv run python -m graphcode.cli          # 或 uv run python agent.py
+uv run python -m graphcode.cli          # 或 uv run graphcode chat / uv run python agent.py
 ```
+
+## 发布(uv tool / PyPI)
+
+前端产物(`frontend/dist`)在构建 wheel 时被放进包的 `graphcode/web/`(见 `pyproject.toml` 的
+`[tool.hatch.build.targets.wheel.force-include]`),所以**发布前必须先构建前端**:
+
+```bash
+cd frontend && npm run build && cd ..    # 生成 frontend/dist
+uv build                                 # dist/graphcode-<ver>.tar.gz + .whl
+uv publish                               # 或: uv tool install dist/graphcode-<ver>-py3-none-any.whl
+```
+
+- 入口点:`[project.scripts] graphcode = "graphcode.launch:main"`;
+- 运行时定位前端产物:`api/app.py` 的 `find_dist()` 先看 wheel 里的 `graphcode/web/`,
+  再看仓库的 `frontend/dist/`;两处都没有时仍能起服务(只有 API),根路径会提示先构建前端;
+- `frontend/dist` 在 `.gitignore` 里,靠 hatch 的 `artifacts` 配置才能进 sdist/wheel。
 
 ## 功能
 
