@@ -19,7 +19,7 @@
   done       {"type":"done"}
 
 持久化: 基于 SQLite(storage.py 中的 SqliteSaver),数据文件默认 ~/.graphcode/graphcode.db
-(可用 GRAPHCODE_DB 覆盖;旧位置的库会在启动时自动搬过去)。
+(可用 GRAPHCODE_DB 覆盖)。
   - checkpoint 保存每个 session(即 thread_id)的消息历史与中断点,进程重启后可续聊/续跑
   - sessions 表保存会话列表(标题、时间、状态)
 停止/恢复: /api/stop 暂停当前运行(通过 LangGraph interrupt 保存挂起点,正在执行的工具进程会被中止,
@@ -812,15 +812,6 @@ def delete_session(session_id: str):
     existed = _delete_session_safely(session_id)
     stop_session_jobs(session_id)
     return {"ok": True, "existed": existed}
-
-
-@app.post("/api/reset")
-def reset(req: SessionRequest):
-    """等价于删除会话(旧前端按钮仍走这个接口)"""
-    session_id = req.session_id.strip()
-    _delete_session_safely(session_id)
-    stop_session_jobs(session_id)
-    return {"ok": True}
 
 
 @app.post("/api/stop")

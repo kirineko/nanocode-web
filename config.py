@@ -5,9 +5,6 @@
 存储位置:`~/.graphcode/config.json`(可用 `GRAPHCODE_CONFIG` 环境变量指定别的路径),
 跟项目目录无关,所以同一台机器上的多个工作区共用一份 Key。文件里是密钥,
 写入时把权限收紧到 600(只有当前用户可读)。
-
-老版本的数据目录叫 `~/.graph_code`,这里保留读取兼容:新路径没有文件时会回退读旧路径,
-下次保存就写到新位置。
 """
 
 import json
@@ -16,20 +13,11 @@ import threading
 
 import httpx
 
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 # 用户数据目录(配置 + 会话数据库都在这里):跟项目目录解耦,换个工作区/重新 clone 也能接着用
 DATA_DIR = os.path.join(os.path.expanduser("~"), ".graphcode")
-# 旧数据目录(品牌统一之前叫 graph_code):迁移后不再使用,只作为读取回退
-LEGACY_DATA_DIR = os.path.join(os.path.expanduser("~"), ".graph_code")
 CONFIG_PATH = (
-    (os.environ.get("GRAPHCODE_CONFIG") or os.environ.get("NANOCODE_CONFIG") or "").strip()
-    or os.path.join(DATA_DIR, "config.json")
-)
-# 旧位置(含更早的版本把配置写在项目内 .data/config.json):新路径没有文件时回退读它
-_LEGACY_PATHS = (
-    os.path.join(LEGACY_DATA_DIR, "config.json"),
-    os.path.join(BASE_DIR, ".data", "config.json"),
-)
+    os.environ.get("GRAPHCODE_CONFIG") or ""
+).strip() or os.path.join(DATA_DIR, "config.json")
 
 ENV_KEY = "DEEPSEEK_API_KEY"  # 环境变量名(与 DeepSeek SDK 约定一致)
 ENV_BASE = "DEEPSEEK_API_BASE"
@@ -39,15 +27,12 @@ _lock = threading.Lock()
 
 
 def _load() -> dict:
-    for path in (CONFIG_PATH, *_LEGACY_PATHS):
-        try:
-            with open(path, encoding="utf-8") as file:
-                data = json.load(file)
-            if isinstance(data, dict):
-                return data
-        except (OSError, ValueError):
-            continue  # 文件不存在或损坏:试下一个位置
-    return {}
+    try:
+        with open(CONFIG_PATH, encoding="utf-8") as file:
+            data = json.load(file)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}  # 文件不存在或损坏:当作空配置
 
 
 def _save(data: dict) -> None:
@@ -65,24 +50,6 @@ def _save(data: dict) -> None:
     except OSError:
         pass
     os.replace(tmp, CONFIG_PATH)
-    _cleanup_legacy()
-
-
-def _cleanup_legacy() -> None:
-    """迁到新位置后把旧的 config.json 删掉,顺便删空的旧目录(免得新旧两套都在)。"""
-    if os.path.dirname(CONFIG_PATH) != DATA_DIR:
-        return  # 配置被指到别处:不动旧文件
-    for path in _LEGACY_PATHS:
-        if os.path.exists(path):
-            try:
-                os.remove(path)
-            except OSError:
-                continue
-    try:
-        if os.path.isdir(LEGACY_DATA_DIR) and not os.listdir(LEGACY_DATA_DIR):
-            os.rmdir(LEGACY_DATA_DIR)
-    except OSError:
-        pass
 
 
 # ------------------------------------------------------------------ API Key
