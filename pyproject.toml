@@ -1,5 +1,5 @@
 [project]
-name = "graphcode"
+name = "graphcode-cli"
 version = "0.1.0"
 description = "Minimal coding agent (LangGraph + LangChain) with a FastAPI web UI"
 readme = "README.md"

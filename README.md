@@ -332,9 +332,12 @@ DeepSeek API Key 有两种来源,**本地保存的优先,其次环境变量**:
 **作为工具安装**(推荐,`uv tool`):
 
 ```bash
-uv tool install graphcode        # 从 PyPI;本地目录用 `uv tool install .`
+uv tool install graphcode-cli    # 从 PyPI;本地目录用 `uv tool install .`
 graphcode                        # 起 Web 界面:随机空闲端口 + 自动打开浏览器
 ```
+
+> PyPI 上的分发名是 **`graphcode-cli`**(`graphcode` 已被别人占用),安装后的命令仍然是
+> `graphcode`,import 名仍是 `graphcode`。
 
 `graphcode` 的默认行为就是「起 Web 服务 + 拉浏览器」:
 
@@ -384,19 +387,22 @@ uv run python -m graphcode.cli          # 或 uv run graphcode chat / uv run pyt
 
 ## 发布(uv tool / PyPI)
 
+分发名是 **`graphcode-cli`**(PyPI 上的 `graphcode` 已被别人占用),安装后的命令是 `graphcode`。
 前端产物(`frontend/dist`)在构建 wheel 时被放进包的 `graphcode/web/`(见 `pyproject.toml` 的
 `[tool.hatch.build.targets.wheel.force-include]`),所以**发布前必须先构建前端**:
 
 ```bash
 cd frontend && npm run build && cd ..    # 生成 frontend/dist
-uv build                                 # dist/graphcode-<ver>.tar.gz + .whl
-uv publish                               # 或: uv tool install dist/graphcode-<ver>-py3-none-any.whl
+uv build                                 # dist/graphcode-cli-<ver>.tar.gz + graphcode_cli-<ver>-py3-none-any.whl
+uv publish                               # 需要 UV_PUBLISH_TOKEN(pypi-...)
+# 或本地安装: uv tool install dist/graphcode_cli-<ver>-py3-none-any.whl
 ```
 
 - 入口点:`[project.scripts] graphcode = "graphcode.launch:main"`;
 - 运行时定位前端产物:`api/app.py` 的 `find_dist()` 先看 wheel 里的 `graphcode/web/`,
   再看仓库的 `frontend/dist/`;两处都没有时仍能起服务(只有 API),根路径会提示先构建前端;
-- `frontend/dist` 在 `.gitignore` 里,靠 hatch 的 `artifacts` 配置才能进 sdist/wheel。
+- `frontend/dist` 在 `.gitignore` 里,靠 hatch 的 `artifacts` 配置才能进 sdist/wheel;
+- 装好后 `graphcode` 的默认行为见「安装与启动」:随机空闲端口 + 自动打开浏览器。
 
 ## 功能
 
