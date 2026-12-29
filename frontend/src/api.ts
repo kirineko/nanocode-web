@@ -1,4 +1,4 @@
-import type { Health } from "./types";
+import type { Health, SessionDetail, SessionMeta } from "./types";
 
 export type AgentEvent =
   | { type: "meta"; session_id: string; model: string; cwd: string }
@@ -74,10 +74,24 @@ export async function fetchHealth(): Promise<Health> {
   return res.json();
 }
 
-export async function resetSession(sessionId: string): Promise<void> {
-  await fetch("/api/reset", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ session_id: sessionId }),
+export async function fetchSessions(): Promise<SessionMeta[]> {
+  const res = await fetch("/api/sessions");
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const data = (await res.json()) as { sessions?: SessionMeta[] };
+  return data.sessions ?? [];
+}
+
+/** 读取会话元数据 + 由 checkpoint 还原的历史消息 */
+export async function fetchSession(sessionId: string): Promise<SessionDetail> {
+  const res = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}`);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const data = (await res.json()) as SessionDetail & { error?: string };
+  if (data.error) throw new Error(data.error);
+  return data;
+}
+
+export async function deleteSession(sessionId: string): Promise<void> {
+  await fetch(`/api/sessions/${encodeURIComponent(sessionId)}`, {
+    method: "DELETE",
   });
 }

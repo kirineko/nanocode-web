@@ -15,8 +15,9 @@ from langchain.messages import (
     ToolMessage,
 )
 from langchain.tools import tool
-from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, START, StateGraph
+
+from storage import checkpointer
 
 MODEL = "deepseek-flash"
 model = init_chat_model(MODEL)
@@ -229,6 +230,15 @@ class MessagesState(TypedDict):
 
 INTERRUPTED_TOOL_RESULT = "error: tool call was interrupted before returning a result"
 
+# 工具循环步数上限(按 LLM 调用次数计)。不用 LangGraph 的 recursion_limit 兜底:
+# 后者按节点计步,llm_call ⇄ tool_node 一来一回消耗 2 步,数值直观性差且报错难以解释。
+MAX_LLM_CALLS = 40
+SKIPPED_TOOL_RESULT = "error: tool call skipped (step limit reached)"
+STEP_LIMIT_NOTICE = (
+    f"已达到工具调用步数上限({MAX_LLM_CALLS} 次),本轮自动执行已停止。"
+    "请把任务拆小一些再继续,或回复“继续”让我接着做。"
+)
+
 
 def ensure_tool_results(messages: list[AnyMessage]) -> list[AnyMessage]:
     """修复不完整的历史:每个带 tool_calls 的 AIMessage 后面必须紧跟对应的 ToolMessage。
@@ -315,7 +325,7 @@ def tool_node(state: dict):
     return {"messages": result}
 
 
-def should_continue(state: MessagesState) -> Literal["tool_node", "__end__"]:
+def should_continue(state: MessagesState) -> Literal["tool_node", "limit_node", "__end__"]:
     """Decide if we should continue the loop or stop based upon whether the LLM made a tool call"""
 
     messages = state["messages"]
@@ -323,10 +333,27 @@ def should_continue(state: MessagesState) -> Literal["tool_node", "__end__"]:
 
     # If the LLM makes a tool call, then perform an action
     if isinstance(last_message, AIMessage) and last_message.tool_calls:
+        # 步数预算用尽:不再执行工具,转入 limit_node 收尾(避免撞 recursion_limit 硬报错)
+        if state.get("llm_calls", 0) >= MAX_LLM_CALLS:
+            return "limit_node"
         return "tool_node"
 
     # Otherwise, we stop (reply to the user); END 的值即 "__end__"
     return "__end__"
+
+
+def limit_node(state: dict):
+    """步数预算用尽时收尾:为未执行的工具调用补上结果,再追加一条说明。
+
+    补 ToolMessage 是为了保持历史合法(AIMessage 的每个 tool_call 都必须有配对结果),
+    否则下一轮请求模型 API 会返回 400。
+    """
+    last_message = state["messages"][-1]
+    results = [
+        ToolMessage(content=SKIPPED_TOOL_RESULT, tool_call_id=call["id"])
+        for call in last_message.tool_calls
+    ]
+    return {"messages": [*results, AIMessage(content=STEP_LIMIT_NOTICE)]}
 
 
 # Build workflow
@@ -336,22 +363,28 @@ agent_builder = StateGraph(MessagesState)  # ty: ignore[invalid-argument-type]
 # Add nodes
 agent_builder.add_node("llm_call", llm_call)
 agent_builder.add_node("tool_node", tool_node)
+agent_builder.add_node("limit_node", limit_node)
 
 # Add edges to connect nodes
 agent_builder.add_edge(START, "llm_call")
-agent_builder.add_conditional_edges("llm_call", should_continue, ["tool_node", END])
+agent_builder.add_conditional_edges(
+    "llm_call", should_continue, ["tool_node", "limit_node", END]
+)
 agent_builder.add_edge("tool_node", "llm_call")
+agent_builder.add_edge("limit_node", END)
 
 # Compile the agent
-# MemorySaver checkpointer: 按 thread_id 持久化每步状态,支持中断后续跑(web 端停止/恢复)
-agent = agent_builder.compile(checkpointer=MemorySaver())
+# checkpointer 来自 storage.checkpointer: SqliteSaver,按 thread_id 把每步状态写入
+# SQLite(.data/nanocode.db),进程重启后历史与中断点仍在,支持中断后续跑
+agent = agent_builder.compile(checkpointer=checkpointer)
 
 
 # 3. 命令行交互入口
 def cli_config(thread_no: int) -> RunnableConfig:
     return {
         "configurable": {"thread_id": f"cli-{thread_no}"},
-        "recursion_limit": 100,
+        # 与 web_server.RECURSION_LIMIT 一致:主控制是 MAX_LLM_CALLS,这里只是兜底
+        "recursion_limit": 200,
     }
 
 

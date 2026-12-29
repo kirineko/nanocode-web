@@ -28,10 +28,123 @@ body {
 
 .app {
   display: flex;
-  flex-direction: column;
   height: 100vh;
+}
+
+/* 侧栏:会话列表 */
+.sidebar {
+  width: 260px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  background: var(--panel);
+  border-right: 1px solid var(--border);
+  overflow: hidden;
+}
+
+.new-chat-btn {
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 8px 12px;
+  cursor: pointer;
+  font-size: 14px;
+  text-align: left;
+}
+
+.new-chat-btn:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.new-chat-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.session-list {
+  flex: 1;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.session-empty {
+  color: var(--muted);
+  font-size: 13px;
+  text-align: center;
+  padding: 16px 0;
+}
+
+.session-item {
+  border-radius: 6px;
+  padding: 8px 10px;
+  cursor: pointer;
+  border: 1px solid transparent;
+}
+
+.session-item:hover {
+  background: #eaeef2;
+}
+
+.session-item.active {
+  background: var(--bg);
+  border-color: var(--border);
+}
+
+.session-title {
+  font-size: 13px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.session-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.session-meta .tag {
+  color: var(--red);
+}
+
+.session-del {
+  margin-left: auto;
+  background: none;
+  border: none;
+  color: var(--muted);
+  cursor: pointer;
+  font-size: 14px;
+  line-height: 1;
+  padding: 0 2px;
+  visibility: hidden;
+}
+
+.session-item:hover .session-del {
+  visibility: visible;
+}
+
+.session-del:hover:not(:disabled) {
+  color: var(--red);
+}
+
+/* 主区域 */
+.main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
   max-width: 900px;
   margin: 0 auto;
+  width: 100%;
 }
 
 /* 顶栏 */
@@ -67,20 +180,6 @@ body {
 .badge .warn {
   color: var(--red);
   font-style: normal;
-}
-
-.reset-btn {
-  background: var(--panel);
-  color: var(--text);
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  padding: 6px 12px;
-  cursor: pointer;
-}
-
-.reset-btn:hover:not(:disabled) {
-  background: #eef1f4;
-  border-color: var(--accent);
 }
 
 /* 消息区 */

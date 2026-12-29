@@ -22,3 +22,18 @@ export type Health = {
   cwd: string;
   has_api_key: boolean;
 };
+
+/** 会话列表项(来自 SQLite sessions 表) */
+export type SessionMeta = {
+  session_id: string;
+  title: string;
+  /** Unix 秒 */
+  created_at: number;
+  /** Unix 秒 */
+  updated_at: number;
+  /** idle=空闲, stopped=被停止(可从 checkpoint 继续) */
+  status: "idle" | "stopped";
+};
+
+/** 单个会话详情:元数据 + 由 checkpoint 还原出的对话历史 */
+export type SessionDetail = SessionMeta & { turns: Turn[] };
