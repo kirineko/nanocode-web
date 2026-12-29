@@ -41,4 +41,34 @@ export type SessionMeta = {
 export type SessionDetail = SessionMeta & {
   turns: Turn[];
   can_resume: boolean;
+  context: ContextUsage;
+  /** 压缩后的历史摘要(空串 = 还没压缩过) */
+  summary: string;
+  compaction: CompactionInfo | null;
+};
+
+/** 上下文占用(后端 agent.context_usage) */
+export type ContextUsage = {
+  tokens: number;
+  window: number;
+  percent: number;
+  auto_compact_percent: number;
+  messages: number;
+  has_summary: boolean;
+  exact: boolean;
+  input_tokens: number;
+  output_tokens: number;
+  cache_read: number;
+};
+
+/** 最近一次压缩的记录 */
+export type CompactionInfo = {
+  manual: boolean;
+  skipped: boolean;
+  summarized?: number;
+  kept?: number;
+  tokens_before?: number;
+  tokens_after?: number;
+  focus?: string;
+  at?: number;
 };

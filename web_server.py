@@ -9,6 +9,9 @@
   token      {"type":"token","content"}          # 助手文本增量
   tool_start {"type":"tool_start","id","name","args"}
   tool_end   {"type":"tool_end","id","result"}
+  context    {"type":"context","context":{...}}  # 上下文占用(tokens/百分比/条数)
+  compacting {"type":"compacting","manual":bool,"focus":str}  # 开始压缩历史
+  compaction {"type":"compaction",...}           # 压缩完成(前后 token、保留条数)
   stopped    {"type":"stopped"}                  # 用户停止,状态已保存在 checkpoint
   error      {"type":"error","content"}
   done       {"type":"done"}
@@ -19,10 +22,14 @@
 停止/恢复: /api/stop 暂停当前运行(通过 LangGraph interrupt 保存挂起点,正在执行的工具进程会被中止,
 未完成的 tool_call 不会写入结果);/api/resume 以 input=None 从挂起任务继续执行,
 无挂起任务时返回错误「没有可恢复的中断点」。
+上下文压缩: 用量达到 agent.CONTEXT_WINDOW * agent.AUTO_COMPACT_RATIO 时由图内 compact_node
+自动压缩;/api/compact 触发主动压缩(可带 focus 提示)。压缩把旧消息换成摘要(存 state.summary,
+拼进系统提示词),只保留最近若干条原文。
 
 会话列表接口:
   GET    /api/sessions              -> {"sessions":[{session_id,title,created_at,updated_at,status}]}
-  GET    /api/sessions/{id}         -> {"session_id","title","status","turns":[...]}
+  GET    /api/sessions/{id}         -> {"session_id","title","status","turns":[...],
+                                        "context":{...},"summary":str,"compaction":{...}}
   DELETE /api/sessions/{id}         -> {"ok":true}   (同时清空其 checkpoint)
 """
 
@@ -129,6 +136,45 @@ def load_messages(session_id: str) -> list[BaseMessage]:
     return list(snapshot.values.get("messages", [])) if snapshot and snapshot.values else []
 
 
+def load_context(session_id: str) -> dict:
+    """该会话的上下文占用(供 /api/sessions/{id} 与 meta 事件使用)"""
+    values = _state_values(session_id)
+    return agent.context_usage(
+        list(values.get("messages", [])),
+        str(values.get("summary") or ""),
+        values.get("compaction"),
+    )
+
+
+def _state_values(session_id: str) -> dict:
+    """checkpoint 里的 state(消息、摘要、压缩记录都在这里)"""
+    snapshot = get_snapshot(session_id)
+    return (snapshot.values if snapshot and snapshot.values else {}) or {}
+
+
+def snapshot_summary(session_id: str) -> str:
+    """压缩后的历史摘要(空串 = 还没压缩过)"""
+    return str(_state_values(session_id).get("summary") or "")
+
+
+def snapshot_compaction(session_id: str) -> dict | None:
+    """最近一次压缩的信息(tokens 前后、保留条数、是否手动)"""
+    compaction = _state_values(session_id).get("compaction")
+    return compaction if isinstance(compaction, dict) else None
+
+
+def context_brief(context: dict) -> dict:
+    """精简版上下文信息,放进流式事件里(避免每个事件都带一长串字段)"""
+    return {
+        "tokens": context["tokens"],
+        "percent": context["percent"],
+        "messages": context["messages"],
+        "has_summary": context["has_summary"],
+        "window": context["window"],
+        "auto_compact_percent": context["auto_compact_percent"],
+    }
+
+
 def messages_to_turns(
     messages: list[BaseMessage],
     mark_running: bool = False,
@@ -191,16 +237,41 @@ def messages_to_turns(
     return turns
 
 
-def agent_worker(session: Session, events: queue.Queue, user_message: str | None):
+def _emit_compaction(events: queue.Queue, update: dict) -> None:
+    """把 compact_node 的结果转成 compaction 事件(供前端提示与刷新上下文条)"""
+    compaction = update.get("compaction")
+    if isinstance(compaction, dict):
+        events.put(
+            {
+                "type": "compaction",
+                "manual": bool(compaction.get("manual")),
+                "skipped": bool(compaction.get("skipped")),
+                "summarized": int(compaction.get("summarized") or 0),
+                "kept": int(compaction.get("kept") or 0),
+                "tokens_before": int(compaction.get("tokens_before") or 0),
+                "tokens_after": int(compaction.get("tokens_after") or 0),
+                "focus": str(compaction.get("focus") or ""),
+            }
+        )
+
+
+def agent_worker(
+    session: Session,
+    events: queue.Queue,
+    user_message: str | None,
+    compact_request: dict | None = None,
+):
     """在后台线程运行 LangGraph agent,把流式事件推入队列。
 
     取消语义:stop_event 由工具执行期间轮询(bash 会杀进程组),节点观察到后
     返回 cancelled 的 ToolMessage 并自然收尾;本循环不再中途 break/close stream,
     这样取消结果、完整 token 输出都会写入 checkpoint 且不会丢失。
     user_message 为 None 时是"恢复"运行:input 传 None,从最后一个 checkpoint 继续。
+    compact_request 非 None 时是主动压缩:input 只带这个请求,图入口路由到 compact_node。
     """
     stopped = False
     interrupted = False
+    compacting_notified = False
     token = agent.set_stop_event(session.stop_event)
     try:
         # 恢复时重放已完成节点会再次产出旧 AI 消息的 token/tool_start,
@@ -211,11 +282,12 @@ def agent_worker(session: Session, events: queue.Queue, user_message: str | None
             if isinstance(msg, AIMessage) and getattr(msg, "id", None)
         }
         config = _config_for(session.session_id)
-        input_state = (
-            {"messages": [HumanMessage(content=user_message)]}
-            if user_message is not None
-            else None
-        )
+        if compact_request is not None:
+            input_state: dict | None = {"compact_request": compact_request}
+        elif user_message is not None:
+            input_state = {"messages": [HumanMessage(content=user_message)]}
+        else:
+            input_state = None
         stream = agent.agent.stream(
             input_state, stream_mode=["messages", "updates"], config=config
         )
@@ -224,13 +296,24 @@ def agent_worker(session: Session, events: queue.Queue, user_message: str | None
                 if mode == "messages":
                     # ty 对 LangGraph 多模式 stream 的联合类型识别不全,手动收窄
                     msg, metadata = cast("tuple[Any, dict]", payload)
-                    # llm_call 节点的文本增量 -> token 事件
-                    if metadata.get("langgraph_node") == "llm_call":
+                    node = metadata.get("langgraph_node")
+                    if node == "llm_call":
+                        # llm_call 节点的文本增量 -> token 事件
                         if getattr(msg, "id", None) in replay_ai_ids:
                             continue
                         text = chunk_text(msg.content)
                         if text:
                             events.put({"type": "token", "content": text})
+                    elif node == "compact_node" and not compacting_notified:
+                        # 摘要调用产生的第一个 chunk:广播「开始压缩」
+                        compacting_notified = True
+                        events.put(
+                            {
+                                "type": "compacting",
+                                "manual": compact_request is not None,
+                                "focus": str((compact_request or {}).get("focus") or ""),
+                            }
+                        )
                 elif mode == "updates":
                     for node_name, update in cast("dict[str, Any]", payload).items():
                         if node_name == "__interrupt__":
@@ -254,6 +337,25 @@ def agent_worker(session: Session, events: queue.Queue, user_message: str | None
                                                 "args": call["args"],
                                             }
                                         )
+                            # 每次模型调用后刷新上下文占用(usage 是最准的锚点)
+                            events.put(
+                                {
+                                    "type": "context",
+                                    "context": context_brief(
+                                        load_context(session.session_id)
+                                    ),
+                                }
+                            )
+                        elif node_name == "compact_node":
+                            _emit_compaction(events, update)
+                            events.put(
+                                {
+                                    "type": "context",
+                                    "context": context_brief(
+                                        load_context(session.session_id)
+                                    ),
+                                }
+                            )
                         elif node_name in ("tool_node", "limit_node"):
                             for msg in new_messages:
                                 if isinstance(msg, ToolMessage):
@@ -330,6 +432,11 @@ class SessionRequest(BaseModel):
     session_id: str = Field(default="", max_length=100)
 
 
+class CompactRequest(BaseModel):
+    session_id: str = Field(default="", max_length=100)
+    focus: str = Field(default="", max_length=2000)  # 压缩重点提示(可空)
+
+
 @app.get("/api/health")
 def health():
     return {
@@ -362,6 +469,9 @@ def session_detail(session_id: str):
         **meta,
         "can_resume": can_resume,
         "turns": messages_to_turns(messages, mark_running=running, mark_paused=paused),
+        "context": load_context(session_id),
+        "summary": str(snapshot_summary(session_id)),
+        "compaction": snapshot_compaction(session_id),
     }
 
 
@@ -470,6 +580,7 @@ def _spawn_worker_locked(
     events: queue.Queue,
     user_message: str | None,
     message: str | None = None,
+    compact_request: dict | None = None,
 ) -> None:
     """在已持有 session.lock 的前提下启动 worker;启动失败会释放锁。"""
     session.stop_event.clear()
@@ -477,7 +588,9 @@ def _spawn_worker_locked(
         session.session_id, message=message, status=storage.STATUS_RUNNING
     )
     thread = threading.Thread(
-        target=agent_worker, args=(session, events, user_message), daemon=True
+        target=agent_worker,
+        args=(session, events, user_message, compact_request),
+        daemon=True,
     )
     try:
         thread.start()
@@ -501,6 +614,30 @@ def chat(req: ChatRequest):
         # 落库:不存在则新建(标题取首条消息),存在则刷新 updated_at
         _spawn_worker_locked(session, events, message, message=message)
     except Exception as err:
+        return _error_stream(f"{type(err).__name__}: {err}")
+    return _stream_response(session_id, events)
+
+
+@app.post("/api/compact")
+def compact(req: CompactRequest):
+    """主动压缩上下文:把旧消息换成摘要,只保留最近几条原文(流式返回进度)"""
+    session_id = req.session_id.strip()
+    if not session_id or not storage.has_thread(session_id):
+        return _error_stream("会话不存在")
+    session_id, session = get_session(session_id)
+
+    if not session.lock.acquire(blocking=False):
+        return _conflict_response()
+    try:
+        if has_pending_work(session_id):
+            # 有挂起任务时压缩会与 checkpoint 里的中断点交错,先让用户恢复或停止
+            session.lock.release()
+            return _error_stream("该会话有未完成的任务,请先继续运行或停止后再压缩")
+        events: queue.Queue = queue.Queue()
+        _spawn_worker_locked(session, events, None, compact_request={"focus": req.focus})
+    except Exception as err:
+        if session.lock.locked():
+            session.lock.release()
         return _error_stream(f"{type(err).__name__}: {err}")
     return _stream_response(session_id, events)
 

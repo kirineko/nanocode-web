@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import {
   chatStream,
+  compactStream,
   deleteSession,
   fetchHealth,
   fetchSession,
@@ -9,11 +10,36 @@ import {
   stopRun,
 } from "./api";
 import type { AgentEvent } from "./api";
+import { ContextBar } from "./ContextBar";
 import { Markdown } from "./Markdown";
 import { ToolCard } from "./ToolCard";
-import type { Health, Part, SessionMeta, TextPart, ToolPart, Turn } from "./types";
+import type {
+  CompactionInfo,
+  ContextUsage,
+  Health,
+  Part,
+  SessionDetail,
+  SessionMeta,
+  TextPart,
+  ToolPart,
+  Turn,
+} from "./types";
 
 const CANCELLED_RESULT = "error: cancelled by user";
+
+/** 后端尚未返回 context 事件时的占位(字段会被事件里的实际值覆盖) */
+const DEFAULT_CONTEXT: ContextUsage = {
+  tokens: 0,
+  window: 1_000_000,
+  percent: 0,
+  auto_compact_percent: 40,
+  messages: 0,
+  has_summary: false,
+  exact: false,
+  input_tokens: 0,
+  output_tokens: 0,
+  cache_read: 0,
+};
 
 /** 会话列表里的时间显示:今天只显示时分,更早显示月日 */
 function formatTime(seconds: number): string {
@@ -105,6 +131,11 @@ export default function App() {
   const [banner, setBanner] = useState<string | null>(null);
   const [sessions, setSessions] = useState<SessionMeta[]>([]);
   const [sessionId, setSessionId] = useState("");
+  const [context, setContext] = useState<ContextUsage | null>(null);
+  const [summary, setSummary] = useState("");
+  const [compaction, setCompaction] = useState<CompactionInfo | null>(null);
+  const [compacting, setCompacting] = useState(false);
+  const [showSummary, setShowSummary] = useState(false);
 
   const sessionIdRef = useRef("");
   const turnsRef = useRef<Turn[]>([]);
@@ -123,6 +154,13 @@ export default function App() {
     await fetchSessions()
       .then(setSessions)
       .catch(() => {});
+  };
+
+  /** 用会话详情里的上下文/摘要/压缩记录刷新本地状态 */
+  const applyDetail = (detail: SessionDetail) => {
+    setContext(detail.context ?? null);
+    setSummary(detail.summary ?? "");
+    setCompaction(detail.compaction ?? null);
   };
 
   useEffect(() => {
@@ -146,6 +184,7 @@ export default function App() {
         .then((detail) => {
           if (sessionIdRef.current !== id) return;
           applyTurns(detail.turns);
+          applyDetail(detail);
           if (detail.status !== "running") {
             setRemoteRunning(false);
             setCanResume(detail.can_resume);
@@ -172,6 +211,7 @@ export default function App() {
       const detail = await fetchSession(expectedId);
       if (sessionIdRef.current !== expectedId) return;
       applyTurns(detail.turns);
+      applyDetail(detail);
       setCanResume(detail.can_resume);
       setRemoteRunning(detail.status === "running");
     } catch {
@@ -264,10 +304,37 @@ export default function App() {
           if (event.resumable !== undefined) setCanResume(event.resumable);
           break;
         }
+        case "context":
+          // 后端估算的上下文占用:每次模型调用/压缩后更新
+          setContext((prev) => ({ ...(prev ?? DEFAULT_CONTEXT), ...event.context }));
+          break;
+        case "compacting":
+          setCompacting(true);
+          setBanner(
+            event.manual
+              ? "正在压缩上下文…"
+              : "上下文接近上限，正在自动压缩历史…",
+          );
+          break;
+        case "compaction": {
+          setCompacting(false);
+          if (event.skipped) {
+            setBanner("历史太短，没有可压缩的内容");
+          } else {
+            setBanner(
+              `已压缩 ${event.summarized} 条旧消息，保留最近 ${event.kept} 条` +
+                `（上下文 ${event.tokens_before} → ${event.tokens_after} tokens）`,
+            );
+            void refreshSessions();
+          }
+          break;
+        }
         case "error":
+          setCompacting(false);
           setBanner(event.content);
           break;
         case "done":
+          setCompacting(false);
           break;
       }
     };
@@ -352,6 +419,7 @@ export default function App() {
       if (sessionIdRef.current !== id) return;
       if (!detail.can_resume) {
         applyTurns(detail.turns);
+        applyDetail(detail);
         setCanResume(false);
         setStreaming(false);
         setBanner("没有可恢复的中断点");
@@ -361,6 +429,7 @@ export default function App() {
         ...resumePausedTurns(detail.turns),
         { role: "assistant", parts: [] },
       ]);
+      applyDetail(detail);
     } catch (err) {
       setStreaming(false);
       setBanner(`恢复失败: ${(err as Error).message}`);
@@ -399,6 +468,72 @@ export default function App() {
     }
   };
 
+  /** 主动压缩上下文:把旧消息换成摘要(可填压缩重点,留空则整体压缩) */
+  const compact = async () => {
+    const id = sessionIdRef.current;
+    if (!id || streaming || remoteRunning || compacting) return;
+    if (canResume) {
+      setBanner("该会话有未完成的任务，请先继续运行或停止后再压缩");
+      return;
+    }
+    const focus = window.prompt(
+      "压缩重点（可留空）：例如「只保留与登录相关的改动」",
+      "",
+    );
+    if (focus === null) return; // 用户取消
+
+    setBanner(null);
+    setCompacting(true);
+    const abort = new AbortController();
+    abortRef.current = abort;
+    try {
+      await compactStream(
+        id,
+        focus.trim(),
+        (event) => {
+          switch (event.type) {
+            case "context":
+              setContext((prev) => ({
+                ...(prev ?? DEFAULT_CONTEXT),
+                ...event.context,
+              }));
+              break;
+            case "compacting":
+              setBanner("正在压缩上下文…");
+              break;
+            case "compaction":
+              setCompacting(false);
+              if (event.skipped) {
+                setBanner("历史太短，没有可压缩的内容");
+              } else {
+                setBanner(
+                  `已压缩 ${event.summarized} 条旧消息，保留最近 ${event.kept} 条` +
+                    `（上下文 ${event.tokens_before} → ${event.tokens_after} tokens）`,
+                );
+              }
+              break;
+            case "error":
+              setBanner(event.content);
+              break;
+          }
+        },
+        abort.signal,
+      );
+    } catch (err) {
+      if ((err as Error).name !== "AbortError") {
+        setBanner(`压缩失败: ${(err as Error).message}`);
+      }
+    } finally {
+      if (abortRef.current === abort) {
+        abortRef.current = null;
+        setCompacting(false);
+        // 压缩改写了 checkpoint 里的历史(删除旧消息),刷新界面与上下文条
+        await syncActiveSession(id);
+        void refreshSessions();
+      }
+    }
+  };
+
   /** 开启全新会话:先让后台停止,再断开前端流 */
   const newSession = async () => {
     const id = sessionIdRef.current;
@@ -414,6 +549,11 @@ export default function App() {
     setStopping(false);
     setStreaming(false);
     setRemoteRunning(false);
+    setContext(null);
+    setSummary("");
+    setCompaction(null);
+    setCompacting(false);
+    setShowSummary(false);
   };
 
   /** 从 SQLite 加载历史会话 */
@@ -425,7 +565,10 @@ export default function App() {
       setSessionId(detail.session_id);
       sessionIdRef.current = detail.session_id;
       applyTurns(detail.turns);
+      applyDetail(detail);
       setCanResume(detail.can_resume);
+      setCompacting(false);
+      setShowSummary(false);
       setStopping(false);
       setRemoteRunning(detail.status === "running");
       if (detail.status === "running") {
@@ -493,6 +636,18 @@ export default function App() {
               </span>
             )}
           </div>
+          {sessionId && (
+            <ContextBar
+              context={context}
+              compacting={compacting}
+              compaction={compaction}
+              summary={summary}
+              showSummary={showSummary}
+              onToggleSummary={() => setShowSummary((v) => !v)}
+              onCompact={() => void compact()}
+              disabled={streaming || remoteRunning}
+            />
+          )}
         </header>
 
         <main className="chat">

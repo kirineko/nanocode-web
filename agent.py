@@ -1,6 +1,5 @@
 import contextvars
 import json
-import operator
 import os
 import re
 import signal
@@ -8,7 +7,7 @@ import subprocess
 import threading
 import time
 from pathlib import Path
-from typing import Annotated, Any, Literal, TypedDict, cast
+from typing import Annotated, Any, Literal, Mapping, TypedDict, cast
 
 import httpx
 
@@ -18,12 +17,14 @@ from langchain.messages import (
     AIMessage,
     AnyMessage,
     HumanMessage,
+    RemoveMessage,
     SystemMessage,
     ToolMessage,
 )
 from langchain.tools import tool
 from langchain_core.messages import AIMessageChunk
 from langgraph.graph import END, START, StateGraph
+from langgraph.graph.message import REMOVE_ALL_MESSAGES, add_messages
 from langgraph.types import interrupt
 
 from storage import checkpointer
@@ -36,6 +37,17 @@ CWD = os.getcwd()
 MAX_OUTPUT = 30_000  # 工具输出最大字符数，防止撑爆上下文
 BASH_TIMEOUT = 30  # bash 命令超时（秒）
 IGNORE_DIRS = {".git", "__pycache__", "node_modules", ".venv", "venv", "dist", "build"}
+
+# 上下文管理:窗口大小、自动压缩阈值、压缩策略
+CONTEXT_WINDOW = 1_000_000  # deepseek-flash 上下文窗口(官方文档 1M tokens)
+AUTO_COMPACT_RATIO = 0.4  # 上下文用到窗口的 40%(400K)时自动压缩历史
+KEEP_RECENT_MESSAGES = 10  # 自动压缩后原样保留的最近消息条数(按完整分组切,不会切断工具配对)
+KEEP_RECENT_TOKENS = 150_000  # 自动压缩后原样保留的近期上下文 token 下限(约窗口的 15%)
+KEEP_RECENT_MANUAL_MESSAGES = 4  # 手动压缩保留得更少,否则刚聊几轮时点压缩等于没压
+KEEP_RECENT_MANUAL_TOKENS = 0  # 手动压缩不看 token 下限:用户点了压缩就压,能压多少压多少
+SUMMARY_MAX_TOKENS = 4000  # 摘要本身的最大输出
+SUMMARY_MSG_MAX_CHARS = 8_000  # 送进摘要的单条消息最大字符数(头尾保留)
+SUMMARY_INPUT_MAX_CHARS = 240_000  # 送进摘要的消息总字符上限
 
 # 联网工具(DeepSeek 工具 API):搜索与抓取都是只读接口,与模型共用同一个 API Key
 WEB_TIMEOUT = 60  # 单次请求超时(秒)
@@ -63,18 +75,62 @@ def is_cancelled() -> bool:
     return event is not None and event.is_set()
 
 
+def middle_truncate(text: str, limit: int) -> str:
+    """截断到 limit 字符以内，保留头尾关键信息"""
+    if len(text) <= limit:
+        return text
+    head = text[: limit // 2]
+    tail = text[-(limit - limit // 2) :]
+    return f"{head}\n... [truncated {len(text) - limit} chars] ...\n{tail}"
+
+
 def truncate(text: str) -> str:
     """截断过长的输出，保留头尾"""
-    if len(text) <= MAX_OUTPUT:
-        return text
-    head = text[: MAX_OUTPUT // 2]
-    tail = text[-MAX_OUTPUT // 2 :]
-    return f"{head}\n... [truncated {len(text) - MAX_OUTPUT} chars] ...\n{tail}"
+    return middle_truncate(text, MAX_OUTPUT)
 
 
 def should_ignore(parts) -> bool:
     """路径各段中是否包含应忽略的目录"""
     return any(part in IGNORE_DIRS for part in parts)
+
+
+def message_text(content: Any) -> str:
+    """提取消息 content 里的文本(LangChain content 可能是 str 或 content-block 列表)"""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "".join(
+            block.get("text", "") for block in content if isinstance(block, dict)
+        )
+    return ""
+
+
+# 上下文计量:估算 token 数。实测 deepseek-flash 的分词比(每 1k 字符的 token 数):
+# 中文 523、英文 156、代码 253、JSON 344、纯数字 454。这里按字符类别取偏保守(偏高)
+# 的权重——宁可早一点触发压缩，也别贴着窗口上限才发现超了。
+_CJK_RE = re.compile(r"[\u2e80-\u9fff\uf900-\ufaff\uff00-\uffef]")
+_DIGIT_RE = re.compile(r"[0-9]")
+
+
+def estimate_text_tokens(text: str) -> int:
+    """估算一段文本的 token 数(拿不到真实 usage 时的兜底)"""
+    if not text:
+        return 0
+    cjk = len(_CJK_RE.findall(text))
+    digits = len(_DIGIT_RE.findall(text))
+    other = max(len(text) - cjk - digits, 0)
+    return int(cjk * 0.55 + digits * 0.45 + other * 0.28) + 1
+
+
+def estimate_message_tokens(msg: AnyMessage) -> int:
+    """估算单条消息占用的 token(含工具调用参数/工具结果/角色开销)"""
+    text = message_text(msg.content)
+    if isinstance(msg, AIMessage) and msg.tool_calls:
+        text += json.dumps(
+            [{"name": call["name"], "args": call["args"]} for call in msg.tool_calls],
+            ensure_ascii=False,
+        )
+    return estimate_text_tokens(text) + 4
 
 
 # 1. 工具定义
@@ -534,8 +590,13 @@ model_with_tools = model.bind_tools(tools)
 
 # 2. State定义
 class MessagesState(TypedDict):
-    messages: Annotated[list[AnyMessage], operator.add]
+    # 用 add_messages 而不是 operator.add:它支持 RemoveMessage(压缩历史时删消息),
+    # 并给缺少 id 的消息(如 tool_node 产出的 ToolMessage)补上 id,便于精确替换/删除
+    messages: Annotated[list[AnyMessage], add_messages]
     llm_calls: int
+    summary: str  # 压缩后的历史摘要(空串 = 还没压缩过)
+    compact_request: dict | None  # 手动压缩请求,{"focus": str};None 表示没有
+    compaction: dict | None  # 最近一次压缩的信息(tokens/条数/是否手动),给 UI 用
 
 
 INTERRUPTED_TOOL_RESULT = "error: tool call was interrupted before returning a result"
@@ -550,19 +611,318 @@ STEP_LIMIT_NOTICE = (
 )
 
 
-def round_llm_calls(messages: list[AnyMessage]) -> int:
-    """统计当前用户回合内的 LLM 调用次数(遇到最近的 HumanMessage 即重置)。
+def build_system_prompt(summary: str = "") -> str:
+    """系统提示词。有压缩摘要时附在末尾,让模型拿到被压缩掉的历史要点。"""
+    prompt = (
+        "You are a coding agent. You help the user read, write and refactor code.\n"
+        f"Working directory: {CWD}\n"
+        "Prefer read/grep/glob to understand code before editing.\n"
+        "Use edit for precise changes; verify with bash (e.g. run tests) when useful.\n"
+        "Use web_search for up-to-date or external information (library docs, releases, error\n"
+        "messages, API references) and web_fetch to read a specific page in full. Cite the\n"
+        "URLs you used. Do not use web tools when local files already answer the question."
+    )
+    if summary:
+        prompt += (
+            "\n\n## Summary of earlier conversation\n"
+            "The messages below are the recent part of the session. Earlier history was\n"
+            "compacted into this summary — treat it as established context:\n\n"
+            f"{summary}"
+        )
+    return prompt
 
-    用消息历史而不是持久化的 llm_calls 计数,这样 /api/chat 的新一轮、
-    /api/resume 的恢复以及历史遗留的超限旧会话都会自动获得新的步数预算。
+
+_TOOL_SCHEMA_TOKENS: int | None = None
+
+
+def tool_schema_tokens() -> int:
+    """工具 schema 固定占用的 token(每次请求都会带上,算进上下文占用)"""
+    global _TOOL_SCHEMA_TOKENS
+    if _TOOL_SCHEMA_TOKENS is None:
+        from langchain_core.utils.function_calling import convert_to_openai_tool
+
+        schemas = [convert_to_openai_tool(t) for t in tools]
+        _TOOL_SCHEMA_TOKENS = estimate_text_tokens(json.dumps(schemas, ensure_ascii=False))
+    return _TOOL_SCHEMA_TOKENS
+
+
+def context_usage(
+    messages: list[AnyMessage], summary: str = "", compaction: dict | None = None
+) -> dict:
+    """当前上下文的 token 占用,用于展示与自动压缩判断。
+
+    最近一次模型调用返回的 usage 是最准的锚点:input_tokens 就是当时的完整提示词
+    (system + 工具 schema + 摘要 + 历史),加上它自己的输出就是调用后的上下文,
+    再补上之后新增消息(工具结果等)的估算即可。拿不到锚点(如刚压缩完)时退回纯估算。
     """
-    count = 0
-    for msg in reversed(messages):
-        if isinstance(msg, HumanMessage):
+    compaction = compaction or {}
+    # 压缩只看 messages_after 之后的消息,更早的锚点已经不对应当前的上下文了
+    min_anchor = int(compaction.get("messages_after") or 0)
+    anchor: AIMessage | None = None
+    anchor_idx = -1
+    for i in range(len(messages) - 1, -1, -1):
+        if i < min_anchor:
             break
-        if isinstance(msg, AIMessage):
-            count += 1
-    return count
+        msg = messages[i]
+        if isinstance(msg, AIMessage) and msg.usage_metadata:
+            anchor, anchor_idx = msg, i
+            break
+
+    if anchor is not None:
+        usage = anchor.usage_metadata or {}
+        input_tokens = int(usage.get("input_tokens", 0))
+        output_tokens = int(usage.get("output_tokens", 0))
+        details = usage.get("input_token_details") or {}
+        cache_read = int(details.get("cache_read") or 0)
+        tokens = input_tokens + output_tokens
+        for msg in messages[anchor_idx + 1 :]:
+            tokens += estimate_message_tokens(msg)
+        exact = True
+    else:
+        tokens = estimate_text_tokens(build_system_prompt(summary)) + tool_schema_tokens()
+        tokens += sum(estimate_message_tokens(msg) for msg in messages)
+        input_tokens = tokens
+        output_tokens = 0
+        cache_read = 0
+        exact = False
+
+    return {
+        "tokens": tokens,
+        "window": CONTEXT_WINDOW,
+        "percent": round(tokens / CONTEXT_WINDOW * 100, 1),
+        "auto_compact_percent": round(AUTO_COMPACT_RATIO * 100, 1),
+        "messages": len(messages),
+        "has_summary": bool(summary),
+        "exact": exact,
+        "input_tokens": input_tokens,
+        "output_tokens": output_tokens,
+        "cache_read": cache_read,
+    }
+
+
+# 3. 上下文压缩
+def group_messages(messages: list[AnyMessage]) -> list[list[AnyMessage]]:
+    """把消息切成不可拆分的最小单元。
+
+    带 tool_calls 的 AIMessage 与其全部 ToolMessage 结果必须在一起:压缩时在组边界
+    切分,才不会出现「有 tool_call 没有结果」的历史(模型 API 会返回 400)。
+    """
+    groups: list[list[AnyMessage]] = []
+    i = 0
+    while i < len(messages):
+        msg = messages[i]
+        group = [msg]
+        if isinstance(msg, AIMessage) and msg.tool_calls:
+            while i + 1 < len(messages) and isinstance(messages[i + 1], ToolMessage):
+                i += 1
+                group.append(messages[i])
+        groups.append(group)
+        i += 1
+    return groups
+
+
+def split_history(
+    messages: list[AnyMessage],
+    keep_messages: int | None = None,
+    keep_tokens: int | None = None,
+) -> tuple[list[AnyMessage], list[AnyMessage]]:
+    """返回 (待压缩的旧消息, 原样保留的最近消息)。
+
+    从后往前保留最近的若干组,直到同时满足「至少 keep_messages 条」和
+    「至少 keep_tokens 个 token 的近期上下文」——两个条件都要满足,所以保留段
+    取两者中较长的那一段。只在完整组边界上切;若整段历史都落在保留窗口内,
+    则没有可压缩的内容(返回空列表)。
+    keep_* 传 None 时取模块级默认值(即上方的常量)。
+    """
+    if keep_messages is None:
+        keep_messages = KEEP_RECENT_MESSAGES
+    if keep_tokens is None:
+        keep_tokens = KEEP_RECENT_TOKENS
+    groups = group_messages(messages)
+    keep_from = len(groups)
+    kept_count = 0
+    kept_tokens = 0
+    while keep_from > 0 and (kept_count < keep_messages or kept_tokens < keep_tokens):
+        keep_from -= 1
+        group = groups[keep_from]
+        kept_count += len(group)
+        kept_tokens += sum(estimate_message_tokens(msg) for msg in group)
+    if keep_from == 0:
+        return [], messages
+    # 让保留段从一条用户消息开始(别把某一轮从中间劈开),必要时往前多留几条;
+    # 若整个历史就是同一个用户回合(长 agent loop),退回原边界——否则永远压不动
+    boundary = keep_from
+    while keep_from > 0 and not isinstance(groups[keep_from][0], HumanMessage):
+        keep_from -= 1
+    if keep_from == 0:
+        keep_from = boundary
+    cut = sum(len(group) for group in groups[:keep_from])
+    return messages[:cut], messages[cut:]
+
+
+SUMMARY_PROMPT = """You are compacting the context of a long coding-agent session.
+
+The messages below will be REPLACED by the summary you write. After compaction you will
+only have this summary and the most recent messages, so the summary must carry everything
+needed to continue the work without the original messages. Be specific: exact file paths,
+command lines, symbol names, error messages, and decisions with their reasons. Do not
+invent anything that is not in the conversation.
+
+Write the summary in the same language the user writes in. Use exactly these sections:
+
+## SESSION INTENT
+What the user is trying to accomplish overall, plus any constraints or preferences stated.
+
+## DECISIONS & FINDINGS
+Choices made and why; root causes found; approaches rejected and why.
+
+## FILES & ARTIFACTS
+Files read/written/edited and what was done to each; commands run and their key output.
+
+## CURRENT STATE
+Where things stand right now: what works, what is broken, what was in progress.
+
+## NEXT STEPS
+Concrete remaining steps to finish the task.
+
+Output only the summary, with no preamble or closing remarks."""
+
+summary_model = init_chat_model(MODEL, max_tokens=SUMMARY_MAX_TOKENS)
+
+
+def render_for_summary(messages: list[AnyMessage]) -> str:
+    """把要压缩的消息渲染成给摘要模型看的文本(每条按 SUMMARY_MSG_MAX_CHARS 截断)"""
+    chunks: list[str] = []
+    for msg in messages:
+        text = message_text(msg.content)
+        if isinstance(msg, HumanMessage):
+            role = "User"
+        elif isinstance(msg, AIMessage):
+            role = "Assistant"
+            if msg.tool_calls:
+                calls = "\n".join(
+                    f"- {call['name']}({json.dumps(call['args'], ensure_ascii=False)})"
+                    for call in msg.tool_calls
+                )
+                text = f"{text}\n[tool calls]\n{calls}" if text else f"[tool calls]\n{calls}"
+        elif isinstance(msg, ToolMessage):
+            role = f"Tool result ({msg.name or 'tool'})"
+        else:
+            role = "Message"
+        body = middle_truncate(text.strip(), SUMMARY_MSG_MAX_CHARS) or "(empty)"
+        chunks.append(f"### {role}\n{body}")
+    return middle_truncate("\n\n".join(chunks), SUMMARY_INPUT_MAX_CHARS)
+
+
+def summarize(
+    messages: list[AnyMessage], existing_summary: str, focus: str
+) -> str:
+    """调用模型把旧消息压成摘要;已有的摘要会被合并进来(增量压缩)"""
+    parts: list[str] = []
+    if existing_summary:
+        parts.append(
+            "## Earlier summary (history already compacted before this)\n\n"
+            f"{existing_summary}\n\n"
+            "Write one updated summary that covers BOTH the earlier summary above and\n"
+            "the new messages below. The earlier summary is the only record of that part\n"
+            "of the session, so carry over every still-relevant detail from it — file\n"
+            "paths, decisions, commands, findings — instead of shortening or dropping it.\n"
+            "Only remove something when the new messages clearly make it obsolete."
+        )
+    if focus:
+        parts.append(
+            "## Focus requested by the user\n\n"
+            f"{focus}\n\n"
+            "Pay particular attention to this when writing the summary (but do not drop\n"
+            "other important facts just because they are not in the focus)."
+        )
+    parts.append("## Messages to summarize\n\n" + render_for_summary(messages))
+    prompt = [SystemMessage(content=SUMMARY_PROMPT), HumanMessage(content="\n\n".join(parts))]
+
+    # 摘要是一次较长的模型调用:自己消费流式 chunk 以便随时响应停止
+    stream = summary_model.stream(prompt)
+    full: Any = None
+    try:
+        for chunk in stream:
+            full = chunk if full is None else full + chunk
+            if is_cancelled():
+                interrupt({"reason": "stopped by user", "node": "compact_node"})
+    finally:
+        close = getattr(stream, "close", None)
+        if close:
+            close()
+    if is_cancelled():
+        interrupt({"reason": "stopped by user", "node": "compact_node"})
+    return message_text(full.content if full is not None else "").strip()
+
+
+def needs_compaction(state: Mapping[str, Any]) -> bool:
+    """是否需要压缩:手动请求一定有;自动压缩要求有可压缩的历史且用量超过阈值"""
+    if state.get("compact_request") is not None:
+        return True
+    messages = state["messages"]
+    to_summarize, _ = split_history(messages)
+    if not to_summarize:
+        return False
+    usage = context_usage(messages, state.get("summary") or "", state.get("compaction"))
+    return usage["tokens"] >= CONTEXT_WINDOW * AUTO_COMPACT_RATIO
+
+
+def compact_node(state: dict) -> dict:
+    """压缩历史:旧消息交给模型生成摘要,只保留最近若干条原文。
+
+    - 自动压缩:用量达到 AUTO_COMPACT_RATIO 时由路由进入,压缩完继续本轮(llm_call)
+    - 手动压缩:compact_request 来自 /api/compact(可带 focus),压缩完直接结束
+    """
+    if is_cancelled():
+        interrupt({"reason": "stopped by user", "node": "compact_node"})
+
+    request = state.get("compact_request")
+    manual = request is not None
+    focus = str((request or {}).get("focus") or "").strip()
+    messages = state["messages"]
+    summary = state.get("summary") or ""
+    before = context_usage(messages, summary, state.get("compaction"))
+
+    to_summarize, kept = split_history(
+        messages,
+        keep_messages=KEEP_RECENT_MANUAL_MESSAGES if manual else KEEP_RECENT_MESSAGES,
+        keep_tokens=KEEP_RECENT_MANUAL_TOKENS if manual else KEEP_RECENT_TOKENS,
+    )
+    if not to_summarize:
+        # 历史还太短,全部都在保留窗口里:不改消息,只记一笔供 UI 提示
+        return {
+            "compact_request": None,
+            "compaction": {
+                **(state.get("compaction") or {}),
+                "manual": manual,
+                "skipped": True,
+                "at": time.time(),
+            },
+        }
+
+    new_summary = summarize(to_summarize, summary, focus)
+    if not new_summary:
+        raise RuntimeError("摘要生成失败:模型返回空内容")
+
+    after = context_usage(kept, new_summary, {"messages_after": len(kept)})
+    compaction = {
+        "manual": manual,
+        "skipped": False,
+        "summarized": len(to_summarize),
+        "kept": len(kept),
+        "tokens_before": before["tokens"],
+        "tokens_after": after["tokens"],
+        "messages_after": len(kept),  # 压缩后保留的消息数:更早的 usage 锚点作废
+        "focus": focus,
+        "at": time.time(),
+    }
+    return {
+        "messages": [RemoveMessage(id=REMOVE_ALL_MESSAGES), *kept],
+        "summary": new_summary,
+        "compact_request": None,
+        "compaction": compaction,
+    }
 
 
 def ensure_tool_results(messages: list[AnyMessage]) -> list[AnyMessage]:
@@ -618,17 +978,7 @@ def llm_call(state: dict):
         interrupt({"reason": "stopped by user", "node": "llm_call"})
 
     prompt = [
-        SystemMessage(
-            content=(
-                "You are a coding agent. You help the user read, write and refactor code.\n"
-                f"Working directory: {CWD}\n"
-                "Prefer read/grep/glob to understand code before editing.\n"
-                "Use edit for precise changes; verify with bash (e.g. run tests) when useful.\n"
-                "Use web_search for up-to-date or external information (library docs, releases, error\n"
-                "messages, API references) and web_fetch to read a specific page in full. Cite the\n"
-                "URLs you used. Do not use web tools when local files already answer the question."
-            )
-        )
+        SystemMessage(content=build_system_prompt(state.get("summary") or ""))
     ] + ensure_tool_results(state["messages"])
 
     # 自己消费流式 chunk:每个 chunk 之间检查停止信号,用户暂停时立即关闭流并 interrupt,
@@ -659,6 +1009,8 @@ def llm_call(state: dict):
             id=acc.id,
             additional_kwargs=acc.additional_kwargs,
             response_metadata=acc.response_metadata,
+            # usage 必须带上:上下文占用用它作锚点(真实的提示词 token 数)
+            usage_metadata=acc.usage_metadata,
         )
 
     return {"messages": [response], "llm_calls": llm_calls}
@@ -732,8 +1084,9 @@ def should_continue(state: MessagesState) -> Literal["tool_node", "limit_node", 
         # 已请求暂停:交给 tool_node 入口 interrupt,保住这个挂起点
         if is_cancelled():
             return "tool_node"
-        # 步数预算按本轮(最近一条用户消息之后)计算;用尽则转入 limit_node 收尾
-        if round_llm_calls(messages) >= MAX_LLM_CALLS:
+        # 步数预算按本轮计数(state.llm_calls 在收到 HumanMessage 时重置为 1);
+        # 用状态里的计数而不是数消息,压缩历史删掉消息也不会把预算清零
+        if state.get("llm_calls", 0) >= MAX_LLM_CALLS:
             return "limit_node"
         return "tool_node"
 
@@ -741,10 +1094,26 @@ def should_continue(state: MessagesState) -> Literal["tool_node", "limit_node", 
     return "__end__"
 
 
-def after_tool_node(state: MessagesState) -> Literal["tool_node", "llm_call"]:
-    """还有未执行的 tool_call 就继续下一个;否则回到模型生成下一步。"""
+def route_entry(state: MessagesState) -> Literal["compact_node", "llm_call"]:
+    """图入口:需要压缩(手动请求或用量超阈值)就先压缩,否则直接调用模型"""
+    return "compact_node" if needs_compaction(state) else "llm_call"
+
+
+def after_compact(state: MessagesState) -> Literal["llm_call", "__end__"]:
+    """手动压缩是一次性操作,压完就结束;自动压缩则继续本轮对话"""
+    compaction = state.get("compaction") or {}
+    return "__end__" if compaction.get("manual") else "llm_call"
+
+
+def after_tool_node(
+    state: MessagesState,
+) -> Literal["tool_node", "compact_node", "llm_call"]:
+    """还有未执行的 tool_call 就继续下一个;否则视上下文用量决定压缩或回到模型"""
     if pending_tool_call(state["messages"]) is not None:
         return "tool_node"
+    # 工具输出往往一次就顶掉几万 token,所以每轮工具执行完都检查一次用量
+    if needs_compaction(state):
+        return "compact_node"
     return "llm_call"
 
 
@@ -770,14 +1139,20 @@ agent_builder = StateGraph(MessagesState)  # ty: ignore[invalid-argument-type]
 agent_builder.add_node("llm_call", llm_call)
 agent_builder.add_node("tool_node", tool_node)
 agent_builder.add_node("limit_node", limit_node)
+agent_builder.add_node("compact_node", compact_node)
 
 # Add edges to connect nodes
-agent_builder.add_edge(START, "llm_call")
+agent_builder.add_conditional_edges(
+    START, route_entry, ["compact_node", "llm_call"]
+)
+agent_builder.add_conditional_edges(
+    "compact_node", after_compact, ["llm_call", END]
+)
 agent_builder.add_conditional_edges(
     "llm_call", should_continue, ["tool_node", "limit_node", END]
 )
 agent_builder.add_conditional_edges(
-    "tool_node", after_tool_node, ["tool_node", "llm_call"]
+    "tool_node", after_tool_node, ["tool_node", "compact_node", "llm_call"]
 )
 agent_builder.add_edge("limit_node", END)
 
@@ -815,6 +1190,22 @@ def main():
             thread_no += 1
             config = cli_config(thread_no)
             print("⏺ 已清空会话")
+            continue
+        if user_input == "/compact" or user_input.startswith("/compact "):
+            # 主动压缩:/compact [重点提示],与网页端的「压缩上下文」按钮等价
+            result = agent.invoke(
+                {"compact_request": {"focus": user_input[len("/compact") :].strip()}},
+                config=config,
+            )
+            compaction = result.get("compaction") or {}
+            if compaction.get("skipped"):
+                print("⏺ 历史太短,没有可压缩的内容")
+            else:
+                print(
+                    f"⏺ 已压缩 {compaction.get('summarized', 0)} 条旧消息"
+                    f",上下文 {compaction.get('tokens_before', 0)} → "
+                    f"{compaction.get('tokens_after', 0)} tokens"
+                )
             continue
 
         result = agent.invoke(

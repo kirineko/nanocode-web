@@ -1,4 +1,4 @@
-import type { Health, SessionDetail, SessionMeta } from "./types";
+import type { ContextUsage, Health, SessionDetail, SessionMeta } from "./types";
 
 export type AgentEvent =
   | { type: "meta"; session_id: string; model: string; cwd: string }
@@ -9,6 +9,18 @@ export type AgentEvent =
       id: string;
       result: string;
       cancelled?: boolean;
+    }
+  | { type: "context"; context: Partial<ContextUsage> }
+  | { type: "compacting"; manual: boolean; focus: string }
+  | {
+      type: "compaction";
+      manual: boolean;
+      skipped: boolean;
+      summarized: number;
+      kept: number;
+      tokens_before: number;
+      tokens_after: number;
+      focus: string;
     }
   | { type: "stopped"; resumable?: boolean }
   | { type: "error"; content: string }
@@ -71,6 +83,21 @@ export async function resumeStream(
   signal?: AbortSignal,
 ): Promise<void> {
   return streamNdjson("/api/resume", { session_id: sessionId }, onEvent, signal);
+}
+
+/** 主动压缩上下文(旧消息换成摘要),focus 为可选的压缩重点 */
+export async function compactStream(
+  sessionId: string,
+  focus: string,
+  onEvent: (event: AgentEvent) => void,
+  signal?: AbortSignal,
+): Promise<void> {
+  return streamNdjson(
+    "/api/compact",
+    { session_id: sessionId, focus },
+    onEvent,
+    signal,
+  );
 }
 
 /** 请求后端停止当前运行 */
