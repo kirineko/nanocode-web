@@ -18,6 +18,7 @@ import type { AgentEvent } from "./api";
 import { ApprovalModal } from "./ApprovalModal";
 import { ApprovalToggle } from "./ApprovalToggle";
 import { ContextBar } from "./ContextBar";
+import { JobsDrawer } from "./JobsDrawer";
 import { Logo } from "./Logo";
 import { Markdown } from "./Markdown";
 import { ReasoningBlock } from "./ReasoningBlock";
@@ -294,6 +295,9 @@ export default function App() {
   const [compaction, setCompaction] = useState<CompactionInfo | null>(null);
   const [compacting, setCompacting] = useState(false);
   const [showSummary, setShowSummary] = useState(false);
+  // 后台任务(服务)抽屉:开关 + 角标计数(总数/运行中)
+  const [showJobs, setShowJobs] = useState(false);
+  const [jobCounts, setJobCounts] = useState({ total: 0, running: 0 });
 
   const sessionIdRef = useRef("");
   const turnsRef = useRef<Turn[]>([]);
@@ -1161,6 +1165,20 @@ export default function App() {
             )}
           </div>
           <div className="header-right">
+            <button
+              className={`jobs-btn ${jobCounts.running > 0 ? "active" : ""}`}
+              onClick={() => setShowJobs((v) => !v)}
+              title="后台服务:查看/停止/重启 Agent 启动的常驻进程"
+            >
+              ▶ 服务
+              {jobCounts.total > 0 && (
+                <span className="jobs-badge">
+                  {jobCounts.running > 0
+                    ? `${jobCounts.running}/${jobCounts.total}`
+                    : jobCounts.total}
+                </span>
+              )}
+            </button>
             {sessionId && (
               <ContextBar
                 context={context}
@@ -1365,6 +1383,13 @@ export default function App() {
           onClose={() => setShowWorkspace(false)}
         />
       )}
+
+      <JobsDrawer
+        open={showJobs}
+        sessionId={sessionId}
+        onCounts={setJobCounts}
+        onClose={() => setShowJobs(false)}
+      />
     </div>
   );
 }

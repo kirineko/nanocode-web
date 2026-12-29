@@ -38,6 +38,15 @@ content-block 形式挂进 HumanMessage;模型输出的思维链以 reasoning �
 agent.DEFAULT_CWD),由 /api/workspace 或随 /api/chat 一起设置,下一轮生效;
 worker 启动时把它设进 agent 的 ContextVar,bash/read/write/edit/grep/glob 与系统提示词
 都按它解析相对路径。/api/fs/dirs 列出目录,供前端逐级选择。
+后台任务(服务): jobs.JOBS 维护 Agent 用 job_start/job_stop/job_logs/job_list 启动的常驻
+进程(npm run dev、uvicorn 之类,不会被 BASH_TIMEOUT 掐掉,输出收在有界缓冲里)。
+  GET    /api/jobs?session_id=        -> {"jobs":[...]}            # 列表(空 session_id = 全部)
+  POST   /api/jobs                    -> {"ok","job"}              # 手动启动 {"session_id","cmd","name"}
+  POST   /api/jobs/{id}/stop          -> {"ok","job"}              # 杀整个进程组
+  POST   /api/jobs/{id}/restart       -> {"ok","job"}              # 按原 cmd/cwd 重启
+  GET    /api/jobs/{id}/logs?lines=   -> {"ok","job","logs"}       # 最近输出
+  DELETE /api/jobs/{id}               -> {"ok"}                    # 移除(在跑的会先停)
+前端顶栏「▶ 服务」按钮打开右侧抽屉管理;删除会话时会一并停掉该会话的 job。
 
 会话列表接口:
   GET    /api/sessions              -> {"sessions":[{session_id,title,created_at,updated_at,status}]}
@@ -73,6 +82,7 @@ from langgraph.types import Command
 from pydantic import BaseModel, Field
 
 import agent
+import jobs
 import storage
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -386,6 +396,8 @@ def agent_worker(
     switch_token = agent.set_approval_switch(switch)
     effort_token = agent.set_reasoning_effort(session.reasoning_effort)
     workspace_token = agent.set_workspace(session.workspace)
+    # job_start 产生的后台任务记在这个会话名下(抽屉按会话过滤)
+    jobs_token = jobs.set_session(session.session_id)
     try:
         # 恢复时重放已完成节点会再次产出旧 AI 消息的 token/tool_start,
         # 这些内容前端已经从 checkpoint 历史里拿到了,按消息 id 跳过避免重复。
@@ -538,6 +550,7 @@ def agent_worker(
         agent.reset_approval_switch(switch_token)
         agent.reset_reasoning_effort(effort_token)
         agent.reset_workspace(workspace_token)
+        jobs.reset_session(jobs_token)
         stopped = session.stop_event.is_set()
         pending = False
         deleted = session.deleted
@@ -611,6 +624,12 @@ class WorkspaceRequest(BaseModel):
     workspace: str = Field(default="", max_length=4096)  # 空串 = 默认工作区
 
 
+class JobStartRequest(BaseModel):
+    session_id: str = Field(default="", max_length=100)
+    cmd: str = Field(min_length=1, max_length=4000)
+    name: str = Field(default="", max_length=100)
+
+
 @app.get("/api/health")
 def health():
     return {
@@ -659,6 +678,17 @@ def session_detail(session_id: str):
     }
 
 
+def stop_session_jobs(session_id: str) -> None:
+    """会话被删除时,把它名下的后台任务一起停掉并移除(不然会留下孤儿进程)。"""
+    if not session_id:
+        return
+    for job in jobs.JOBS.list(session_id):
+        try:
+            jobs.JOBS.remove(job.id)
+        except Exception:
+            pass
+
+
 def _delete_session_safely(session_id: str) -> bool:
     """删除会话记录与 checkpoint,避免运行中的 worker 收尾时把记录写回来。
 
@@ -700,7 +730,9 @@ def _delete_session_safely(session_id: str) -> bool:
 @app.delete("/api/sessions/{session_id}")
 def delete_session(session_id: str):
     """删除会话:先通知正在运行的 worker 停止,再清掉记录与 checkpoint 状态"""
-    return {"ok": True, "existed": _delete_session_safely(session_id)}
+    existed = _delete_session_safely(session_id)
+    stop_session_jobs(session_id)
+    return {"ok": True, "existed": existed}
 
 
 @app.post("/api/reset")
@@ -708,6 +740,7 @@ def reset(req: SessionRequest):
     """等价于删除会话(旧前端按钮仍走这个接口)"""
     session_id = req.session_id.strip()
     _delete_session_safely(session_id)
+    stop_session_jobs(session_id)
     return {"ok": True}
 
 
@@ -931,9 +964,68 @@ def compact(req: CompactRequest):
     return _stream_response(session_id, events)
 
 
+# 后台任务(服务)管理:抽屉里的列表 / 日志 / 停止 / 重启。
+# job 本身由 jobs.JobManager 维护(进程级单例,agent 的 job_* 工具与这里共用)。
+@app.get("/api/jobs")
+def jobs_list(session_id: str = ""):
+    """列出后台任务;给 session_id 时只列该会话的(否则列全部)"""
+    items = jobs.JOBS.list(session_id.strip())
+    return {"jobs": [job.to_dict() for job in items]}
+
+
+@app.post("/api/jobs")
+def jobs_start(req: JobStartRequest):
+    """手动启动一个后台任务(与 Agent 的 job_start 工具等价)"""
+    session_id = req.session_id.strip()
+    if session_id and storage.get_session(session_id) is None:
+        return {"ok": False, "error": "会话不存在"}
+    cwd = session_workspace(session_id) if session_id else agent.DEFAULT_CWD
+    job, error = jobs.JOBS.start(
+        req.cmd, cwd=cwd, session_id=session_id, name=req.name
+    )
+    if job is None:
+        return {"ok": False, "error": error or "启动失败"}
+    return {"ok": True, "job": job.to_dict()}
+
+
+@app.post("/api/jobs/{job_id}/stop")
+def jobs_stop(job_id: str):
+    job, error = jobs.JOBS.stop(job_id)
+    if job is None:
+        return {"ok": False, "error": error or "job 不存在"}
+    return {"ok": True, "job": job.to_dict()}
+
+
+@app.post("/api/jobs/{job_id}/restart")
+def jobs_restart(job_id: str):
+    job, error = jobs.JOBS.restart(job_id)
+    if job is None:
+        return {"ok": False, "error": error or "job 不存在"}
+    return {"ok": True, "job": job.to_dict()}
+
+
+@app.get("/api/jobs/{job_id}/logs")
+def jobs_logs(job_id: str, lines: int = 200):
+    """读取某个 job 最近的输出(抽屉展开日志时轮询这个)"""
+    job = jobs.JOBS.get(job_id)
+    if job is None:
+        return {"ok": False, "error": "job 不存在"}
+    return {
+        "ok": True,
+        "job": job.to_dict(),
+        "logs": jobs.JOBS.logs(job_id, max(1, min(2000, lines))),
+    }
+
+
+@app.delete("/api/jobs/{job_id}")
+def jobs_remove(job_id: str):
+    """从列表里移除(还在跑的会先停掉)"""
+    return {"ok": jobs.JOBS.remove(job_id)}
+
+
 @app.post("/api/approval-mode")
 def approval_mode(req: ApprovalModeRequest):
-    """会话级人工审批开关:开启后 bash/write/edit 执行前需弹窗批准。
+    """会话级人工审批开关:开启后 bash/write/edit/job_start 执行前需弹窗批准。
 
     立即生效(本轮也生效):开关对象被正在运行的 worker 共享,翻转后下一个
     工具调用就走新策略。持久化到 sessions 表,重开会话/重启服务后保持。

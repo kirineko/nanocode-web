@@ -18,6 +18,10 @@ web_server.py (FastAPI)
 agent.py (LangGraph StateGraph: llm_call ⇄ tool_node)
    本地工具: bash / read / write / edit / grep / glob
    联网工具: web_search / web_fetch (DeepSeek 工具 API)
+   后台服务: job_start / job_list / job_logs / job_stop  → jobs.py 的 JobManager
+
+jobs.py (后台任务登记表,进程级单例 JOBS)
+   └─ 每个 job 独立进程组 + 有界日志缓冲;Web 端 /api/jobs 与 Agent 工具共用同一份
 
 storage.py (SQLite)
    ├─ checkpointer (SqliteSaver) → 每个 thread_id 的消息历史 / 中断点
@@ -272,9 +276,47 @@ uv run python agent.py
 - 工作区选择:侧栏顶部的工作区选择器 + 会话按工作区归拢,每个会话可在自己的目录里工作(见下文「工作区」)
 - 6 个编码工具:执行命令、读/写/编辑文件、正则搜索、glob 匹配
 - 2 个联网工具:`web_search` 搜索、`web_fetch` 抓取网页正文(Markdown),见下文「联网工具」
+- 后台服务:Agent 用 `job_start` 起常驻进程(`npm run dev` / `uvicorn` 等),顶栏「▶ 服务」抽屉里看日志、停止、重启(见下文「后台任务(服务)」)
 - 暂停/续跑:停止会真正中止当前工具并保留挂起点,点「继续运行」从断点继续;挂起状态随 SQLite 持久化,重启服务后也可恢复
 - 上下文显示与压缩:顶栏占用条实时显示 token 用量;用量超过窗口 40% 时自动压缩历史,也可点「压缩上下文」主动压缩(见下文「上下文管理」)
 - 步数预算:超过 `agent.MAX_LLM_CALLS`(默认 200 次 LLM 调用)时优雅收尾并提示,不抛 `GraphRecursionError`
+
+## 后台任务(服务)
+
+`bash` 工具要等命令结束且有 `BASH_TIMEOUT`(30s)超时,跑不了 `npm run dev` / `uv run uvicorn ...`
+这类常驻服务。`jobs.py` 提供了一套后台任务机制:
+
+| 工具 | 作用 |
+|---|---|
+| `job_start(cmd, name="")` | 在后台启动进程,立刻返回 job id / pid / 猜到的端口 / 首批日志(等约 1.2s 观察是否秒退) |
+| `job_list()` | 列出本会话的 job(状态、pid、端口、运行时长、命令) |
+| `job_logs(job_id, lines=50)` | 读最近输出 |
+| `job_stop(job_id)` | 停掉(杀整个进程组) |
+
+实现要点:
+
+- 每个 job 用 `start_new_session=True` 独立成进程组,所以 `npm run dev` 派生的 `node`/`vite` 子进程能一起收掉(SIGTERM → 等 5s → SIGKILL);
+- stdout+stderr 合并后由读线程持续收进**有界环形缓冲**(`jobs.MAX_LOG_CHARS`,默认 200K 字符),
+  既不会把上下文塞爆,也不会因为没人读管道让子进程写阻塞;
+- 进程秒退(端口占用、命令写错)会在 `job_start` 的启动观察期内被抓到,直接把退出码和输出回给模型;
+- 端口是**启发式猜测**(`--port N`、`-p N`、`PORT=N`、`host:N`、`http.server N`),猜不到就不给链接;
+- 登记表只有内存一份,进程退出时 `atexit` 统一终止所有 job(不留孤儿);重启服务后列表是空的;
+- 删除会话会连带停掉该会话的 job;会话归属靠 `jobs` 的 ContextVar(worker 线程按会话设置),所以不同会话互相看不到对方的 job;
+- `job_start` 在 `agent.APPROVAL_TOOLS` 里:打开人工审批开关后,启动服务前也要用户点头(和 `bash` 一致)。
+
+Web 端(顶栏「▶ 服务」按钮 + 右侧抽屉):
+
+| 接口 | 说明 |
+|---|---|
+| `GET /api/jobs?session_id=` | 列表(空 `session_id` = 全部) |
+| `POST /api/jobs` | 手动启动 `{"session_id","cmd","name"}`,工作区取该会话的工作区 |
+| `POST /api/jobs/{id}/stop` / `restart` | 停止 / 按原 cmd+cwd 重启(`restarts` 计数) |
+| `GET /api/jobs/{id}/logs?lines=` | 最近输出 |
+| `DELETE /api/jobs/{id}` | 从列表移除(在跑的会先停掉) |
+
+抽屉里还能看到:运行状态圆点(运行中/已退出/已停止 + 退出码)、pid、运行时长、端口与可点的
+`http://127.0.0.1:<port> ↗` 链接、展开的日志(1s 轮询,新日志自动滚到底),以及自己手动启动
+服务的输入框。顶栏按钮上的角标显示「运行中/总数」。
 
 ## 联网工具
 

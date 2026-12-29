@@ -1,6 +1,7 @@
 import type {
   ContextUsage,
   Health,
+  JobInfo,
   ReasoningEffort,
   SessionDetail,
   SessionMeta,
@@ -262,4 +263,63 @@ export async function deleteSession(sessionId: string): Promise<void> {
   await fetch(`/api/sessions/${encodeURIComponent(sessionId)}`, {
     method: "DELETE",
   });
+}
+
+/** 后台任务(服务)列表:sessionId 为空 = 列全部 */
+export async function fetchJobs(sessionId: string): Promise<JobInfo[]> {
+  const query = sessionId ? `?session_id=${encodeURIComponent(sessionId)}` : "";
+  const res = await fetch(`/api/jobs${query}`);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const data = (await res.json()) as { jobs?: JobInfo[] };
+  return data.jobs ?? [];
+}
+
+/** 启动一个后台任务(命令在会话工作区里跑) */
+export async function startJob(
+  sessionId: string,
+  cmd: string,
+  name = "",
+): Promise<{ ok: boolean; job?: JobInfo; error?: string }> {
+  const res = await fetch("/api/jobs", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ session_id: sessionId, cmd, name }),
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+
+export async function stopJob(jobId: string): Promise<{ ok: boolean; error?: string }> {
+  const res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/stop`, {
+    method: "POST",
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+
+export async function restartJob(
+  jobId: string,
+): Promise<{ ok: boolean; job?: JobInfo; error?: string }> {
+  const res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/restart`, {
+    method: "POST",
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+
+export async function removeJob(jobId: string): Promise<void> {
+  await fetch(`/api/jobs/${encodeURIComponent(jobId)}`, { method: "DELETE" });
+}
+
+/** 读取 job 最近的输出(抽屉里展开日志时轮询) */
+export async function fetchJobLogs(
+  jobId: string,
+  lines = 200,
+): Promise<{ logs: string; job?: JobInfo }> {
+  const res = await fetch(
+    `/api/jobs/${encodeURIComponent(jobId)}/logs?lines=${lines}`,
+  );
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const data = (await res.json()) as { logs?: string; job?: JobInfo };
+  return { logs: data.logs ?? "", job: data.job };
 }

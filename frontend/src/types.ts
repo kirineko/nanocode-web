@@ -99,3 +99,27 @@ export type CompactionInfo = {
   focus?: string;
   at?: number;
 };
+
+/** 后台任务(服务):npm run dev / uvicorn 之类由 Agent 或用户在后台启动的进程 */
+export type JobInfo = {
+  id: string;
+  session_id: string;
+  name: string;
+  cmd: string;
+  cwd: string;
+  pid: number | null;
+  /** running=在跑,exited=自己结束了,stopped=被停掉 */
+  status: "running" | "exited" | "stopped";
+  exit_code: number | null;
+  /** Unix 秒 */
+  started_at: number;
+  ended_at: number | null;
+  /** 已运行(或运行到结束)的秒数 */
+  uptime: number;
+  /** 从命令里猜出来的监听端口,猜不到为 null */
+  port: number | null;
+  /** 运行中且有端口时的可点地址 http://127.0.0.1:<port> */
+  url: string | null;
+  restarts: number;
+  log_chars: number;
+};
