@@ -289,6 +289,85 @@ body {
   border-color: var(--accent);
 }
 
+/* 顶栏右侧:占用条 + 人工审批开关,整组不参与压缩、不换行 */
+.header-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+}
+
+/* 人工审批开关(顶栏):与 .context-btn 一致的胶囊样式 */
+.approval-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+  white-space: nowrap;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 3px 10px 3px 6px;
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.approval-toggle:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.approval-toggle-track {
+  position: relative;
+  width: 26px;
+  height: 14px;
+  border-radius: 10px;
+  background: var(--border);
+  transition: background 0.15s ease;
+  flex-shrink: 0;
+}
+
+.approval-toggle-knob {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #fff;
+  transition: transform 0.15s ease;
+}
+
+.approval-toggle-label {
+  white-space: nowrap;
+  line-height: 1;
+}
+
+.approval-toggle.on .approval-toggle-track {
+  background: var(--amber, #d29922);
+}
+
+.approval-toggle.on .approval-toggle-knob {
+  transform: translateX(12px);
+}
+
+.approval-toggle.on .approval-toggle-label {
+  color: var(--amber, #d29922);
+}
+
+.approval-toggle:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+
+.approval-toggle:hover:not(:disabled) .approval-toggle-label {
+  color: var(--text);
+}
+
+.approval-toggle.on:hover:not(:disabled) .approval-toggle-label {
+  color: var(--amber, #d29922);
+}
+
 /* 摘要面板:定位在顶栏下方,浮在消息区之上 */
 .summary-panel {
   position: absolute;
@@ -543,6 +622,15 @@ body {
   border-color: var(--amber, #d29922);
 }
 
+.tool-card.awaiting {
+  border-color: var(--amber, #d29922);
+}
+
+.tool-card.awaiting .tool-status {
+  color: var(--amber, #d29922);
+  font-size: 11px;
+}
+
 .tool-card.paused .tool-status,
 .tool-card.cancelled .tool-status {
   color: var(--muted);
@@ -709,4 +797,153 @@ body {
 .stop-btn:disabled {
   opacity: 0.7;
   cursor: wait;
+}
+
+/* 人工审批弹窗(bash / write / edit) */
+.approval-mask {
+  position: fixed;
+  inset: 0;
+  background: rgba(31, 35, 40, 0.45);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  z-index: 50;
+}
+
+.approval-modal {
+  width: min(720px, 100%);
+  max-height: 80vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: 0 12px 32px rgba(31, 35, 40, 0.24);
+  overflow: hidden;
+}
+
+.approval-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 16px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+}
+
+.approval-icon {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: var(--accent);
+}
+
+.approval-title {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.approval-tool {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  color: var(--accent);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 1px 6px;
+}
+
+.approval-id {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 40%;
+}
+
+.approval-body {
+  padding: 14px 16px;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.approval-body pre {
+  margin: 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12.5px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-word;
+  border-radius: 6px;
+  padding: 10px 12px;
+  background: var(--tool-bg);
+  border: 1px solid var(--border);
+}
+
+.approval-path {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12.5px;
+  color: var(--muted);
+  word-break: break-all;
+}
+
+.approval-old {
+  border-left: 3px solid var(--red);
+}
+
+.approval-new {
+  border-left: 3px solid var(--green);
+}
+
+.approval-note {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.approval-footer {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--border);
+  background: var(--panel);
+}
+
+.approval-hint {
+  margin-right: auto;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.approval-btn {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 7px 16px;
+  font-size: 13px;
+  cursor: pointer;
+  background: var(--bg);
+  color: var(--text);
+}
+
+.approval-btn.reject:hover:not(:disabled) {
+  border-color: var(--red);
+  color: var(--red);
+}
+
+.approval-btn.approve {
+  background: var(--green);
+  border-color: var(--green);
+  color: #fff;
+}
+
+.approval-btn.approve:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+.approval-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
 }

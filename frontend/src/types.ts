@@ -9,6 +9,16 @@ export type ToolPart = {
   running: boolean;
   paused?: boolean;
   cancelled?: boolean;
+  /** 等待人工审批(尚未批准,工具还没执行) */
+  awaiting?: boolean;
+};
+
+/** 待人工审批的工具调用(bash / write / edit) */
+export type ApprovalRequest = {
+  /** tool_call_id */
+  id: string;
+  name: string;
+  args: Record<string, unknown>;
 };
 
 export type Part = TextPart | ToolPart;
@@ -35,12 +45,16 @@ export type SessionMeta = {
   updated_at: number;
   /** idle=空闲, running=后台运行中, stopped=有挂起任务可恢复 */
   status: "idle" | "running" | "stopped";
+  /** 人工审批开关:true = 执行 bash/write/edit 前需要批准 */
+  approval_required: boolean;
 };
 
 /** 单个会话详情:元数据 + 由 checkpoint 还原出的对话历史 */
 export type SessionDetail = SessionMeta & {
   turns: Turn[];
   can_resume: boolean;
+  /** 待人工审批的工具调用(没有则为 null) */
+  pending_approval?: ApprovalRequest | null;
   context: ContextUsage;
   /** 压缩后的历史摘要(空串 = 还没压缩过) */
   summary: string;

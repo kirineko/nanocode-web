@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import {
+  approveStream,
   chatStream,
   compactStream,
   deleteSession,
@@ -7,13 +8,17 @@ import {
   fetchSession,
   fetchSessions,
   resumeStream,
+  setApprovalMode,
   stopRun,
 } from "./api";
 import type { AgentEvent } from "./api";
+import { ApprovalModal } from "./ApprovalModal";
+import { ApprovalToggle } from "./ApprovalToggle";
 import { ContextBar } from "./ContextBar";
 import { Markdown } from "./Markdown";
 import { ToolCard } from "./ToolCard";
 import type {
+  ApprovalRequest,
   CompactionInfo,
   ContextUsage,
   Health,
@@ -57,16 +62,17 @@ function formatTime(seconds: number): string {
     : date.toLocaleDateString("zh-CN", { month: "2-digit", day: "2-digit" });
 }
 
-/** 把仍是 running / paused 的工具卡片标记为已取消(用于放弃暂停任务/发送新消息前清理) */
+/** 把仍是 running / paused / 待审批 的工具卡片标记为已取消(放弃任务/发送新消息前清理) */
 function cancelRunningTurns(turns: Turn[]): Turn[] {
   return turns.map((turn) => ({
     ...turn,
     parts: turn.parts.map((part) =>
-      part.kind === "tool" && (part.running || part.paused)
+      part.kind === "tool" && (part.running || part.paused || part.awaiting)
         ? {
             ...part,
             running: false,
             paused: false,
+            awaiting: false,
             cancelled: true,
             result: part.result ?? CANCELLED_RESULT,
           }
@@ -77,13 +83,26 @@ function cancelRunningTurns(turns: Turn[]): Turn[] {
 
 function cancelRunningParts(parts: Part[]) {
   for (const part of parts) {
-    if (part.kind === "tool" && (part.running || part.paused)) {
+    if (part.kind === "tool" && (part.running || part.paused || part.awaiting)) {
       part.running = false;
       part.paused = false;
+      part.awaiting = false;
       part.cancelled = true;
       if (part.result === undefined) part.result = CANCELLED_RESULT;
     }
   }
+}
+
+/** 把某个工具卡片标成「待审批」(不再转圈,等待用户在弹窗里决定) */
+function markAwaitingTurns(turns: Turn[], id: string): Turn[] {
+  return turns.map((turn) => ({
+    ...turn,
+    parts: turn.parts.map((part) =>
+      part.kind === "tool" && part.id === id
+        ? { ...part, running: false, paused: false, awaiting: true }
+        : part,
+    ),
+  }));
 }
 
 function pauseRunningParts(parts: Part[]) {
@@ -138,6 +157,8 @@ export default function App() {
   const [banner, setBanner] = useState<string | null>(null);
   const [sessions, setSessions] = useState<SessionMeta[]>([]);
   const [sessionId, setSessionId] = useState("");
+  const [approval, setApproval] = useState<ApprovalRequest | null>(null);
+  const [approvalRequired, setApprovalRequired] = useState(false);
   const [context, setContext] = useState<ContextUsage | null>(null);
   const [summary, setSummary] = useState("");
   const [compaction, setCompaction] = useState<CompactionInfo | null>(null);
@@ -168,6 +189,7 @@ export default function App() {
     setContext(detail.context ?? null);
     setSummary(detail.summary ?? "");
     setCompaction(detail.compaction ?? null);
+    setApprovalRequired(Boolean(detail.approval_required));
   };
 
   useEffect(() => {
@@ -195,6 +217,7 @@ export default function App() {
           if (detail.status !== "running") {
             setRemoteRunning(false);
             setCanResume(detail.can_resume);
+            setApproval(detail.pending_approval ?? null);
             setBanner(null);
             void refreshSessions();
           }
@@ -220,6 +243,7 @@ export default function App() {
       applyTurns(detail.turns);
       applyDetail(detail);
       setCanResume(detail.can_resume);
+      setApproval(detail.pending_approval ?? null);
       setRemoteRunning(detail.status === "running");
     } catch {
       // 会话可能已被删除或网络异常,保留当前界面内容
@@ -261,6 +285,7 @@ export default function App() {
             tool.args = event.args;
             tool.running = true;
             tool.paused = false;
+            tool.awaiting = false;
             tool.cancelled = false;
             delete tool.result;
           } else {
@@ -285,11 +310,28 @@ export default function App() {
             tool.result = event.result;
             tool.running = false;
             tool.paused = false;
+            tool.awaiting = false;
             tool.cancelled = Boolean(
               event.cancelled || event.result === CANCELLED_RESULT,
             );
             commit();
           }
+          break;
+        }
+        case "approval_request": {
+          // 工具被审批闸门挂住:卡片标成待审批(不再转圈),弹出审批窗口
+          const tool = parts.find(
+            (p): p is ToolPart => p.kind === "tool" && p.id === event.id,
+          );
+          if (tool) {
+            tool.running = false;
+            tool.paused = false;
+            tool.awaiting = true;
+            commit();
+          } else {
+            applyTurns(markAwaitingTurns(turnsRef.current, event.id));
+          }
+          setApproval({ id: event.id, name: event.name, args: event.args });
           break;
         }
         case "stopped": {
@@ -350,7 +392,11 @@ export default function App() {
   const send = async () => {
     const message = input.trim();
     if (!message || streaming || remoteRunning) return;
-    if (
+    if (approval) {
+      // 有待审批的工具调用:继续发消息会让挂起的审批失效,先确认
+      if (!window.confirm("有工具调用等待人工审批，放弃它并发送新消息？")) return;
+      setApproval(null);
+    } else if (
       canResume &&
       !window.confirm("仍有未完成的中断点，放弃它并发送新消息？")
     ) {
@@ -382,6 +428,7 @@ export default function App() {
       await chatStream(
         message,
         sessionIdRef.current,
+        approvalRequired,
         (event) => {
           gotEvent = true;
           handle(event);
@@ -410,9 +457,51 @@ export default function App() {
     }
   };
 
+  /** 人工审批:批准或拒绝待审批的工具调用(bash / write / edit) */
+  const decide = async (approved: boolean) => {
+    const id = sessionIdRef.current;
+    const request = approval;
+    if (!id || !request || streaming || remoteRunning) return;
+    setApproval(null);
+    setBanner(null);
+    setCanResume(false);
+    setStopping(false);
+    setStreaming(true);
+
+    // 审批通过后工具才真正执行,后端会继续这一轮的后续步骤(新的助手回合)。
+    // 待审批的卡片不清理:tool_end 会回来更新它的结果
+    applyTurns([...turnsRef.current, { role: "assistant", parts: [] }]);
+
+    const parts: Part[] = [];
+    const abort = new AbortController();
+    abortRef.current = abort;
+
+    try {
+      await approveStream(
+        id,
+        approved ? "approve" : "reject",
+        request.id,
+        eventHandler(parts),
+        abort.signal,
+      );
+    } catch (err) {
+      if ((err as Error).name !== "AbortError") {
+        setBanner(`审批失败: ${(err as Error).message}`);
+      }
+    } finally {
+      if (abortRef.current === abort) {
+        abortRef.current = null;
+        setStreaming(false);
+        setStopping(false);
+        await syncActiveSession(id);
+        void refreshSessions();
+      }
+    }
+  };
+
   /** 从 checkpoint 恢复被停止的运行 */
   const resume = async () => {
-    if (streaming || remoteRunning || !canResume) return;
+    if (streaming || remoteRunning || !canResume || approval) return;
     const id = sessionIdRef.current;
     if (!id) return;
     setBanner(null);
@@ -430,6 +519,15 @@ export default function App() {
         setCanResume(false);
         setStreaming(false);
         setBanner("没有可恢复的中断点");
+        return;
+      }
+      if (detail.pending_approval) {
+        // 挂起的是人工审批:交给弹窗处理,不要用 input=None 空转
+        applyTurns(detail.turns);
+        applyDetail(detail);
+        setApproval(detail.pending_approval);
+        setCanResume(true);
+        setStreaming(false);
         return;
       }
       applyTurns([
@@ -472,6 +570,24 @@ export default function App() {
     } catch (err) {
       setStopping(false);
       setBanner(`停止失败: ${(err as Error).message}`);
+    }
+  };
+
+  /** 切换人工审批开关(会话级,立即生效——本轮也生效) */
+  const toggleApproval = async () => {
+    const id = sessionIdRef.current;
+    const next = !approvalRequired;
+    // 还没有会话(首条消息未发出)时只改本地状态,发消息时随 /api/chat 一起带上
+    if (!id) {
+      setApprovalRequired(next);
+      return;
+    }
+    setApprovalRequired(next); // 乐观更新,失败再回滚
+    try {
+      await setApprovalMode(id, next);
+    } catch (err) {
+      setApprovalRequired(!next);
+      setBanner(`切换审批开关失败: ${(err as Error).message}`);
     }
   };
 
@@ -556,6 +672,8 @@ export default function App() {
     setStopping(false);
     setStreaming(false);
     setRemoteRunning(false);
+    setApproval(null);
+    setApprovalRequired(false); // 新会话默认不审批(与后端 storage.DEFAULT_APPROVAL 一致)
     setContext(null);
     setSummary("");
     setCompaction(null);
@@ -574,6 +692,7 @@ export default function App() {
       applyTurns(detail.turns);
       applyDetail(detail);
       setCanResume(detail.can_resume);
+      setApproval(detail.pending_approval ?? null);
       setCompacting(false);
       setShowSummary(false);
       setStopping(false);
@@ -646,18 +765,32 @@ export default function App() {
               </span>
             )}
           </div>
-          {sessionId && (
-            <ContextBar
-              context={context}
-              compacting={compacting}
-              compaction={compaction}
-              summary={summary}
-              showSummary={showSummary}
-              onToggleSummary={() => setShowSummary((v) => !v)}
-              onCompact={() => void compact()}
-              disabled={streaming || remoteRunning}
+          <div className="header-right">
+            {sessionId && (
+              <ContextBar
+                context={context}
+                compacting={compacting}
+                compaction={compaction}
+                summary={summary}
+                showSummary={showSummary}
+                onToggleSummary={() => setShowSummary((v) => !v)}
+                onCompact={() => void compact()}
+                disabled={streaming || remoteRunning}
+              />
+            )}
+            <ApprovalToggle
+              enabled={approvalRequired}
+              onToggle={() => void toggleApproval()}
+              disabled={approval !== null}
+              hint={
+                approval
+                  ? "请先批准或拒绝等待中的工具调用"
+                  : sessionId
+                    ? undefined
+                    : "发送第一条消息时会带上当前开关状态"
+              }
             />
-          )}
+          </div>
         </header>
 
         <main className="chat">
@@ -690,7 +823,7 @@ export default function App() {
               )}
             </div>
           ))}
-          {canResume && !streaming && !remoteRunning && (
+          {canResume && !streaming && !remoteRunning && !approval && (
             <div className="resume-hint">
               检测到上次运行有未完成的步骤,可从检查点继续。
               <button className="resume-btn" onClick={() => void resume()}>
@@ -739,6 +872,14 @@ export default function App() {
           )}
         </footer>
       </div>
+
+      {approval && (
+        <ApprovalModal
+          request={approval}
+          busy={streaming}
+          onDecide={(approved) => void decide(approved)}
+        />
+      )}
     </div>
   );
 }

@@ -31,6 +31,7 @@ storage.py (SQLite)
 | `context` | 上下文占用(tokens / 百分比 / 消息条数),每次模型调用与压缩后推送 |
 | `compacting` | 开始压缩历史(`manual` 表示是主动压缩) |
 | `compaction` | 压缩完成(压缩/保留条数、前后 token) |
+| `approval_request` | `bash`/`write`/`edit` 等待人工审批(`id` = tool_call_id、`name`、`args`) |
 | `stopped` | 本轮因用户暂停而挂起(`resumable=true` 表示可点「继续运行」恢复) |
 | `error` / `done` | 错误提示 / 本轮结束 |
 
@@ -41,6 +42,38 @@ storage.py (SQLite)
 - 进程被杀/重启后,挂起 checkpoint 仍在 SQLite 中,可以继续恢复;正常暂停也会留下可恢复的 `stopped` 状态。
 - session_id 即 LangGraph thread_id。
 
+## 人工审计(工具审批)
+
+`bash` / `write` / `edit` 会改动文件或执行任意命令,可以要求**先由用户批准才能执行**;只读工具
+(`read` / `grep` / `glob` / `web_search` / `web_fetch`)永远不审批,避免打扰。要审批的工具由
+`agent.APPROVAL_TOOLS` 定义。
+
+### 开关
+
+- 顶栏的「人工审批」开关是**会话级**的,状态存在 `sessions.approval_required`;
+- **默认关闭**(`storage.DEFAULT_APPROVAL = False`),新会话直接执行,不弹窗;
+- 打开后**立即生效且本轮生效**:开关对象被正在运行的 worker 共享,翻转后下一个工具调用就走新策略;
+- 持久化在 SQLite,重开会话 / 重启服务后保持;
+- 有待审批的工具调用时不允许关闭(前端置灰、后端也会拒绝),先把那个调用批准或拒绝掉;
+- 命令行模式不受该开关影响,始终逐个 `[y/N]` 询问。
+
+### 闸门
+
+- 开关打开时,`tool_node` 在执行前调用 `interrupt({reason:"approval", tool_call_id, name, args})`,
+  **未批准前工具不会执行**,也不产生任何副作用;
+- 前端收到 `approval_request` 事件后弹出审批窗口(命令原文 / 写入内容 / old→new diff),
+  点「批准执行」或「拒绝」;
+- `POST /api/approve`(`{"session_id","decision":"approve"|"reject","tool_call_id"}`)以
+  `Command(resume=...)` 恢复图:批准则真正执行该工具;拒绝则回一条
+  `error: tool call rejected by user (未通过人工审批)` 的 `ToolMessage`,让模型换个做法继续;
+- 审批挂起点同样存在 SQLite 的 checkpoint 里:刷新页面、重启服务后仍能看到并处理待审批,
+  `GET /api/sessions/{id}` 的 `pending_approval` 字段就是它;
+- 一批里有多个审批工具时逐个询问;每次新的 `bash`/`write`/`edit` 都会重新询问(审批结论不会被记住);
+- 待审批时也可以直接发新消息(前端会确认),等于放弃这次审批,挂起的工具调用不会执行;
+- **安全约束**:checkpoint 里已有待审批挂起时,`/api/approve` 与 `/api/resume` 的这次运行
+  一定强制开启闸门,保证已经记录的决定被消费——否则关掉开关后点「拒绝」会被悄悄丢弃
+  (实测过:那样命令会被执行)。
+
 ## 持久化
 
 单个 SQLite 文件,默认 `.data/nanocode.db`(可用 `NANOCODE_DB` 环境变量指定):
@@ -48,10 +81,11 @@ storage.py (SQLite)
 | 表 | 用途 |
 |---|---|
 | `checkpoints` / `writes` / `blobs` | `SqliteSaver` 管理,保存每步 Agent 状态与中断点 |
-| `sessions` | 会话列表:`session_id / title / created_at / updated_at / status` |
+| `sessions` | 会话列表:`session_id / title / created_at / updated_at / status / approval_required` |
 
 - 标题自动取首条用户消息(截断到 60 字符)
 - `status` 为 `idle`(空闲)、`running`(后台运行中)或 `stopped`(已暂停,存在可恢复的挂起 checkpoint;侧栏显示「待恢复」)
+- `approval_required` 为会话级人工审批开关(0=关闭,1=开启;老库启动时自动 `ALTER TABLE` 补列,默认 0)
 - 重启 uvicorn 后历史、会话列表、待恢复的中断点都还在
 
 会话相关接口:
@@ -59,7 +93,8 @@ storage.py (SQLite)
 | 接口 | 说明 |
 |---|---|
 | `GET /api/sessions` | 会话列表,按最近活动时间倒序 |
-| `GET /api/sessions/{id}` | 会话元数据 + 由 checkpoint 还原的对话历史 + `context`(占用)/`summary`(摘要)/`compaction`(最近一次压缩) |
+| `GET /api/sessions/{id}` | 会话元数据 + 由 checkpoint 还原的对话历史 + `context`(占用)/`summary`(摘要)/`compaction`(最近一次压缩)/`pending_approval`(待审批的工具调用)/`approval_required`(人工审批开关) |
+| `POST /api/approval-mode` | 切换会话的人工审批开关(`{"session_id","enabled"}`),立即生效(本轮也生效) |
 | `DELETE /api/sessions/{id}` | 删除会话,同时清掉其 checkpoint 状态(运行中会先取消并等待 worker 收尾,避免记录复活) |
 
 ## 上下文管理
@@ -151,6 +186,7 @@ uv run python agent.py
 - 会话列表侧栏:历史会话持久化在 SQLite,点击即可载入完整历史(含工具调用与输出),可删除
 - Token 级流式展示模型回复
 - 工具调用卡片:命令/参数、运行状态、可折叠输出
+- 人工审批:顶栏会话级开关(默认关闭),打开后执行 `bash`/`write`/`edit` 前弹窗确认,批准后才真正执行,拒绝则回传错误让模型换个做法(见下文「人工审计」)
 - 6 个编码工具:执行命令、读/写/编辑文件、正则搜索、glob 匹配
 - 2 个联网工具:`web_search` 搜索、`web_fetch` 抓取网页正文(Markdown),见下文「联网工具」
 - 暂停/续跑:停止会真正中止当前工具并保留挂起点,点「继续运行」从断点继续;挂起状态随 SQLite 持久化,重启服务后也可恢复

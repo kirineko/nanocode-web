@@ -22,6 +22,7 @@ export type AgentEvent =
       tokens_after: number;
       focus: string;
     }
+  | { type: "approval_request"; id: string; name: string; args: Record<string, unknown> }
   | { type: "stopped"; resumable?: boolean }
   | { type: "error"; content: string }
   | { type: "done" };
@@ -70,10 +71,31 @@ async function streamNdjson(
 export async function chatStream(
   message: string,
   sessionId: string,
+  approvalRequired: boolean,
   onEvent: (event: AgentEvent) => void,
   signal?: AbortSignal,
 ): Promise<void> {
-  return streamNdjson("/api/chat", { message, session_id: sessionId }, onEvent, signal);
+  return streamNdjson(
+    "/api/chat",
+    { message, session_id: sessionId, approval_required: approvalRequired },
+    onEvent,
+    signal,
+  );
+}
+
+/** 切换会话的人工审批开关(立即生效,本轮也生效) */
+export async function setApprovalMode(
+  sessionId: string,
+  enabled: boolean,
+): Promise<void> {
+  const res = await fetch("/api/approval-mode", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ session_id: sessionId, enabled }),
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const data = (await res.json()) as { ok?: boolean; error?: string };
+  if (data.error) throw new Error(data.error);
 }
 
 /** 从 checkpoint 恢复被停止的运行 */
@@ -83,6 +105,22 @@ export async function resumeStream(
   signal?: AbortSignal,
 ): Promise<void> {
   return streamNdjson("/api/resume", { session_id: sessionId }, onEvent, signal);
+}
+
+/** 人工审批:批准或拒绝一个 bash/write/edit 工具调用,批准后后端继续执行 */
+export async function approveStream(
+  sessionId: string,
+  decision: "approve" | "reject",
+  toolCallId: string,
+  onEvent: (event: AgentEvent) => void,
+  signal?: AbortSignal,
+): Promise<void> {
+  return streamNdjson(
+    "/api/approve",
+    { session_id: sessionId, decision, tool_call_id: toolCallId },
+    onEvent,
+    signal,
+  );
 }
 
 /** 主动压缩上下文(旧消息换成摘要),focus 为可选的压缩重点 */

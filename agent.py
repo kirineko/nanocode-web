@@ -25,7 +25,7 @@ from langchain.tools import tool
 from langchain_core.messages import AIMessageChunk
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import REMOVE_ALL_MESSAGES, add_messages
-from langgraph.types import interrupt
+from langgraph.types import Command, interrupt
 
 from storage import checkpointer
 
@@ -61,6 +61,31 @@ _stop_event: contextvars.ContextVar[threading.Event | None] = contextvars.Contex
 )
 CANCELLED_TOOL_RESULT = "error: cancelled by user"
 
+# 人工审计:这些工具会修改文件或执行任意命令,可以要求用户在前端批准后才执行。
+# (只读工具 read/grep/glob/web_search/web_fetch 不审批,避免打扰)
+APPROVAL_TOOLS = {"bash", "write", "edit"}
+REJECTED_TOOL_RESULT = "error: tool call rejected by user (未通过人工审批)"
+
+
+class ApprovalSwitch:
+    """人工审批开关。
+
+    作为 ContextVar 的值按 worker 线程共享,而且是个可变对象——所以运行中途翻转
+    也会立即生效(下一次工具调用走新策略),即「本轮生效」。
+    """
+
+    def __init__(self, enabled: bool = True):
+        self.enabled = enabled
+
+    def __repr__(self) -> str:  # 便于调试/日志
+        return f"ApprovalSwitch(enabled={self.enabled})"
+
+
+# None = 没有显式设置开关(CLI 场景),此时默认需要审批
+_approval_switch: contextvars.ContextVar[ApprovalSwitch | None] = (
+    contextvars.ContextVar("nanocode_approval_switch", default=None)
+)
+
 
 def set_stop_event(event: threading.Event | None):
     return _stop_event.set(event)
@@ -73,6 +98,21 @@ def reset_stop_event(token) -> None:
 def is_cancelled() -> bool:
     event = _stop_event.get()
     return event is not None and event.is_set()
+
+
+def set_approval_switch(switch: ApprovalSwitch | None):
+    return _approval_switch.set(switch)
+
+
+def reset_approval_switch(token) -> None:
+    _approval_switch.reset(token)
+
+
+def is_approval_required() -> bool:
+    """当前运行是否需要对 bash/write/edit 做人工审批。"""
+    switch = _approval_switch.get()
+    # 没设置开关(命令行)时保持询问;web 端会显式设置开关对象
+    return True if switch is None else switch.enabled
 
 
 def middle_truncate(text: str, limit: int) -> str:
@@ -1050,6 +1090,34 @@ def tool_node(state: dict):
         return {"messages": []}
 
     name = tool_call["name"]
+
+    # 人工审批闸门:开关打开时,bash / write / edit 必须经用户批准才执行。
+    # 这个 interrupt 调用位置固定,只有「本次运行是否开启审批」决定要不要弹窗
+    # (开关在运行期不变时配对稳定——LangGraph 按调用顺序把 resume 值配给
+    # interrupt(),恢复时该调用直接拿到 approve/reject,不会重复弹窗)。
+    # 注意:如果 checkpoint 里已经有待审批的挂起,恢复运行必须保持闸门开启,
+    # 否则那个 resume 值没有 interrupt() 去消费(见 web_server.agent_worker)。
+    if name in APPROVAL_TOOLS and is_approval_required():
+        decision = interrupt(
+            {
+                "reason": "approval",
+                "node": "tool_node",
+                "tool_call_id": tool_call["id"],
+                "name": name,
+                "args": tool_call["args"],
+            }
+        )
+        if decision != "approve":
+            # 拒绝也要回一条 ToolMessage:AI 的每个 tool_call 都必须有配对结果,
+            # 否则下一轮请求模型 API 会返回 400
+            return {
+                "messages": [
+                    ToolMessage(
+                        content=REJECTED_TOOL_RESULT, tool_call_id=tool_call["id"]
+                    )
+                ]
+            }
+
     tool = tools_by_name.get(name)
     if tool is None:
         observation = f"error: unknown tool: {name}"
@@ -1174,6 +1242,50 @@ def cli_config(thread_no: int) -> RunnableConfig:
     }
 
 
+def pending_approval_of(result: Mapping[str, Any]) -> dict | None:
+    """从 invoke 的返回结果里取出待审批的请求(没有则返回 None)。"""
+    for intr in result.get("__interrupt__") or ():
+        value = getattr(intr, "value", None)
+        if isinstance(value, dict) and value.get("reason") == "approval":
+            return value
+    return None
+
+
+def describe_approval(request: dict) -> str:
+    """把待审批的工具调用渲染成终端可读的形式。"""
+    name = str(request.get("name") or "")
+    args = request.get("args") or {}
+    if name == "bash":
+        return f"命令: {args.get('cmd', '')}"
+    path = args.get("path", "")
+    if name == "write":
+        content = str(args.get("content", ""))
+        preview = (
+            content
+            if len(content) <= 800
+            else content[:800] + f"…(共 {len(content)} 字符)"
+        )
+        return f"写入文件: {path}\n{preview}"
+    if name == "edit":
+        return (
+            f"编辑文件: {path}\n"
+            f"- {args.get('old_text', '')}\n"
+            f"+ {args.get('new_text', '')}"
+        )
+    return f"{name}({args})"
+
+
+def ask_approval(request: dict) -> str:
+    """命令行下询问是否批准;返回 approve / reject。"""
+    print(f"\n⏺ 需要人工审批: {request.get('name')}")
+    print(f"  {describe_approval(request)}")
+    try:
+        answer = input("  批准执行? [y/N] ").strip().lower()
+    except (KeyboardInterrupt, EOFError):
+        return "reject"
+    return "approve" if answer in ("y", "yes") else "reject"
+
+
 def main():
     print(f"coding-agent | {MODEL} | {CWD}")
     # 历史由 checkpointer 管理,每轮只传新增的用户消息;
@@ -1214,6 +1326,9 @@ def main():
         result = agent.invoke(
             {"messages": [HumanMessage(content=user_input)]}, config=config
         )
+        # 人工审批:bash/write/edit 被 interrupt 挂起时,在终端逐个询问,批准后继续跑
+        while (request := pending_approval_of(result)) is not None:
+            result = agent.invoke(Command(resume=ask_approval(request)), config=config)
         messages = result["messages"]
 
         # 只回显最终回复（无 tool_calls 的最后一条 AI 消息）

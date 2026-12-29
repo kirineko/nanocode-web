@@ -21,7 +21,7 @@ export function ToolCard({ part }: { part: ToolPart }) {
     <div
       className={`tool-card ${part.running ? "running" : ""} ${
         part.paused ? "paused" : ""
-      } ${part.cancelled ? "cancelled" : ""}`}
+      } ${part.awaiting ? "awaiting" : ""} ${part.cancelled ? "cancelled" : ""}`}
     >
       <div className="tool-header">
         <span className="tool-icon">{icon}</span>
@@ -32,6 +32,8 @@ export function ToolCard({ part }: { part: ToolPart }) {
         <span className="tool-status">
           {part.running ? (
             <span className="spinner" />
+          ) : part.awaiting ? (
+            "待审批"
           ) : part.paused ? (
             "已暂停"
           ) : part.cancelled ? (

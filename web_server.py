@@ -12,6 +12,7 @@
   context    {"type":"context","context":{...}}  # 上下文占用(tokens/百分比/条数)
   compacting {"type":"compacting","manual":bool,"focus":str}  # 开始压缩历史
   compaction {"type":"compaction",...}           # 压缩完成(前后 token、保留条数)
+  approval_request {"type":"approval_request","id","name","args"}  # bash/write/edit 待人工审批
   stopped    {"type":"stopped"}                  # 用户停止,状态已保存在 checkpoint
   error      {"type":"error","content"}
   done       {"type":"done"}
@@ -25,12 +26,18 @@
 上下文压缩: 用量达到 agent.CONTEXT_WINDOW * agent.AUTO_COMPACT_RATIO 时由图内 compact_node
 自动压缩;/api/compact 触发主动压缩(可带 focus 提示)。压缩把旧消息换成摘要(存 state.summary,
 拼进系统提示词),只保留最近若干条原文。
+人工审计: bash/write/edit 的执行前会被 agent.tool_node 的 approval 闸门 interrupt 挂起,
+广播 approval_request 事件;/api/approve 以 Command(resume="approve"|"reject") 恢复,
+批准才真正执行,拒绝则回一条 rejected 的 ToolMessage 让模型换个做法。
 
 会话列表接口:
   GET    /api/sessions              -> {"sessions":[{session_id,title,created_at,updated_at,status}]}
   GET    /api/sessions/{id}         -> {"session_id","title","status","turns":[...],
                                         "context":{...},"summary":str,"compaction":{...}}
   DELETE /api/sessions/{id}         -> {"ok":true}   (同时清空其 checkpoint)
+
+审批接口:
+  POST   /api/approve               -> NDJSON 流  {"session_id","decision","tool_call_id"}
 """
 
 import json
@@ -49,6 +56,7 @@ from langchain.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.messages import BaseMessage
 from langchain_core.runnables import RunnableConfig
 from langgraph.errors import GraphRecursionError
+from langgraph.types import Command
 from pydantic import BaseModel, Field
 
 import agent
@@ -80,6 +88,11 @@ class Session:
     lock: threading.Lock = field(default_factory=threading.Lock)
     stop_event: threading.Event = field(default_factory=threading.Event)
     deleted: bool = False
+    # 人工审批开关:同一个对象被 worker 线程的 ContextVar 引用,所以运行中途
+    # 翻转也会立即生效(本轮生效)
+    approval_switch: agent.ApprovalSwitch = field(
+        default_factory=lambda: agent.ApprovalSwitch(storage.DEFAULT_APPROVAL)
+    )
 
 
 # 仅在当前进程内有效;重启后按 session_id 重新创建,历史由 checkpoint 提供
@@ -94,6 +107,10 @@ def get_session(session_id: str) -> tuple[str, Session]:
         if session is None:
             # session_id 直接作为 LangGraph 的 thread_id,历史由 checkpointer 管理
             session = Session(session_id=session_id)
+            # 进程重启后按 SQLite 里存的开关恢复
+            meta = storage.get_session(session_id)
+            if meta is not None:
+                session.approval_switch.enabled = bool(meta["approval_required"])
             SESSIONS[session_id] = session
         return session_id, session
 
@@ -129,6 +146,22 @@ def has_pending_work(session_id: str) -> bool:
         return False
     tasks = tuple(getattr(snapshot, "tasks", ()) or ())
     return bool(snapshot.next or snapshot.interrupts or tasks)
+
+
+def pending_approval(session_id: str) -> dict | None:
+    """当前挂起的「人工审批」请求(来自 bash/write/edit 的 interrupt),没有则 None。"""
+    snapshot = get_snapshot(session_id)
+    if snapshot is None:
+        return None
+    for intr in getattr(snapshot, "interrupts", ()) or ():
+        value = getattr(intr, "value", None)
+        if isinstance(value, dict) and value.get("reason") == "approval":
+            return {
+                "id": str(value.get("tool_call_id") or ""),
+                "name": str(value.get("name") or ""),
+                "args": value.get("args") or {},
+            }
+    return None
 
 
 def load_messages(session_id: str) -> list[BaseMessage]:
@@ -180,12 +213,14 @@ def messages_to_turns(
     messages: list[BaseMessage],
     mark_running: bool = False,
     mark_paused: bool = False,
+    awaiting_id: str = "",
 ) -> list[dict]:
     """把 checkpoint 里的消息还原成前端渲染用的 turns/parts 结构。
 
     HumanMessage -> 用户回合;AIMessage -> 助手回合(文本 + tool 卡片);
     ToolMessage -> 回填到对应 tool 卡片的 result 字段。
-    mark_running=True 时未完成工具保持运行中;mark_paused=True 时标为已暂停(可续跑)。
+    mark_running=True 时未完成工具保持运行中;mark_paused=True 时标为已暂停(可续跑);
+    awaiting_id 是等待人工审批的 tool_call_id,该卡片标为待审批。
     """
     turns: list[dict] = []
     # tool_call_id -> 已放入 turns 的 tool part,便于回填结果
@@ -227,7 +262,9 @@ def messages_to_turns(
     for part in tool_parts.values():
         if "result" in part:
             continue
-        if mark_running:
+        if awaiting_id and part.get("id") == awaiting_id:
+            part["awaiting"] = True
+        elif mark_running:
             part["running"] = True
         elif mark_paused:
             part["paused"] = True
@@ -261,6 +298,7 @@ def agent_worker(
     events: queue.Queue,
     user_message: str | None,
     compact_request: dict | None = None,
+    approval: str | None = None,
 ):
     """在后台线程运行 LangGraph agent,把流式事件推入队列。
 
@@ -269,11 +307,19 @@ def agent_worker(
     这样取消结果、完整 token 输出都会写入 checkpoint 且不会丢失。
     user_message 为 None 时是"恢复"运行:input 传 None,从最后一个 checkpoint 继续。
     compact_request 非 None 时是主动压缩:input 只带这个请求,图入口路由到 compact_node。
+    approval 为 "approve"/"reject" 时是回应 bash/write/edit 的人工审批挂起。
+    人工审批开关来自 session.approval_switch(同一对象,运行中途翻转本轮即生效);
+    若 checkpoint 里已有待审批的挂起,则本次运行强制开启闸门——否则那个
+    resume 值没有 interrupt() 去消费,用户的「拒绝」会被悄悄丢弃。
     """
     stopped = False
     interrupted = False
     compacting_notified = False
     token = agent.set_stop_event(session.stop_event)
+    switch = session.approval_switch
+    if pending_approval(session.session_id) is not None:
+        switch = agent.ApprovalSwitch(True)
+    switch_token = agent.set_approval_switch(switch)
     try:
         # 恢复时重放已完成节点会再次产出旧 AI 消息的 token/tool_start,
         # 这些内容前端已经从 checkpoint 历史里拿到了,按消息 id 跳过避免重复。
@@ -283,8 +329,11 @@ def agent_worker(
             if isinstance(msg, AIMessage) and getattr(msg, "id", None)
         }
         config = _config_for(session.session_id)
-        if compact_request is not None:
-            input_state: dict | None = {"compact_request": compact_request}
+        if approval is not None:
+            # 人工审批:resume 值就是这个 ToolMessage 该不该执行的结论
+            input_state: Any = Command(resume=approval)
+        elif compact_request is not None:
+            input_state = {"compact_request": compact_request}
         elif user_message is not None:
             input_state = {"messages": [HumanMessage(content=user_message)]}
         else:
@@ -319,6 +368,18 @@ def agent_worker(
                     for node_name, update in cast("dict[str, Any]", payload).items():
                         if node_name == "__interrupt__":
                             interrupted = True
+                            # 人工审批挂起:把待批准的工具调用广播给前端弹窗
+                            for intr in update or ():
+                                value = getattr(intr, "value", None)
+                                if isinstance(value, dict) and value.get("reason") == "approval":
+                                    events.put(
+                                        {
+                                            "type": "approval_request",
+                                            "id": str(value.get("tool_call_id") or ""),
+                                            "name": str(value.get("name") or ""),
+                                            "args": value.get("args") or {},
+                                        }
+                                    )
                             continue
                         if node_name.startswith("__") or not isinstance(update, dict):
                             continue
@@ -397,6 +458,7 @@ def agent_worker(
         events.put({"type": "error", "content": f"{type(err).__name__}: {err}"})
     finally:
         agent.reset_stop_event(token)
+        agent.reset_approval_switch(switch_token)
         stopped = session.stop_event.is_set()
         pending = False
         deleted = session.deleted
@@ -427,6 +489,8 @@ def agent_worker(
 class ChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=20000)
     session_id: str = Field(default="", max_length=100)
+    # 人工审批开关(可空):新会话第一条消息时一起带上,决定本会话是否弹审批
+    approval_required: bool | None = None
 
 
 class SessionRequest(BaseModel):
@@ -436,6 +500,17 @@ class SessionRequest(BaseModel):
 class CompactRequest(BaseModel):
     session_id: str = Field(default="", max_length=100)
     focus: str = Field(default="", max_length=2000)  # 压缩重点提示(可空)
+
+
+class ApproveRequest(BaseModel):
+    session_id: str = Field(default="", max_length=100)
+    decision: str = Field(default="reject", max_length=20)  # approve / reject
+    tool_call_id: str = Field(default="", max_length=200)  # 可选:防止批错对象
+
+
+class ApprovalModeRequest(BaseModel):
+    session_id: str = Field(default="", max_length=100)
+    enabled: bool = False  # True = 执行 bash/write/edit 前需要人工审批
 
 
 @app.get("/api/health")
@@ -466,10 +541,18 @@ def session_detail(session_id: str):
     messages = load_messages(session_id)
     running = meta["status"] == storage.STATUS_RUNNING
     paused = can_resume and not running
+    approval = pending_approval(session_id)
     return {
         **meta,
         "can_resume": can_resume,
-        "turns": messages_to_turns(messages, mark_running=running, mark_paused=paused),
+        "approval_required": bool(meta["approval_required"]),
+        "pending_approval": approval,
+        "turns": messages_to_turns(
+            messages,
+            mark_running=running,
+            mark_paused=paused,
+            awaiting_id=(approval or {}).get("id", ""),
+        ),
         "context": load_context(session_id),
         "summary": str(snapshot_summary(session_id)),
         "compaction": snapshot_compaction(session_id),
@@ -582,6 +665,7 @@ def _spawn_worker_locked(
     user_message: str | None,
     message: str | None = None,
     compact_request: dict | None = None,
+    approval: str | None = None,
 ) -> None:
     """在已持有 session.lock 的前提下启动 worker;启动失败会释放锁。"""
     session.stop_event.clear()
@@ -590,7 +674,7 @@ def _spawn_worker_locked(
     )
     thread = threading.Thread(
         target=agent_worker,
-        args=(session, events, user_message, compact_request),
+        args=(session, events, user_message, compact_request, approval),
         daemon=True,
     )
     try:
@@ -612,8 +696,13 @@ def chat(req: ChatRequest):
         return _conflict_response()
     events: queue.Queue = queue.Queue()
     try:
+        # 人工审批开关:请求里带了就以它为准(前端开关的状态),没有就沿用会话当前值
+        if req.approval_required is not None:
+            session.approval_switch.enabled = bool(req.approval_required)
         # 落库:不存在则新建(标题取首条消息),存在则刷新 updated_at
         _spawn_worker_locked(session, events, message, message=message)
+        # 新会话的默认值在建库时写入,这里把最终状态同步到库里(新建/更新都生效)
+        storage.set_approval_required(session_id, session.approval_switch.enabled)
     except Exception as err:
         return _error_stream(f"{type(err).__name__}: {err}")
     return _stream_response(session_id, events)
@@ -636,6 +725,59 @@ def compact(req: CompactRequest):
             return _error_stream("该会话有未完成的任务,请先继续运行或停止后再压缩")
         events: queue.Queue = queue.Queue()
         _spawn_worker_locked(session, events, None, compact_request={"focus": req.focus})
+    except Exception as err:
+        if session.lock.locked():
+            session.lock.release()
+        return _error_stream(f"{type(err).__name__}: {err}")
+    return _stream_response(session_id, events)
+
+
+@app.post("/api/approval-mode")
+def approval_mode(req: ApprovalModeRequest):
+    """会话级人工审批开关:开启后 bash/write/edit 执行前需弹窗批准。
+
+    立即生效(本轮也生效):开关对象被正在运行的 worker 共享,翻转后下一个
+    工具调用就走新策略。持久化到 sessions 表,重开会话/重启服务后保持。
+    """
+    session_id = req.session_id.strip()
+    if not session_id or storage.get_session(session_id) is None:
+        return {"ok": False, "error": "会话不存在"}
+    session_id, session = get_session(session_id)
+    if not req.enabled and pending_approval(session_id) is not None:
+        # 已经有挂起的待审批:闸门必须保持开启,否则那个 interrupt 的 resume 值
+        # 没地方消费(用户点「拒绝」会被悄悄丢弃) —— 先处理完再关
+        return {"ok": False, "error": "有工具调用等待人工审批，请先批准或拒绝"}
+    session.approval_switch.enabled = bool(req.enabled)
+    storage.set_approval_required(session_id, bool(req.enabled))
+    return {
+        "ok": True,
+        "session_id": session_id,
+        "approval_required": bool(session.approval_switch.enabled),
+    }
+
+
+@app.post("/api/approve")
+def approve(req: ApproveRequest):
+    """人工审批:批准或拒绝 bash/write/edit 的工具调用,批准后继续运行"""
+    session_id = req.session_id.strip()
+    if not session_id or not storage.has_thread(session_id):
+        return _error_stream("会话不存在")
+    session_id, session = get_session(session_id)
+
+    if not session.lock.acquire(blocking=False):
+        return _conflict_response()
+    try:
+        pending = pending_approval(session_id)
+        if pending is None:
+            session.lock.release()
+            return _error_stream("没有待审批的工具调用")
+        if req.tool_call_id and pending["id"] != req.tool_call_id:
+            # 前端点的是旧的弹窗(会话已被别的窗口处理过),不要误批当前这一个
+            session.lock.release()
+            return _error_stream("待审批的工具调用已变化,请刷新会话后重试")
+        events: queue.Queue = queue.Queue()
+        decision = "approve" if req.decision == "approve" else "reject"
+        _spawn_worker_locked(session, events, None, approval=decision)
     except Exception as err:
         if session.lock.locked():
             session.lock.release()
