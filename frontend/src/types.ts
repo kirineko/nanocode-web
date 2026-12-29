@@ -1,5 +1,14 @@
 export type TextPart = { kind: "text"; text: string };
 
+/** 用户消息里的图片(data URL) */
+export type ImagePart = { kind: "image"; url: string };
+
+/** 思考模式下模型输出的思维链 */
+export type ReasoningPart = { kind: "reasoning"; text: string };
+
+/** 思考强度:与 DeepSeek 的 reasoning_effort 一一对应(none = 关闭思考) */
+export type ReasoningEffort = "none" | "low" | "high" | "max";
+
 export type ToolPart = {
   kind: "tool";
   id: string;
@@ -21,7 +30,7 @@ export type ApprovalRequest = {
   args: Record<string, unknown>;
 };
 
-export type Part = TextPart | ToolPart;
+export type Part = TextPart | ImagePart | ReasoningPart | ToolPart;
 
 export type Turn = {
   role: "user" | "assistant";
@@ -47,6 +56,10 @@ export type SessionMeta = {
   status: "idle" | "running" | "stopped";
   /** 人工审批开关:true = 执行 bash/write/edit 前需要批准 */
   approval_required: boolean;
+  /** 思考强度(none = 关闭思考) */
+  reasoning_effort: ReasoningEffort;
+  /** 工作区目录(绝对路径;空串 = 用默认工作区) */
+  workspace: string;
 };
 
 /** 单个会话详情:元数据 + 由 checkpoint 还原出的对话历史 */

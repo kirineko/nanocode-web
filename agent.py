@@ -32,8 +32,12 @@ from storage import checkpointer
 MODEL = "deepseek-flash"
 model = init_chat_model(MODEL)
 
+# 思考强度(DeepSeek reasoning_effort):none 关闭思考,low/high/max 打开思考并控制力度
+REASONING_EFFORTS = ("none", "low", "high", "max")
+DEFAULT_REASONING_EFFORT = "high"  # 与 DeepSeek 的默认一致
+
 # 全局约束
-CWD = os.getcwd()
+DEFAULT_CWD = os.getcwd()  # 默认工作区:进程启动目录;web 端可按会话指定别的目录
 MAX_OUTPUT = 30_000  # 工具输出最大字符数，防止撑爆上下文
 BASH_TIMEOUT = 30  # bash 命令超时（秒）
 IGNORE_DIRS = {".git", "__pycache__", "node_modules", ".venv", "venv", "dist", "build"}
@@ -100,6 +104,26 @@ def is_cancelled() -> bool:
     return event is not None and event.is_set()
 
 
+# 本次运行的思考强度,按 worker 线程隔离(CLI 不设置,用默认值)
+_reasoning_effort: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "nanocode_reasoning_effort", default=DEFAULT_REASONING_EFFORT
+)
+
+
+def set_reasoning_effort(effort: str | None):
+    """设置本次运行的思考强度;不认识的值按默认处理。"""
+    value = effort if effort in REASONING_EFFORTS else DEFAULT_REASONING_EFFORT
+    return _reasoning_effort.set(value)
+
+
+def reset_reasoning_effort(token) -> None:
+    _reasoning_effort.reset(token)
+
+
+def current_reasoning_effort() -> str:
+    return _reasoning_effort.get()
+
+
 def set_approval_switch(switch: ApprovalSwitch | None):
     return _approval_switch.set(switch)
 
@@ -113,6 +137,43 @@ def is_approval_required() -> bool:
     switch = _approval_switch.get()
     # 没设置开关(命令行)时保持询问;web 端会显式设置开关对象
     return True if switch is None else switch.enabled
+
+
+# 当前工作区:按 worker 线程隔离,web 端每次运行按会话设置;CLI 不设置,用默认工作区
+_workspace: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "nanocode_workspace", default=""
+)
+
+
+def set_workspace(path: str | None):
+    """设置本次运行的工作区(绝对路径);空值表示用默认工作区。"""
+    return _workspace.set(path or "")
+
+
+def reset_workspace(token) -> None:
+    _workspace.reset(token)
+
+
+def workspace() -> str:
+    """当前工具/提示词使用的目录,没设置时回落到进程启动目录。"""
+    return _workspace.get() or DEFAULT_CWD
+
+
+def resolve_workspace(path: str | None) -> tuple[str, str]:
+    """校验并规范化工作区路径,返回 (绝对路径, 错误信息)。
+
+    空值表示"用默认工作区"(返回空串);路径不存在、不是目录时报错。
+    """
+    raw = (path or "").strip()
+    if not raw:
+        return "", ""
+    try:
+        resolved = Path(raw).expanduser().resolve(strict=True)
+    except (OSError, RuntimeError):
+        return "", f"工作区不存在: {raw}"
+    if not resolved.is_dir():
+        return "", f"不是目录: {raw}"
+    return str(resolved), ""
 
 
 def middle_truncate(text: str, limit: int) -> str:
@@ -134,6 +195,14 @@ def should_ignore(parts) -> bool:
     return any(part in IGNORE_DIRS for part in parts)
 
 
+def _rel(path: Path, root: str) -> str:
+    """相对工作区的路径;路径在工作区之外(模型给了绝对路径)时原样返回。"""
+    try:
+        return str(path.relative_to(root))
+    except ValueError:
+        return str(path)
+
+
 def message_text(content: Any) -> str:
     """提取消息 content 里的文本(LangChain content 可能是 str 或 content-block 列表)"""
     if isinstance(content, str):
@@ -145,11 +214,54 @@ def message_text(content: Any) -> str:
     return ""
 
 
+def image_blocks(content: Any) -> list[dict]:
+    """取出 content 里的图片块(image_url / image 类型)。"""
+    if not isinstance(content, list):
+        return []
+    return [
+        block
+        for block in content
+        if isinstance(block, dict) and block.get("type") in ("image_url", "image")
+    ]
+
+
+def image_urls(content: Any) -> list[str]:
+    """取出 content 里图片的 URL/data URL(发给模型的就是这个字符串)。"""
+    urls: list[str] = []
+    for block in image_blocks(content):
+        if block.get("type") == "image_url":
+            value = block.get("image_url")
+            url = value.get("url") if isinstance(value, dict) else value
+        else:  # {"type": "image", "url": ...}
+            url = block.get("url")
+        if isinstance(url, str) and url:
+            urls.append(url)
+    return urls
+
+
+def user_content(text: str, images: list[str] | None = None) -> Any:
+    """把用户文本 + 图片 data URL 组装成 HumanMessage 的 content。
+
+    没有图片时仍然是纯字符串(历史里绝大多数消息都是这样);有图片时用
+    OpenAI 兼容的 content-block 数组,DeepSeek 的图片输入就是这个格式。
+    """
+    urls = [url for url in (images or []) if url]
+    if not urls:
+        return text
+    blocks: list[dict] = []
+    if text:
+        blocks.append({"type": "text", "text": text})
+    for url in urls:
+        blocks.append({"type": "image_url", "image_url": {"url": url}})
+    return blocks
+
+
 # 上下文计量:估算 token 数。实测 deepseek-flash 的分词比(每 1k 字符的 token 数):
 # 中文 523、英文 156、代码 253、JSON 344、纯数字 454。这里按字符类别取偏保守(偏高)
 # 的权重——宁可早一点触发压缩，也别贴着窗口上限才发现超了。
 _CJK_RE = re.compile(r"[\u2e80-\u9fff\uf900-\ufaff\uff00-\uffef]")
 _DIGIT_RE = re.compile(r"[0-9]")
+IMAGE_TOKEN_ESTIMATE = 1100  # 一张图片的粗略 token 估计(真实值由 API 的 usage 给出)
 
 
 def estimate_text_tokens(text: str) -> int:
@@ -163,14 +275,16 @@ def estimate_text_tokens(text: str) -> int:
 
 
 def estimate_message_tokens(msg: AnyMessage) -> int:
-    """估算单条消息占用的 token(含工具调用参数/工具结果/角色开销)"""
+    """估算单条消息占用的 token(含工具调用参数/工具结果/图片/角色开销)"""
     text = message_text(msg.content)
     if isinstance(msg, AIMessage) and msg.tool_calls:
         text += json.dumps(
             [{"name": call["name"], "args": call["args"]} for call in msg.tool_calls],
             ensure_ascii=False,
         )
-    return estimate_text_tokens(text) + 4
+    # 图片按每张一个粗略常数估(真实值以模型返回的 usage 为准,那才是锚点)
+    images = len(image_blocks(msg.content))
+    return estimate_text_tokens(text) + IMAGE_TOKEN_ESTIMATE * images + 4
 
 
 # 1. 工具定义
@@ -220,7 +334,7 @@ def bash(cmd: str) -> str:
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
-            cwd=CWD,
+            cwd=workspace(),
             start_new_session=True,
         )
     except Exception as err:
@@ -288,7 +402,7 @@ def read(path: str, offset: int = 1, limit: int = 2000) -> str:
     if is_cancelled():
         return CANCELLED_TOOL_RESULT
     try:
-        file = Path(CWD, path).expanduser()
+        file = Path(workspace(), path).expanduser()
         lines = file.read_text(encoding="utf-8", errors="replace").splitlines()
     except FileNotFoundError:
         return f"error: file not found: {path}"
@@ -315,7 +429,7 @@ def write(path: str, content: str) -> str:
     if is_cancelled():
         return CANCELLED_TOOL_RESULT
     try:
-        file = Path(CWD, path)
+        file = Path(workspace(), path)
         file.parent.mkdir(parents=True, exist_ok=True)
         if is_cancelled():
             return CANCELLED_TOOL_RESULT
@@ -340,7 +454,7 @@ def edit(path: str, old_text: str, new_text: str, replace_all: bool = False) -> 
     if is_cancelled():
         return CANCELLED_TOOL_RESULT
     try:
-        file = Path(CWD, path)
+        file = Path(workspace(), path)
         content = file.read_text(encoding="utf-8")
     except FileNotFoundError:
         return f"error: file not found: {path}"
@@ -375,7 +489,8 @@ def grep(pattern: str, path: str = ".", include: str = "*") -> str:
     """
     if is_cancelled():
         return CANCELLED_TOOL_RESULT
-    root = Path(CWD, path)
+    cwd = workspace()
+    root = Path(cwd, path)
     if not root.exists():
         return f"error: path not found: {path}"
 
@@ -392,7 +507,7 @@ def grep(pattern: str, path: str = ".", include: str = "*") -> str:
             for f in root.rglob("*")
             if f.is_file()
             and f.match(include)
-            and not should_ignore(f.relative_to(CWD).parts)
+            and not should_ignore(Path(_rel(f, cwd)).parts)
         ]
     )
 
@@ -405,7 +520,7 @@ def grep(pattern: str, path: str = ".", include: str = "*") -> str:
                 file.read_text(encoding="utf-8", errors="replace").splitlines(), 1
             ):
                 if regex.search(line):
-                    results.append(f"{file.relative_to(CWD)}:{lineno}: {line.strip()}")
+                    results.append(f"{_rel(file, cwd)}:{lineno}: {line.strip()}")
         except Exception:
             continue  # 跳过二进制/不可读文件
 
@@ -424,20 +539,21 @@ def glob(pattern: str, path: str = ".") -> str:
     """
     if is_cancelled():
         return CANCELLED_TOOL_RESULT
-    root = Path(CWD, path)
+    cwd = workspace()
+    root = Path(cwd, path)
     if not root.is_dir():
         return f"error: directory not found: {path}"
 
     matches = [
         f
         for f in root.glob(pattern)
-        if f.is_file() and not should_ignore(f.relative_to(CWD).parts)
+        if f.is_file() and not should_ignore(Path(_rel(f, cwd)).parts)
     ]
     if not matches:
         return f"no files match {pattern}"
 
     matches.sort(key=lambda f: f.stat().st_mtime, reverse=True)
-    return truncate("\n".join(str(f.relative_to(CWD)) for f in matches))
+    return truncate("\n".join(_rel(f, cwd) for f in matches))
 
 
 # 联网工具(web_search / web_fetch):走 DeepSeek 工具 API
@@ -628,6 +744,17 @@ tools_by_name = {tool.name: tool for tool in tools}
 model_with_tools = model.bind_tools(tools)
 
 
+def model_for_effort(effort: str):
+    """按思考强度取要用的模型。
+
+    默认强度直接用 model_with_tools(不传 reasoning_effort 就是 DeepSeek 的默认
+    行为,和显式传 high 等价);其余强度临时绑定 reasoning_effort 参数。
+    """
+    if effort in REASONING_EFFORTS and effort != DEFAULT_REASONING_EFFORT:
+        return model_with_tools.bind(reasoning_effort=effort)
+    return model_with_tools
+
+
 # 2. State定义
 class MessagesState(TypedDict):
     # 用 add_messages 而不是 operator.add:它支持 RemoveMessage(压缩历史时删消息),
@@ -655,7 +782,7 @@ def build_system_prompt(summary: str = "") -> str:
     """系统提示词。有压缩摘要时附在末尾,让模型拿到被压缩掉的历史要点。"""
     prompt = (
         "You are a coding agent. You help the user read, write and refactor code.\n"
-        f"Working directory: {CWD}\n"
+        f"Working directory: {workspace()}\n"
         "Prefer read/grep/glob to understand code before editing.\n"
         "Use edit for precise changes; verify with bash (e.g. run tests) when useful.\n"
         "Use web_search for up-to-date or external information (library docs, releases, error\n"
@@ -835,6 +962,11 @@ def render_for_summary(messages: list[AnyMessage]) -> str:
     chunks: list[str] = []
     for msg in messages:
         text = message_text(msg.content)
+        images = len(image_blocks(msg.content))
+        if images:
+            # 图片本身进不了摘要文本,留个占位让摘要知道这里有过图
+            note = f"[{images} 张图片]"
+            text = f"{text} {note}".strip() if text else note
         if isinstance(msg, HumanMessage):
             role = "User"
         elif isinstance(msg, AIMessage):
@@ -1023,7 +1155,8 @@ def llm_call(state: dict):
 
     # 自己消费流式 chunk:每个 chunk 之间检查停止信号,用户暂停时立即关闭流并 interrupt,
     # 不会继续跑完整个模型输出;累积出的消息保留流式 chunk 的 id,避免重复发送 token。
-    stream = model_with_tools.stream(prompt)
+    # 思考强度按本次运行设置取(默认不传 reasoning_effort,即 DeepSeek 的默认 high)。
+    stream = model_for_effort(current_reasoning_effort()).stream(prompt)
     full: Any = None
     try:
         for chunk in stream:
@@ -1287,7 +1420,7 @@ def ask_approval(request: dict) -> str:
 
 
 def main():
-    print(f"coding-agent | {MODEL} | {CWD}")
+    print(f"coding-agent | {MODEL} | {workspace()}")
     # 历史由 checkpointer 管理,每轮只传新增的用户消息;
     # /c 通过切换 thread_id 开启全新会话
     thread_no = 0

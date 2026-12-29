@@ -1,8 +1,16 @@
-import type { ContextUsage, Health, SessionDetail, SessionMeta } from "./types";
+import type {
+  ContextUsage,
+  Health,
+  ReasoningEffort,
+  SessionDetail,
+  SessionMeta,
+} from "./types";
 
 export type AgentEvent =
   | { type: "meta"; session_id: string; model: string; cwd: string }
   | { type: "token"; content: string }
+  /** 思考模式下模型输出的思维链增量 */
+  | { type: "reasoning"; content: string }
   | { type: "tool_start"; id: string; name: string; args: Record<string, unknown> }
   | {
       type: "tool_end";
@@ -68,19 +76,85 @@ async function streamNdjson(
   }
 }
 
+/** 发送一条用户消息（可带图片） */
+export type ChatPayload = {
+  message: string;
+  sessionId: string;
+  /** 随消息一起发的图片（data URL 列表） */
+  images: string[];
+  approvalRequired: boolean;
+  reasoningEffort: ReasoningEffort;
+  /** 工作区目录(绝对路径;空串 = 默认工作区) */
+  workspace: string;
+};
+
 export async function chatStream(
-  message: string,
-  sessionId: string,
-  approvalRequired: boolean,
+  payload: ChatPayload,
   onEvent: (event: AgentEvent) => void,
   signal?: AbortSignal,
 ): Promise<void> {
   return streamNdjson(
     "/api/chat",
-    { message, session_id: sessionId, approval_required: approvalRequired },
+    {
+      message: payload.message,
+      session_id: payload.sessionId,
+      images: payload.images,
+      approval_required: payload.approvalRequired,
+      reasoning_effort: payload.reasoningEffort,
+      workspace: payload.workspace,
+    },
     onEvent,
     signal,
   );
+}
+
+/** 切换会话的工作区(下一轮生效) */
+export async function saveWorkspace(
+  sessionId: string,
+  workspace: string,
+): Promise<{ workspace: string; is_default: boolean }> {
+  const res = await fetch("/api/workspace", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ session_id: sessionId, workspace }),
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const data = (await res.json()) as {
+    ok?: boolean;
+    error?: string;
+    workspace?: string;
+    is_default?: boolean;
+  };
+  if (data.error) throw new Error(data.error);
+  return {
+    workspace: data.workspace ?? "",
+    is_default: Boolean(data.is_default),
+  };
+}
+
+/** 目录列表的某一项 */
+export type DirEntry = { name: string; path: string };
+
+/** 列出某个目录下的子目录(给工作区选择器用) */
+export async function listDirs(
+  path: string,
+): Promise<{ path: string; parent: string; dirs: DirEntry[] }> {
+  const query = path ? `?path=${encodeURIComponent(path)}` : "";
+  const res = await fetch(`/api/fs/dirs${query}`);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const data = (await res.json()) as {
+    ok?: boolean;
+    error?: string;
+    path?: string;
+    parent?: string;
+    dirs?: DirEntry[];
+  };
+  if (data.error) throw new Error(data.error);
+  return {
+    path: data.path ?? path,
+    parent: data.parent ?? "",
+    dirs: data.dirs ?? [],
+  };
 }
 
 /** 切换会话的人工审批开关(立即生效,本轮也生效) */
@@ -92,6 +166,21 @@ export async function setApprovalMode(
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ session_id: sessionId, enabled }),
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const data = (await res.json()) as { ok?: boolean; error?: string };
+  if (data.error) throw new Error(data.error);
+}
+
+/** 切换会话的思考强度(none/low/high/max,next 轮生效) */
+export async function setReasoningEffort(
+  sessionId: string,
+  effort: ReasoningEffort,
+): Promise<void> {
+  const res = await fetch("/api/reasoning-effort", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ session_id: sessionId, effort }),
   });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const data = (await res.json()) as { ok?: boolean; error?: string };

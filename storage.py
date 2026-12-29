@@ -32,6 +32,9 @@ STATUS_RUNNING = "running"
 # 人工审批开关的默认值(新会话):默认关闭,不弹审批弹窗
 DEFAULT_APPROVAL = False
 
+# 思考强度的默认值(新会话):与 DeepSeek 的默认一致
+DEFAULT_REASONING_EFFORT = "high"
+
 
 def _connect(row_factory=None) -> sqlite3.Connection:
     """打开一个允许跨线程使用的连接,并启用 WAL 与忙等超时。"""
@@ -61,14 +64,16 @@ _conn.execute(
         created_at REAL NOT NULL,
         updated_at REAL NOT NULL,
         status     TEXT NOT NULL DEFAULT 'idle',
-        approval_required INTEGER NOT NULL DEFAULT 0
+        approval_required INTEGER NOT NULL DEFAULT 0,
+        reasoning_effort TEXT NOT NULL DEFAULT 'high',
+        workspace  TEXT NOT NULL DEFAULT ''
     )
     """
 )
 _conn.execute(
     "CREATE INDEX IF NOT EXISTS idx_sessions_updated_at ON sessions (updated_at DESC)"
 )
-# 老库补列:approval_required(人工审批开关,0=关闭 1=开启)
+# 老库补列:approval_required(人工审批开关)、reasoning_effort(思考强度)、workspace(工作区)
 _session_cols = {
     row["name"] for row in _conn.execute("PRAGMA table_info(sessions)").fetchall()
 }
@@ -76,6 +81,12 @@ if "approval_required" not in _session_cols:
     _conn.execute(
         "ALTER TABLE sessions ADD COLUMN approval_required INTEGER NOT NULL DEFAULT 0"
     )
+if "reasoning_effort" not in _session_cols:
+    _conn.execute(
+        "ALTER TABLE sessions ADD COLUMN reasoning_effort TEXT NOT NULL DEFAULT 'high'"
+    )
+if "workspace" not in _session_cols:
+    _conn.execute("ALTER TABLE sessions ADD COLUMN workspace TEXT NOT NULL DEFAULT ''")
 # 进程启动时不存在任何运行中的 worker;上次异常退出遗留的 running 标记改为 stopped,
 # 由 checkpoint 的挂起任务状态决定是否真正可恢复。
 _conn.execute(
@@ -150,12 +161,30 @@ def set_approval_required(session_id: str, enabled: bool) -> None:
         )
 
 
+def set_reasoning_effort(session_id: str, effort: str) -> None:
+    """设置会话的思考强度(会话不存在时忽略)。"""
+    with _lock, _conn:
+        _conn.execute(
+            "UPDATE sessions SET reasoning_effort = ? WHERE session_id = ?",
+            (effort, session_id),
+        )
+
+
+def set_workspace(session_id: str, workspace: str) -> None:
+    """设置会话的工作区(绝对路径;空串 = 用默认工作区)。会话不存在时忽略。"""
+    with _lock, _conn:
+        _conn.execute(
+            "UPDATE sessions SET workspace = ? WHERE session_id = ?",
+            (workspace, session_id),
+        )
+
+
 def list_sessions(limit: int = 200) -> list[dict]:
     """按最近活动时间倒序列出会话。"""
     with _lock:
         rows = _conn.execute(
-            "SELECT session_id, title, created_at, updated_at, status, approval_required "
-            "FROM sessions ORDER BY updated_at DESC LIMIT ?",
+            "SELECT session_id, title, created_at, updated_at, status, approval_required, "
+            "reasoning_effort, workspace FROM sessions ORDER BY updated_at DESC LIMIT ?",
             (limit,),
         ).fetchall()
     return [_session_dict(row) for row in rows]
@@ -164,8 +193,8 @@ def list_sessions(limit: int = 200) -> list[dict]:
 def get_session(session_id: str) -> dict | None:
     with _lock:
         row = _conn.execute(
-            "SELECT session_id, title, created_at, updated_at, status, approval_required "
-            "FROM sessions WHERE session_id = ?",
+            "SELECT session_id, title, created_at, updated_at, status, approval_required, "
+            "reasoning_effort, workspace FROM sessions WHERE session_id = ?",
             (session_id,),
         ).fetchone()
     return _session_dict(row) if row else None

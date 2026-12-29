@@ -6,6 +6,7 @@
 
 流式事件协议 (NDJSON, 每行一个事件):
   meta       {"type":"meta","session_id","model","cwd"}
+  reasoning  {"type":"reasoning","content"}      # 思考模式的思维链增量
   token      {"type":"token","content"}          # 助手文本增量
   tool_start {"type":"tool_start","id","name","args"}
   tool_end   {"type":"tool_end","id","result"}
@@ -29,6 +30,14 @@
 人工审计: bash/write/edit 的执行前会被 agent.tool_node 的 approval 闸门 interrupt 挂起,
 广播 approval_request 事件;/api/approve 以 Command(resume="approve"|"reject") 恢复,
 批准才真正执行,拒绝则回一条 rejected 的 ToolMessage 让模型换个做法。
+图片输入: /api/chat 的 images 是 data URL 列表(JPEG/PNG/GIF/WebP),会以 OpenAI 兼容的
+content-block 形式挂进 HumanMessage;模型输出的思维链以 reasoning 事件流给前端。
+思考强度: /api/chat 或 /api/reasoning-effort 设置,取值 none/low/high/max(none=关闭思考),
+存在 sessions.reasoning_effort,由 agent 的 ContextVar 传给 llm_call。
+工作区: 每个会话可以有自己的工作区目录(存在 sessions.workspace,空串 = 默认工作区
+agent.DEFAULT_CWD),由 /api/workspace 或随 /api/chat 一起设置,下一轮生效;
+worker 启动时把它设进 agent 的 ContextVar,bash/read/write/edit/grep/glob 与系统提示词
+都按它解析相对路径。/api/fs/dirs 列出目录,供前端逐级选择。
 
 会话列表接口:
   GET    /api/sessions              -> {"sessions":[{session_id,title,created_at,updated_at,status}]}
@@ -38,6 +47,9 @@
 
 审批接口:
   POST   /api/approve               -> NDJSON 流  {"session_id","decision","tool_call_id"}
+  POST   /api/workspace             -> {"ok":true,"workspace":"/abs/path","is_default":bool}
+  GET    /api/fs/dirs?path=         -> {"ok":true,"path","parent","dirs":[{name,path}]}
+  POST   /api/reasoning-effort      -> {"ok":true,"reasoning_effort":"high"}  {"session_id","effort"}
 """
 
 import json
@@ -47,6 +59,7 @@ import threading
 import uuid
 from typing import Any, cast
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -68,6 +81,29 @@ DIST_DIR = os.path.join(BASE_DIR, "frontend", "dist")
 # 该值跟着 MAX_LLM_CALLS 一起放大(见 agent.RECURSION_LIMIT),不至于主控制还没到
 # 就先撞上 LangGraph 的递归上限。
 RECURSION_LIMIT = agent.RECURSION_LIMIT
+
+# 图片输入:DeepSeek 的 deepseek-flash 支持 JPEG/PNG/GIF/WebP 的 data URL 内联
+MAX_IMAGES = 6  # 一条消息最多带几张图
+MAX_IMAGE_CHARS = 12_000_000  # 单张 data URL 的字符上限(约 9MB 原图)
+IMAGE_PREFIXES = (
+    "data:image/jpeg;base64,",
+    "data:image/png;base64,",
+    "data:image/gif;base64,",
+    "data:image/webp;base64,",
+)
+
+
+def validate_images(images: list[str]) -> str | None:
+    """校验图片 data URL;通过返回 None,否则返回错误说明。"""
+    if len(images) > MAX_IMAGES:
+        return f"一条消息最多带 {MAX_IMAGES} 张图片"
+    for idx, url in enumerate(images, start=1):
+        if not isinstance(url, str) or not url.startswith(IMAGE_PREFIXES):
+            return f"第 {idx} 张图片格式不支持(只支持 JPEG/PNG/GIF/WebP 的 data URL)"
+        if len(url) > MAX_IMAGE_CHARS:
+            return f"第 {idx} 张图片太大(上限约 9MB)"
+    return None
+
 
 app = FastAPI(title="coding-agent Web")
 
@@ -93,6 +129,10 @@ class Session:
     approval_switch: agent.ApprovalSwitch = field(
         default_factory=lambda: agent.ApprovalSwitch(storage.DEFAULT_APPROVAL)
     )
+    # 思考强度(每次运行开始时按它设置 agent 的 ContextVar)
+    reasoning_effort: str = storage.DEFAULT_REASONING_EFFORT
+    # 工作区(绝对路径;空串 = 用默认工作区 agent.DEFAULT_CWD),每次运行开始时设置
+    workspace: str = ""
 
 
 # 仅在当前进程内有效;重启后按 session_id 重新创建,历史由 checkpoint 提供
@@ -107,12 +147,23 @@ def get_session(session_id: str) -> tuple[str, Session]:
         if session is None:
             # session_id 直接作为 LangGraph 的 thread_id,历史由 checkpointer 管理
             session = Session(session_id=session_id)
-            # 进程重启后按 SQLite 里存的开关恢复
+            # 进程重启后按 SQLite 里存的开关/思考强度/工作区恢复
             meta = storage.get_session(session_id)
             if meta is not None:
                 session.approval_switch.enabled = bool(meta["approval_required"])
+                session.reasoning_effort = str(
+                    meta.get("reasoning_effort") or storage.DEFAULT_REASONING_EFFORT
+                )
+                session.workspace = str(meta.get("workspace") or "")
             SESSIONS[session_id] = session
         return session_id, session
+
+
+def session_workspace(session_id: str) -> str:
+    """会话实际使用的工作区(空值回落到默认工作区)。"""
+    meta = storage.get_session(session_id)
+    stored = str((meta or {}).get("workspace") or "")
+    return stored or agent.DEFAULT_CWD
 
 
 def chunk_text(content) -> str:
@@ -217,7 +268,7 @@ def messages_to_turns(
 ) -> list[dict]:
     """把 checkpoint 里的消息还原成前端渲染用的 turns/parts 结构。
 
-    HumanMessage -> 用户回合;AIMessage -> 助手回合(文本 + tool 卡片);
+    HumanMessage -> 用户回合(文本 + 图片);AIMessage -> 助手回合(思考过程 + 文本 + 工具卡片);
     ToolMessage -> 回填到对应 tool 卡片的 result 字段。
     mark_running=True 时未完成工具保持运行中;mark_paused=True 时标为已暂停(可续跑);
     awaiting_id 是等待人工审批的 tool_call_id,该卡片标为待审批。
@@ -228,14 +279,21 @@ def messages_to_turns(
 
     for msg in messages:
         if isinstance(msg, HumanMessage):
+            user_parts: list[dict] = []
+            text = chunk_text(msg.content)
+            if text:
+                user_parts.append({"kind": "text", "text": text})
+            for url in agent.image_urls(msg.content):
+                user_parts.append({"kind": "image", "url": url})
             turns.append(
-                {
-                    "role": "user",
-                    "parts": [{"kind": "text", "text": chunk_text(msg.content)}],
-                }
+                {"role": "user", "parts": user_parts or [{"kind": "text", "text": ""}]}
             )
         elif isinstance(msg, AIMessage):
             parts: list[dict] = []
+            # 思考模式的思维链(存在 additional_kwargs.reasoning_content)
+            reasoning = (msg.additional_kwargs or {}).get("reasoning_content")
+            if reasoning:
+                parts.append({"kind": "reasoning", "text": str(reasoning)})
             text = chunk_text(msg.content)
             if text:
                 parts.append({"kind": "text", "text": text})
@@ -299,6 +357,7 @@ def agent_worker(
     user_message: str | None,
     compact_request: dict | None = None,
     approval: str | None = None,
+    images: list[str] | None = None,
 ):
     """在后台线程运行 LangGraph agent,把流式事件推入队列。
 
@@ -308,9 +367,14 @@ def agent_worker(
     user_message 为 None 时是"恢复"运行:input 传 None,从最后一个 checkpoint 继续。
     compact_request 非 None 时是主动压缩:input 只带这个请求,图入口路由到 compact_node。
     approval 为 "approve"/"reject" 时是回应 bash/write/edit 的人工审批挂起。
+    images 是随用户消息一起发的图片(data URL 列表),以 content-block 形式挂进
+    HumanMessage。
     人工审批开关来自 session.approval_switch(同一对象,运行中途翻转本轮即生效);
     若 checkpoint 里已有待审批的挂起,则本次运行强制开启闸门——否则那个
     resume 值没有 interrupt() 去消费,用户的「拒绝」会被悄悄丢弃。
+    思考强度来自 session.reasoning_effort,设置在 ContextVar 上供 llm_call 取用。
+    工作区来自 session.workspace(空值 = 默认工作区),同样设置在 ContextVar 上,
+    bash/read/write/edit/grep/glob 与系统提示词都从它取当前目录。
     """
     stopped = False
     interrupted = False
@@ -320,6 +384,8 @@ def agent_worker(
     if pending_approval(session.session_id) is not None:
         switch = agent.ApprovalSwitch(True)
     switch_token = agent.set_approval_switch(switch)
+    effort_token = agent.set_reasoning_effort(session.reasoning_effort)
+    workspace_token = agent.set_workspace(session.workspace)
     try:
         # 恢复时重放已完成节点会再次产出旧 AI 消息的 token/tool_start,
         # 这些内容前端已经从 checkpoint 历史里拿到了,按消息 id 跳过避免重复。
@@ -335,7 +401,12 @@ def agent_worker(
         elif compact_request is not None:
             input_state = {"compact_request": compact_request}
         elif user_message is not None:
-            input_state = {"messages": [HumanMessage(content=user_message)]}
+            # 用户消息可能带图片(content 是 content-block 数组)
+            input_state = {
+                "messages": [
+                    HumanMessage(content=agent.user_content(user_message, images))
+                ]
+            }
         else:
             input_state = None
         stream = agent.agent.stream(
@@ -354,6 +425,12 @@ def agent_worker(
                         text = chunk_text(msg.content)
                         if text:
                             events.put({"type": "token", "content": text})
+                        # 思考模式下的思维链:单独的 reasoning 事件,前端展示成可折叠块
+                        reasoning = (getattr(msg, "additional_kwargs", None) or {}).get(
+                            "reasoning_content"
+                        )
+                        if reasoning:
+                            events.put({"type": "reasoning", "content": reasoning})
                     elif node == "compact_node" and not compacting_notified:
                         # 摘要调用产生的第一个 chunk:广播「开始压缩」
                         compacting_notified = True
@@ -459,6 +536,8 @@ def agent_worker(
     finally:
         agent.reset_stop_event(token)
         agent.reset_approval_switch(switch_token)
+        agent.reset_reasoning_effort(effort_token)
+        agent.reset_workspace(workspace_token)
         stopped = session.stop_event.is_set()
         pending = False
         deleted = session.deleted
@@ -487,10 +566,19 @@ def agent_worker(
 
 
 class ChatRequest(BaseModel):
-    message: str = Field(min_length=1, max_length=20000)
+    # 允许空文本:只发图片时 message 为空串
+    message: str = Field(default="", max_length=20000)
     session_id: str = Field(default="", max_length=100)
     # 人工审批开关(可空):新会话第一条消息时一起带上,决定本会话是否弹审批
     approval_required: bool | None = None
+    # 思考强度(可空):none/low/high/max,同样可在会话上单独切换
+    reasoning_effort: str | None = None
+    # 随消息一起发的图片:data URL 列表(data:image/png;base64,...)
+    # 数量/格式/大小由 validate_images 校验并返回可读的错误事件(不用 pydantic 的
+    # max_length,那样会变成 422 JSON 而不是流式的 error 事件)
+    images: list[str] = Field(default_factory=list)
+    # 工作区目录(可空):空串 = 默认工作区,不给 = 沿用会话当前值
+    workspace: str | None = None
 
 
 class SessionRequest(BaseModel):
@@ -513,12 +601,22 @@ class ApprovalModeRequest(BaseModel):
     enabled: bool = False  # True = 执行 bash/write/edit 前需要人工审批
 
 
+class ReasoningEffortRequest(BaseModel):
+    session_id: str = Field(default="", max_length=100)
+    effort: str = Field(default="high", max_length=10)  # none / low / high / max
+
+
+class WorkspaceRequest(BaseModel):
+    session_id: str = Field(default="", max_length=100)
+    workspace: str = Field(default="", max_length=4096)  # 空串 = 默认工作区
+
+
 @app.get("/api/health")
 def health():
     return {
         "ok": True,
         "model": agent.MODEL,
-        "cwd": agent.CWD,
+        "cwd": agent.DEFAULT_CWD,
         "has_api_key": bool(os.environ.get("DEEPSEEK_API_KEY")),
     }
 
@@ -546,6 +644,8 @@ def session_detail(session_id: str):
         **meta,
         "can_resume": can_resume,
         "approval_required": bool(meta["approval_required"]),
+        # 实际工作区:库里存的为空时回落到默认工作区
+        "workspace": str(meta.get("workspace") or "") or agent.DEFAULT_CWD,
         "pending_approval": approval,
         "turns": messages_to_turns(
             messages,
@@ -621,13 +721,16 @@ def stop(req: SessionRequest):
     return {"ok": True}
 
 
-def _stream_response(session_id: str, events: queue.Queue) -> StreamingResponse:
+def _stream_response(
+    session_id: str, events: queue.Queue, workspace: str | None = None
+) -> StreamingResponse:
     def stream():
         meta = {
             "type": "meta",
             "session_id": session_id,
             "model": agent.MODEL,
-            "cwd": agent.CWD,
+            # 该会话实际使用的工作区(空值回落默认工作区)
+            "cwd": workspace if workspace is not None else session_workspace(session_id),
         }
         yield json.dumps(meta, ensure_ascii=False) + "\n"
         while True:
@@ -666,6 +769,7 @@ def _spawn_worker_locked(
     message: str | None = None,
     compact_request: dict | None = None,
     approval: str | None = None,
+    images: list[str] | None = None,
 ) -> None:
     """在已持有 session.lock 的前提下启动 worker;启动失败会释放锁。"""
     session.stop_event.clear()
@@ -674,7 +778,7 @@ def _spawn_worker_locked(
     )
     thread = threading.Thread(
         target=agent_worker,
-        args=(session, events, user_message, compact_request, approval),
+        args=(session, events, user_message, compact_request, approval, images),
         daemon=True,
     )
     try:
@@ -689,8 +793,18 @@ def _spawn_worker_locked(
 def chat(req: ChatRequest):
     session_id, session = get_session(req.session_id.strip())
     message = req.message.strip()
-    if not message:
+    images = [url for url in req.images if url]
+    if not message and not images:
         return _error_stream("消息不能为空")
+    image_error = validate_images(images)
+    if image_error:
+        return _error_stream(image_error)
+    # 工作区:前端选好的目录随消息一起带上来;校验放在拿锁之前,失败直接返回
+    workspace = session.workspace
+    if req.workspace is not None:
+        workspace, workspace_error = agent.resolve_workspace(req.workspace)
+        if workspace_error:
+            return _error_stream(workspace_error)
 
     if not session.lock.acquire(blocking=False):
         return _conflict_response()
@@ -699,13 +813,98 @@ def chat(req: ChatRequest):
         # 人工审批开关:请求里带了就以它为准(前端开关的状态),没有就沿用会话当前值
         if req.approval_required is not None:
             session.approval_switch.enabled = bool(req.approval_required)
+        # 思考强度:同上
+        if req.reasoning_effort:
+            session.reasoning_effort = (
+                req.reasoning_effort
+                if req.reasoning_effort in agent.REASONING_EFFORTS
+                else storage.DEFAULT_REASONING_EFFORT
+            )
+        # 工作区:同上(空串 = 用默认工作区)
+        session.workspace = workspace
         # 落库:不存在则新建(标题取首条消息),存在则刷新 updated_at
-        _spawn_worker_locked(session, events, message, message=message)
+        _spawn_worker_locked(
+            session, events, message, message=message, images=images or None
+        )
         # 新会话的默认值在建库时写入,这里把最终状态同步到库里(新建/更新都生效)
         storage.set_approval_required(session_id, session.approval_switch.enabled)
+        storage.set_reasoning_effort(session_id, session.reasoning_effort)
+        storage.set_workspace(session_id, session.workspace)
     except Exception as err:
+        if session.lock.locked():
+            session.lock.release()
         return _error_stream(f"{type(err).__name__}: {err}")
-    return _stream_response(session_id, events)
+    # meta 事件里带上该会话实际使用的工作区
+    return _stream_response(session_id, events, session.workspace or agent.DEFAULT_CWD)
+
+
+@app.post("/api/workspace")
+def workspace(req: WorkspaceRequest):
+    """切换会话的工作区:下一轮生效,持久化到 sessions 表。
+
+    空串表示回到默认工作区(进程启动目录);目录不存在/不是目录时报错。
+    """
+    session_id = req.session_id.strip()
+    if not session_id or storage.get_session(session_id) is None:
+        return {"ok": False, "error": "会话不存在"}
+    resolved, error = agent.resolve_workspace(req.workspace)
+    if error:
+        return {"ok": False, "error": error}
+    session_id, session = get_session(session_id)
+    session.workspace = resolved
+    storage.set_workspace(session_id, resolved)
+    return {
+        "ok": True,
+        "session_id": session_id,
+        "workspace": resolved or agent.DEFAULT_CWD,
+        "is_default": not resolved,
+    }
+
+
+@app.get("/api/fs/dirs")
+def fs_dirs(path: str = ""):
+    """目录浏览:列出某个目录下的子目录(给前端的「选择工作区」用)。
+
+    不给 path 时列默认工作区;返回 path/parent/dirs,前端据此逐级点进去。
+    """
+    raw = path.strip() or agent.DEFAULT_CWD
+    resolved, error = agent.resolve_workspace(raw)
+    if error:
+        return {"ok": False, "error": error}
+    try:
+        entries = sorted(
+            (entry for entry in Path(resolved).iterdir() if entry.is_dir()),
+            key=lambda entry: entry.name.lower(),
+        )
+        dirs = [
+            {"name": entry.name, "path": str(entry)}
+            for entry in entries
+            if entry.name not in agent.IGNORE_DIRS
+            and not entry.name.startswith(".")
+        ]
+    except OSError as err:
+        return {"ok": False, "error": f"读取目录失败: {err}"}
+    parent = str(Path(resolved).parent)
+    return {
+        "ok": True,
+        "path": resolved,
+        "parent": "" if parent == resolved else parent,
+        "dirs": dirs,
+    }
+
+
+@app.post("/api/reasoning-effort")
+def reasoning_effort(req: ReasoningEffortRequest):
+    """会话级思考强度:立即生效(下一轮就用新值),持久化到 sessions 表。"""
+    session_id = req.session_id.strip()
+    if not session_id or storage.get_session(session_id) is None:
+        return {"ok": False, "error": "会话不存在"}
+    if req.effort not in agent.REASONING_EFFORTS:
+        return {"ok": False, "error": f"不支持的思考强度: {req.effort}"}
+    session_id, session = get_session(session_id)
+    session.reasoning_effort = req.effort
+    storage.set_reasoning_effort(session_id, req.effort)
+    return {"ok": True, "session_id": session_id, "reasoning_effort": req.effort}
 
 
 @app.post("/api/compact")

@@ -24,7 +24,8 @@ storage.py (SQLite)
 
 | 事件 | 说明 |
 |---|---|
-| `meta` | session_id、模型、cwd |
+| `meta` | session_id、模型、cwd(该会话实际使用的工作区) |
+| `reasoning` | 思考模式的思维链增量(前端展示成可折叠的「思考过程」) |
 | `token` | 助手文本增量 |
 | `tool_start` | 工具调用开始(name + args) |
 | `tool_end` | 工具返回(result) |
@@ -81,11 +82,13 @@ storage.py (SQLite)
 | 表 | 用途 |
 |---|---|
 | `checkpoints` / `writes` / `blobs` | `SqliteSaver` 管理,保存每步 Agent 状态与中断点 |
-| `sessions` | 会话列表:`session_id / title / created_at / updated_at / status / approval_required` |
+| `sessions` | 会话列表:`session_id / title / created_at / updated_at / status / approval_required / reasoning_effort / workspace` |
 
 - 标题自动取首条用户消息(截断到 60 字符)
 - `status` 为 `idle`(空闲)、`running`(后台运行中)或 `stopped`(已暂停,存在可恢复的挂起 checkpoint;侧栏显示「待恢复」)
 - `approval_required` 为会话级人工审批开关(0=关闭,1=开启;老库启动时自动 `ALTER TABLE` 补列,默认 0)
+- `reasoning_effort` 为会话级思考强度(`none` / `low` / `high` / `max`,默认 `high`,同样自动补列)
+- `workspace` 为会话级工作区(绝对路径,空串 = 默认工作区;同样自动补列)
 - 重启 uvicorn 后历史、会话列表、待恢复的中断点都还在
 
 会话相关接口:
@@ -93,9 +96,82 @@ storage.py (SQLite)
 | 接口 | 说明 |
 |---|---|
 | `GET /api/sessions` | 会话列表,按最近活动时间倒序 |
-| `GET /api/sessions/{id}` | 会话元数据 + 由 checkpoint 还原的对话历史 + `context`(占用)/`summary`(摘要)/`compaction`(最近一次压缩)/`pending_approval`(待审批的工具调用)/`approval_required`(人工审批开关) |
+| `GET /api/sessions/{id}` | 会话元数据 + 由 checkpoint 还原的对话历史 + `context`(占用)/`summary`(摘要)/`compaction`(最近一次压缩)/`pending_approval`(待审批的工具调用)/`approval_required`(人工审批开关)/`reasoning_effort`(思考强度) |
 | `POST /api/approval-mode` | 切换会话的人工审批开关(`{"session_id","enabled"}`),立即生效(本轮也生效) |
+| `POST /api/reasoning-effort` | 切换会话的思考强度(`{"session_id","effort"}`,取值 `none`/`low`/`high`/`max`),下一轮生效 |
+| `POST /api/workspace` | 切换会话的工作区(`{"session_id","workspace"}`,空串 = 默认工作区),下一轮生效 |
+| `GET /api/fs/dirs?path=` | 列出某目录下的子目录(给前端的「选择工作区」用),返回 `path` / `parent` / `dirs` |
 | `DELETE /api/sessions/{id}` | 删除会话,同时清掉其 checkpoint 状态(运行中会先取消并等待 worker 收尾,避免记录复活) |
+
+## 工作区
+
+默认工作区是 uvicorn 的启动目录(`agent.DEFAULT_CWD`),**每个会话可以有自己的工作区**。
+
+### 界面
+
+侧栏顶部是一块「项目区」,从上到下:
+
+```
+📁 nanocode        ▾      ← 当前工作区(只显示名字,完整路径在悬停提示里)
+＋ 新会话                  ← 轻量行,就在项目下方
+───────────────────────
+▾ nanocode            2   ← 分组:名字 + 会话数(当前工作区的名字高亮)
+    你好呀
+    看看当前项目
+▾ alpha               1
+    …
+```
+
+- 点工作区那行打开选择器:逐级浏览目录、输入路径回车跳转、`↑` 上一级、或「用默认」;
+- 会话列表**按工作区归拢**:点分组头收起/展开,顺序是「当前工作区最前,其余按最近活动时间」;
+- 当前工作区即使还没有会话也会列出一个空分组,提示「这个工作区还没有会话」;
+- 「＋ 新会话」在新会话时沿用当前工作区(不重置回默认);打开某个会话时它的分组会自动展开;
+- 选择器背后的接口是 `GET /api/fs/dirs?path=`,只看目录、隐藏 `.` 开头的和 `IGNORE_DIRS` 里的;
+- 选定后 `POST /api/workspace` 保存(没有会话时先记在前端,随首条消息以 `workspace` 字段带给
+  `/api/chat`),**下一轮生效**;
+- 切换工作区时如果正在流式运行会被禁用(本轮不受影响)。
+
+### 实现
+
+- 存储:agent 用 ContextVar 保存"当前运行的工作区",worker 每次运行开始时按
+  `session.workspace` 设置;`bash` 的 `cwd`、`read`/`write`/`edit`/`grep`/`glob` 的相对路径解析、
+  系统提示词里的 `Working directory:` 都读它——所以模型"看到"的就是这个目录;
+- 路径校验在 `agent.resolve_workspace()`:展开 `~`、转成绝对路径(跟随符号链接),不存在
+  或不是目录时直接报错,不会把会话改坏;
+- `workspace` 存在 `sessions` 表,重开会话/重启服务后保持;`GET /api/sessions` 的每条会话都带
+  `workspace`(侧栏据此分组),`GET /api/sessions/{id}` 与流式 `meta` 事件的 `cwd` 返回该会话
+  实际使用的工作区;
+- `grep`/`glob` 的结果路径仍相对工作区显示;模型若给了工作区之外的绝对路径,会原样显示(不再报错);
+- 命令行模式始终用启动目录(`agent.DEFAULT_CWD`),不参与会话级设置。
+
+## 图片输入与思考强度
+
+`deepseek-flash` 支持**图片输入**和**思考模式**(可调思考强度),两者都已接入。
+
+### 图片输入
+
+- 前端输入区点 📎 选图、直接 **Ctrl/Cmd+V 粘贴**、或把图片**拖进输入区**;最多 6 张;
+- 图片在前端先转成 data URL,超过 1.5MB 的会用 canvas 压到最长边 1600px 再以 JPEG 重编码,
+  免得把几十 MB 的原图塞进请求体和 checkpoint;
+- `POST /api/chat` 的 `images` 字段是 data URL 列表(JPEG/PNG/GIF/WebP),后端以 OpenAI 兼容的
+  `{"type":"image_url","image_url":{"url":...}}` content-block 挂进 `HumanMessage`;
+- 只发图片不打字也可以(`message` 可以为空串);
+- 图片和文本一起存在 checkpoint 里,历史回放(`GET /api/sessions/{id}`)会还原成
+  `{"kind":"image","url":...}`;压缩历史时图片不会进摘要文本,只留一个 `[N 张图片]` 占位;
+- 上下文占用按每张图一个粗略常数估算,真正的值由模型返回的 usage 给出(那才是锚点)。
+
+### 思考强度
+
+- 取值与 DeepSeek 的 `reasoning_effort` 一一对应:`none`(关闭思考)/ `low` / `high` / `max`,
+  默认 `high`(与 DeepSeek 的默认一致);
+- 顶栏「思考」下拉是**会话级**的,存在 `sessions.reasoning_effort`,重启后保持,**下一轮生效**;
+- 实现:`agent` 用 ContextVar 存本次运行的强度,`llm_call` 通过 `model_for_effort()` 取模型——
+  默认强度直接用 `model_with_tools`(不传参数与传 `high` 等价),其他强度临时
+  `bind(reasoning_effort=...)`;
+- 思考模式下模型的思维链通过 `reasoning` 事件流式推给前端,展示成可折叠的「思考过程」块;
+  历史里的思维链存在 `AIMessage.additional_kwargs.reasoning_content`,
+  `GET /api/sessions/{id}` 会还原成 `{"kind":"reasoning","text":...}`;
+- 思考模式不支持 `temperature` 等采样参数(DeepSeek 侧会忽略,不会报错)。
 
 ## 上下文管理
 
@@ -187,6 +263,9 @@ uv run python agent.py
 - Token 级流式展示模型回复
 - 工具调用卡片:命令/参数、运行状态、可折叠输出
 - 人工审批:顶栏会话级开关(默认关闭),打开后执行 `bash`/`write`/`edit` 前弹窗确认,批准后才真正执行,拒绝则回传错误让模型换个做法(见下文「人工审计」)
+- 图片输入:选图 / 粘贴 / 拖拽,跟着消息一起发给模型(见下文「图片输入与思考强度」)
+- 思考强度:顶栏会话级下拉(`关` / `低` / `高` / `最高`),思维链以可折叠块实时展示
+- 工作区选择:侧栏顶部的工作区选择器 + 会话按工作区归拢,每个会话可在自己的目录里工作(见下文「工作区」)
 - 6 个编码工具:执行命令、读/写/编辑文件、正则搜索、glob 匹配
 - 2 个联网工具:`web_search` 搜索、`web_fetch` 抓取网页正文(Markdown),见下文「联网工具」
 - 暂停/续跑:停止会真正中止当前工具并保留挂起点,点「继续运行」从断点继续;挂起状态随 SQLite 持久化,重启服务后也可恢复

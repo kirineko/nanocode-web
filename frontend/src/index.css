@@ -44,25 +44,152 @@ body {
   overflow: hidden;
 }
 
-.new-chat-btn {
+/* 侧栏顶部:工作区选择器 + 新会话(合成一块) */
+.workspace-block {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex-shrink: 0;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border);
+}
+
+.workspace-pick {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   background: var(--bg);
   color: var(--text);
   border: 1px solid var(--border);
   border-radius: 6px;
-  padding: 8px 12px;
+  padding: 7px 10px;
   cursor: pointer;
-  font-size: 14px;
+  font-size: 13px;
+  font-weight: 600;
   text-align: left;
 }
 
-.new-chat-btn:hover:not(:disabled) {
+.workspace-pick:hover:not(:disabled) {
   border-color: var(--accent);
+  color: var(--accent);
+}
+
+.workspace-pick:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.workspace-pick-icon {
+  font-size: 12px;
+  line-height: 1;
+}
+
+.workspace-pick-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.workspace-pick-arrow {
+  color: var(--muted);
+  font-size: 10px;
+  flex-shrink: 0;
+}
+
+/* 新会话:贴在工作区下面的轻量行(不再是厚边框大按钮) */
+.new-chat-btn {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  padding: 6px 10px;
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 400;
+  text-align: left;
+  color: var(--muted);
+}
+
+.new-chat-btn:hover:not(:disabled) {
+  background: #eaeef2;
   color: var(--accent);
 }
 
 .new-chat-btn:disabled {
   opacity: 0.5;
   cursor: not-allowed;
+}
+
+.new-chat-plus {
+  font-size: 13px;
+  line-height: 1;
+}
+
+/* 会话按工作区分组 */
+.workspace-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.workspace-group + .workspace-group {
+  margin-top: 6px;
+}
+
+.workspace-group-head {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
+  background: none;
+  border: none;
+  border-radius: 6px;
+  padding: 5px 6px;
+  cursor: pointer;
+  font-size: 11.5px;
+  color: var(--muted);
+  text-align: left;
+}
+
+.workspace-group-head:hover {
+  background: #eaeef2;
+  color: var(--text);
+}
+
+.group-chevron {
+  font-size: 9px;
+  width: 10px;
+  flex-shrink: 0;
+}
+
+.group-name {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+
+.workspace-group.current .group-name {
+  color: var(--accent);
+}
+
+.group-count {
+  margin-left: auto;
+  flex-shrink: 0;
+  font-size: 10.5px;
+  color: var(--muted);
+}
+
+.group-empty {
+  font-size: 11.5px;
+  color: var(--muted);
+  padding: 4px 10px 8px;
 }
 
 .session-list {
@@ -368,6 +495,48 @@ body {
   color: var(--amber, #d29922);
 }
 
+/* 思考强度选择(顶栏):与 .context-btn / .approval-toggle 同款胶囊 */
+.effort-select {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--muted);
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 3px 6px 3px 10px;
+}
+
+/* 原生 select 会按最长选项撑宽,还自带一层箭头内边距 —— 去掉原生外观,
+   改用背景里的细箭头,宽度就只跟着当前文字的宽度走 */
+.effort-select select {
+  appearance: none;
+  -webkit-appearance: none;
+  border: none;
+  background: transparent;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='5' viewBox='0 0 8 5'%3E%3Cpath d='M1 1l3 3 3-3' fill='none' stroke='%2359636e' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right center;
+  background-size: 8px 5px;
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  padding: 0 12px 0 0;
+  outline: none;
+}
+
+.effort-select select:focus-visible {
+  color: var(--accent);
+}
+
+.effort-select:has(select:disabled) {
+  opacity: 0.5;
+}
+
 /* 摘要面板:定位在顶栏下方,浮在消息区之上 */
 .summary-panel {
   position: absolute;
@@ -459,6 +628,76 @@ body {
   max-width: 80%;
   white-space: pre-wrap;
   word-break: break-word;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* 用户消息里的图片:缩略图,点开看大图 */
+.user-image {
+  max-width: 240px;
+  max-height: 240px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  display: block;
+  background: var(--bg);
+}
+
+/* 思考过程(思维链)折叠块 */
+.reasoning {
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--muted);
+  border-radius: 6px;
+  background: var(--panel);
+  font-size: 13px;
+}
+
+.reasoning > summary {
+  cursor: pointer;
+  padding: 6px 10px;
+  color: var(--muted);
+  user-select: none;
+  list-style: none;
+}
+
+.reasoning > summary::-webkit-details-marker {
+  display: none;
+}
+
+.reasoning > summary::before {
+  content: "▸ ";
+  display: inline-block;
+  transition: transform 0.15s ease;
+}
+
+.reasoning[open] > summary::before {
+  content: "▾ ";
+}
+
+.reasoning-live {
+  margin-left: 8px;
+  font-size: 11px;
+  color: var(--accent);
+}
+
+/* 折叠状态下给个字数,知道这段思考有多长 */
+.reasoning-size {
+  margin-left: 8px;
+  font-size: 11px;
+  color: var(--muted);
+  opacity: 0.8;
+}
+
+.reasoning-body {
+  margin: 0;
+  padding: 0 10px 10px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font: inherit;
+  font-size: 12.5px;
+  color: var(--muted);
+  max-height: 260px;
+  overflow-y: auto;
 }
 
 .assistant-parts {
@@ -753,9 +992,15 @@ body {
 /* 输入区 */
 .composer {
   display: flex;
-  gap: 10px;
+  flex-direction: column;
+  gap: 8px;
   padding: 12px 16px;
   border-top: 1px solid var(--border);
+}
+
+.composer-main {
+  display: flex;
+  gap: 10px;
 }
 
 .composer textarea {
@@ -773,6 +1018,75 @@ body {
 .composer textarea:focus {
   outline: none;
   border-color: var(--accent);
+}
+
+/* 待发送的图片附件(输入区上方) */
+.attachments {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.attachment {
+  position: relative;
+  width: 64px;
+  height: 64px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--panel);
+}
+
+.attachment img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.attachment-remove {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 18px;
+  height: 18px;
+  line-height: 1;
+  border: none;
+  border-radius: 50%;
+  background: rgba(31, 35, 40, 0.65);
+  color: #fff;
+  cursor: pointer;
+  font-size: 13px;
+  padding: 0;
+}
+
+.attachment-remove:hover:not(:disabled) {
+  background: var(--red);
+}
+
+.attachment-remove:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.attach-btn {
+  background: var(--panel);
+  color: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 0 12px;
+  cursor: pointer;
+  font-size: 15px;
+  line-height: 1;
+}
+
+.attach-btn:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+
+.attach-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
 .send-btn {
@@ -954,6 +1268,182 @@ body {
 }
 
 .approval-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+/* 工作区选择弹窗 */
+.workspace-mask {
+  position: fixed;
+  inset: 0;
+  background: rgba(31, 35, 40, 0.45);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  z-index: 50;
+}
+
+.workspace-modal {
+  width: min(560px, 100%);
+  max-height: 80vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: 0 12px 32px rgba(31, 35, 40, 0.24);
+  overflow: hidden;
+}
+
+.workspace-header {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 12px 16px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+}
+
+.workspace-title {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.workspace-hint {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.workspace-pathbar {
+  display: flex;
+  gap: 6px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--border);
+}
+
+.workspace-input {
+  flex: 1;
+  min-width: 0;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 6px 10px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+}
+
+.workspace-input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.workspace-nav {
+  background: var(--panel);
+  color: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 0 10px;
+  cursor: pointer;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.workspace-nav:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--text);
+}
+
+.workspace-nav:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.workspace-list {
+  flex: 1;
+  overflow-y: auto;
+  padding: 6px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-height: 180px;
+}
+
+.workspace-item {
+  text-align: left;
+  background: none;
+  border: none;
+  border-radius: 6px;
+  padding: 6px 10px;
+  cursor: pointer;
+  font-size: 13px;
+  color: var(--text);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.workspace-item:hover {
+  background: var(--panel);
+  color: var(--accent);
+}
+
+.workspace-empty,
+.workspace-error {
+  padding: 10px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.workspace-error {
+  color: var(--red);
+}
+
+.workspace-footer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 16px;
+  border-top: 1px solid var(--border);
+  background: var(--panel);
+}
+
+.workspace-current {
+  flex: 1;
+  min-width: 0;
+  font-size: 11px;
+  color: var(--muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.workspace-btn {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 6px 12px;
+  font-size: 12px;
+  cursor: pointer;
+  background: var(--bg);
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.workspace-btn:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+
+.workspace-btn.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+
+.workspace-btn.primary:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+.workspace-btn:disabled {
   opacity: 0.6;
   cursor: not-allowed;
 }
