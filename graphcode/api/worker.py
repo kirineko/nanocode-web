@@ -1,0 +1,294 @@
+"""worker:在后台线程里跑 LangGraph agent,把图的流式事件翻译成前端协议事件。
+
+  emit_* 把 updates / messages 两种流翻成 NDJSON 事件;run_stream 跑一遍图;
+  agent_worker 是线程入口(设置 ContextVar、兜异常、收尾释放会话锁)。
+"""
+
+import queue
+from typing import Any, cast
+
+from langchain.messages import AIMessage, HumanMessage, ToolMessage
+from langgraph.errors import GraphRecursionError
+from langgraph.types import Command
+
+from graphcode import jobs, storage
+from graphcode.agent import agent as agent_graph
+from graphcode.api.runtime import RECURSION_LIMIT, SESSIONS, SESSIONS_LOCK, Session, config_for
+from graphcode.api.snapshot import (
+    context_brief,
+    has_pending_work,
+    load_context,
+    load_messages,
+    pending_approval,
+)
+from graphcode.common.runtime import (
+    ApprovalSwitch,
+    reset_approval_switch,
+    reset_reasoning_effort,
+    reset_stop_event,
+    reset_workspace,
+    set_approval_switch,
+    set_reasoning_effort,
+    set_stop_event,
+    set_workspace,
+)
+from graphcode.common.text import message_text, user_content
+from graphcode.settings import CANCELLED_TOOL_RESULT
+
+
+# ---------------------------------------------------------------- 事件翻译
+def emit_compaction(events: queue.Queue, update: dict) -> None:
+    """把 compact_node 的结果转成 compaction 事件(供前端提示与刷新上下文条)"""
+    compaction = update.get("compaction")
+    if isinstance(compaction, dict):
+        events.put(
+            {
+                "type": "compaction",
+                "manual": bool(compaction.get("manual")),
+                "skipped": bool(compaction.get("skipped")),
+                "summarized": int(compaction.get("summarized") or 0),
+                "kept": int(compaction.get("kept") or 0),
+                "tokens_before": int(compaction.get("tokens_before") or 0),
+                "tokens_after": int(compaction.get("tokens_after") or 0),
+                "focus": str(compaction.get("focus") or ""),
+            }
+        )
+
+
+def emit_context(events: queue.Queue, session_id: str) -> None:
+    """刷新上下文占用(模型 usage 是最准的锚点)"""
+    events.put(
+        {"type": "context", "context": context_brief(load_context(session_id))}
+    )
+
+
+def emit_tool_starts(
+    events: queue.Queue, messages: list[Any], replay_ai_ids: set[str | None]
+) -> None:
+    """LLM 决定调用工具时,先广播 tool_start(参数已完整);重放的历史消息跳过"""
+    for msg in messages:
+        if not isinstance(msg, AIMessage):
+            continue
+        if getattr(msg, "id", None) in replay_ai_ids:
+            continue
+        for call in msg.tool_calls:
+            events.put(
+                {
+                    "type": "tool_start",
+                    "id": call["id"],
+                    "name": call["name"],
+                    "args": call["args"],
+                }
+            )
+
+
+def emit_tool_ends(events: queue.Queue, messages: list[Any]) -> None:
+    """工具结果广播给前端(tool_end);步数用尽时把说明文字也回显"""
+    for msg in messages:
+        if isinstance(msg, ToolMessage):
+            result = str(msg.content)
+            events.put(
+                {
+                    "type": "tool_end",
+                    "id": msg.tool_call_id,
+                    "result": result,
+                    "cancelled": result == CANCELLED_TOOL_RESULT,
+                }
+            )
+        elif isinstance(msg, AIMessage):
+            text = message_text(msg.content)
+            if text:
+                events.put({"type": "token", "content": text})
+
+
+def emit_chunk(events: queue.Queue, msg: Any, replay_ai_ids: set[str | None]) -> None:
+    """llm_call 节点的流式增量:正文 → token,思维链 → reasoning"""
+    if getattr(msg, "id", None) in replay_ai_ids:
+        return
+    text = message_text(msg.content)
+    if text:
+        events.put({"type": "token", "content": text})
+    reasoning = (getattr(msg, "additional_kwargs", None) or {}).get("reasoning_content")
+    if reasoning:
+        events.put({"type": "reasoning", "content": reasoning})
+
+
+def emit_interrupt(events: queue.Queue, update: Any) -> bool:
+    """__interrupt__ 更新:人工审批挂起时把待批准的工具调用广播给前端弹窗。"""
+    for intr in update or ():
+        value = getattr(intr, "value", None)
+        if isinstance(value, dict) and value.get("reason") == "approval":
+            events.put(
+                {
+                    "type": "approval_request",
+                    "id": str(value.get("tool_call_id") or ""),
+                    "name": str(value.get("name") or ""),
+                    "args": value.get("args") or {},
+                }
+            )
+    return True
+
+
+# ---------------------------------------------------------------- 跑一遍图
+def run_stream(
+    session: Session,
+    events: queue.Queue,
+    user_message: str | None,
+    compact_request: dict | None,
+    approval: str | None,
+    images: list[str] | None,
+) -> bool:
+    """跑一遍图并把事件翻译进队列;返回是否被 interrupt 打断。"""
+    # 恢复时重放已完成节点会再次产出旧 AI 消息的 token/tool_start,
+    # 这些内容前端已经从 checkpoint 历史里拿到了,按消息 id 跳过避免重复。
+    replay_ai_ids = {
+        msg.id
+        for msg in load_messages(session.session_id)
+        if isinstance(msg, AIMessage) and getattr(msg, "id", None)
+    }
+    if approval is not None:
+        input_state: Any = Command(resume=approval)
+    elif compact_request is not None:
+        input_state = {"compact_request": compact_request}
+    elif user_message is not None:
+        # 用户消息可能带图片(content 是 content-block 数组)
+        input_state = {"messages": [HumanMessage(content=user_content(user_message, images))]}
+    else:
+        input_state = None
+
+    interrupted = False
+    compacting_notified = False
+    stream = agent_graph.stream(
+        input_state, stream_mode=["messages", "updates"], config=config_for(session.session_id)
+    )
+    try:
+        for mode, payload in stream:
+            if mode == "messages":
+                # ty 对 LangGraph 多模式 stream 的联合类型识别不全,手动收窄
+                msg, metadata = cast("tuple[Any, dict]", payload)
+                node = metadata.get("langgraph_node")
+                if node == "llm_call":
+                    emit_chunk(events, msg, replay_ai_ids)
+                elif node == "compact_node" and not compacting_notified:
+                    # 摘要调用产生的第一个 chunk:广播「开始压缩」
+                    compacting_notified = True
+                    events.put(
+                        {
+                            "type": "compacting",
+                            "manual": compact_request is not None,
+                            "focus": str((compact_request or {}).get("focus") or ""),
+                        }
+                    )
+            else:
+                for node_name, update in cast("dict[str, Any]", payload).items():
+                    if node_name == "__interrupt__":
+                        interrupted = emit_interrupt(events, update)
+                        continue
+                    if node_name.startswith("__") or not isinstance(update, dict):
+                        continue
+                    new_messages = update.get("messages", [])
+                    if node_name == "llm_call":
+                        emit_tool_starts(events, new_messages, replay_ai_ids)
+                        emit_context(events, session.session_id)
+                    elif node_name == "compact_node":
+                        emit_compaction(events, update)
+                        emit_context(events, session.session_id)
+                    elif node_name in ("tool_node", "limit_node"):
+                        emit_tool_ends(events, new_messages)
+    finally:
+        close = getattr(stream, "close", None)
+        if close:
+            close()
+    return interrupted
+
+
+# ---------------------------------------------------------------- 线程入口
+def agent_worker(
+    session: Session,
+    events: queue.Queue,
+    user_message: str | None,
+    compact_request: dict | None = None,
+    approval: str | None = None,
+    images: list[str] | None = None,
+):
+    """在后台线程运行 LangGraph agent,把流式事件推入队列。
+
+    取消语义:stop_event 由工具执行期间轮询(bash 会杀进程组),节点观察到后返回
+    cancelled 的 ToolMessage 并自然收尾;本循环不再中途 break/close stream,这样取消结果、
+    完整 token 输出都会写入 checkpoint 且不会丢失。
+    user_message 为 None 时是"恢复"运行;compact_request 非 None 时是主动压缩;
+    approval 为 "approve"/"reject" 时是回应人工审批挂起。
+    人工审批开关来自 session.approval_switch(运行中途翻转本轮即生效);若 checkpoint 里
+    已有待审批的挂起,则本次运行强制开启闸门——否则那个 resume 值没有 interrupt() 去
+    消费,用户的「拒绝」会被悄悄丢弃。
+    """
+    tokens = [
+        set_stop_event(session.stop_event),
+        set_approval_switch(
+            ApprovalSwitch(True)
+            if pending_approval(session.session_id) is not None
+            else session.approval_switch
+        ),
+        set_reasoning_effort(session.reasoning_effort),
+        set_workspace(session.workspace),
+        # job_start 产生的后台任务记在这个会话名下(抽屉按会话过滤)
+        jobs.set_session(session.session_id),
+    ]
+    interrupted = False
+    try:
+        interrupted = run_stream(
+            session, events, user_message, compact_request, approval, images
+        )
+    except GraphRecursionError:
+        # 正常不会走到:步数由 settings.MAX_LLM_CALLS 在 limit_node 处优雅收尾
+        events.put(
+            {
+                "type": "error",
+                "content": (
+                    f"执行步数超出上限(recursion_limit={RECURSION_LIMIT})。"
+                    "把任务拆小后重试,或调大 settings.MAX_LLM_CALLS。"
+                ),
+            }
+        )
+    except Exception as err:
+        events.put({"type": "error", "content": f"{type(err).__name__}: {err}"})
+    finally:
+        reset_stop_event(tokens[0])
+        # 每轮结束清掉该会话较早的 checkpoint(每步都存整份状态,留着会涨到几 GB)
+        storage.prune_checkpoints(session.session_id)
+        reset_approval_switch(tokens[1])
+        reset_reasoning_effort(tokens[2])
+        reset_workspace(tokens[3])
+        jobs.reset_session(tokens[4])
+        stopped = session.stop_event.is_set()
+        pending = finish_session(session)
+        if stopped or interrupted:
+            events.put({"type": "stopped", "resumable": pending})
+        events.put({"type": "done"})
+        events.put(None)
+
+
+# ---------------------------------------------------------------- 收尾
+def finish_session(session: Session) -> bool:
+    """收尾:落库会话状态并释放 session.lock。返回是否还有挂起任务(可恢复)。"""
+    pending = False
+    deleted = session.deleted
+    try:
+        if deleted:
+            # 会话已被删除:绝不能 touch_session 把记录写回来;
+            # 运行中的图可能刚把 checkpoint 写回,收尾时再清一次
+            storage.delete_session(session.session_id)
+        else:
+            pending = has_pending_work(session.session_id)
+            status = storage.STATUS_STOPPED if pending else storage.STATUS_IDLE
+            storage.touch_session(session.session_id, status=status)
+    except Exception:
+        pass
+    finally:
+        if deleted:
+            with SESSIONS_LOCK:
+                if SESSIONS.get(session.session_id) is session:
+                    SESSIONS.pop(session.session_id, None)
+        # 先释放锁再发终止事件,避免前端收到 done 后立刻点恢复时撞上 409
+        session.lock.release()
+    return pending

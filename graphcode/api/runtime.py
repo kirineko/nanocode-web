@@ -1,0 +1,73 @@
+"""API 层的运行时状态:进程内 Session 对象表、会话工作区、图配置。"""
+
+import threading
+import uuid
+from dataclasses import dataclass, field
+
+from langchain_core.runnables import RunnableConfig
+
+from graphcode import storage
+from graphcode.agent.graph import RECURSION_LIMIT
+from graphcode.common.runtime import ApprovalSwitch
+from graphcode.settings import DEFAULT_CWD
+
+# 兜底保护,不是主控制手段:main loop 由 settings.MAX_LLM_CALLS 在 limit_node 处收尾。
+
+
+@dataclass
+class Session:
+    """进程内的运行时对象。持久化数据(历史/目录)全在 SQLite,这里只放锁和停止信号。"""
+
+    session_id: str
+    lock: threading.Lock = field(default_factory=threading.Lock)
+    stop_event: threading.Event = field(default_factory=threading.Event)
+    deleted: bool = False
+    # 人工审批开关:同一个对象被 worker 线程的 ContextVar 引用,所以运行中途
+    # 翻转也会立即生效(本轮生效)
+    approval_switch: ApprovalSwitch = field(
+        default_factory=lambda: ApprovalSwitch(storage.DEFAULT_APPROVAL)
+    )
+    # 思考强度(每次运行开始时按它设置 agent 的 ContextVar)
+    reasoning_effort: str = storage.DEFAULT_REASONING_EFFORT
+    # 工作区(绝对路径;空串 = 用默认工作区),每次运行开始时设置
+    workspace: str = ""
+
+
+# 仅在当前进程内有效;重启后按 session_id 重新创建,历史由 checkpoint 提供
+SESSIONS: dict[str, Session] = {}
+SESSIONS_LOCK = threading.Lock()
+
+
+def get_session(session_id: str) -> tuple[str, Session]:
+    """取(或按 SQLite 里的会话设置新建)进程内 Session 对象。"""
+    session_id = session_id or str(uuid.uuid4())
+    with SESSIONS_LOCK:
+        session = SESSIONS.get(session_id)
+        if session is None:
+            # session_id 直接作为 LangGraph 的 thread_id,历史由 checkpointer 管理
+            session = Session(session_id=session_id)
+            # 进程重启后按 SQLite 里存的开关/思考强度/工作区恢复
+            meta = storage.get_session(session_id)
+            if meta is not None:
+                session.approval_switch.enabled = bool(meta["approval_required"])
+                session.reasoning_effort = str(
+                    meta.get("reasoning_effort") or storage.DEFAULT_REASONING_EFFORT
+                )
+                session.workspace = str(meta.get("workspace") or "")
+            SESSIONS[session_id] = session
+        return session_id, session
+
+
+def session_workspace(session_id: str) -> str:
+    """会话实际使用的工作区(空值回落到默认工作区)。"""
+    meta = storage.get_session(session_id)
+    stored = str((meta or {}).get("workspace") or "")
+    return stored or DEFAULT_CWD
+
+
+def config_for(session_id: str) -> RunnableConfig:
+    """LangGraph 的线程配置:session_id 就是 thread_id。"""
+    return {
+        "configurable": {"thread_id": session_id},
+        "recursion_limit": RECURSION_LIMIT,
+    }

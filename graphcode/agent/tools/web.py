@@ -1,0 +1,200 @@
+"""联网工具:web_search(搜索) 与 web_fetch(抓取单页),走 DeepSeek 工具 API。
+
+请求放在后台线程里执行,主线程轮询停止信号,这样用户点停止时能立刻返回,不用等整次
+HTTP 请求超时;408/429/5xx 按文档建议退避重试(接口只读,重试安全)。
+"""
+
+import json
+import re
+import threading
+import time
+from typing import Any, cast
+
+import httpx
+from langchain.tools import tool
+
+from graphcode import config
+from graphcode.common.runtime import is_cancelled
+from graphcode.common.text import truncate
+from graphcode.settings import (
+    CANCELLED_TOOL_RESULT,
+    WEB_RETRIES,
+    WEB_RETRY_BACKOFF,
+    WEB_TIMEOUT,
+)
+
+
+# ---------------------------------------------------------------- 工具 API 调用
+def sleep_interruptible(seconds: float) -> bool:
+    """等待指定秒数,期间轮询停止信号。返回 True 表示已被取消。"""
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if is_cancelled():
+            return True
+        time.sleep(0.05)
+    return is_cancelled()
+
+
+def api_error_message(text: str) -> str:
+    """从 OpenAI 兼容的错误响应里提取可读消息;不是 JSON 时退回原始文本。"""
+    try:
+        data = json.loads(text)
+    except (json.JSONDecodeError, ValueError):
+        return text.strip()[:500] or "(empty response)"
+    error = data.get("error") if isinstance(data, dict) else None
+    if isinstance(error, dict):
+        message = str(error.get("message") or "").strip()
+        code = str(error.get("code") or error.get("type") or "").strip()
+        if message and code and code not in message:
+            return f"{message} ({code})"
+        return message or code or text.strip()[:500]
+    return text.strip()[:500] or "(empty response)"
+
+
+def tool_api_post(
+    path: str, payload: dict[str, Any]
+) -> tuple[dict[str, Any] | None, str | None]:
+    """POST 到 DeepSeek 工具 API,返回 (解析后的 JSON, 错误字符串)。"""
+    api_key = config.effective_api_key()
+    if not api_key:
+        return None, "error: DeepSeek API Key is not configured"
+    url = f"{config.api_base()}{path}"
+    headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
+
+    for attempt in range(WEB_RETRIES + 1):
+        if is_cancelled():
+            return None, CANCELLED_TOOL_RESULT
+
+        result: dict[str, Any] = {}
+
+        def run() -> None:
+            try:
+                response = httpx.post(url, headers=headers, json=payload, timeout=WEB_TIMEOUT)
+                result["status"] = response.status_code
+                result["text"] = response.text
+            except Exception as err:  # 网络错误/超时
+                result["exception"] = err
+
+        # 后台线程 + 轮询:请求进行中也能响应停止;放弃时线程随进程/超时自行收尾(daemon)
+        worker = threading.Thread(target=run, daemon=True)
+        worker.start()
+        while worker.is_alive():
+            if is_cancelled():
+                return None, CANCELLED_TOOL_RESULT
+            worker.join(timeout=0.05)
+
+        if "exception" in result:
+            return None, f"error: request failed: {result['exception']}"
+
+        status = cast(int, result["status"])
+        text = cast(str, result["text"])
+        if status == 200:
+            try:
+                return json.loads(text), None
+            except json.JSONDecodeError as err:
+                return None, f"error: invalid JSON response: {err}"
+
+        message = api_error_message(text)
+        if status in (408, 429, 500, 502, 503, 504) and attempt < WEB_RETRIES:
+            if sleep_interruptible(WEB_RETRY_BACKOFF * (2**attempt)):
+                return None, CANCELLED_TOOL_RESULT
+            continue
+        if status == 402:
+            return None, f"error: HTTP 402 余额不足: {message}"
+        return None, f"error: HTTP {status}: {message}"
+
+    return None, "error: request failed after retries"
+
+
+# ---------------------------------------------------------------- 工具
+@tool
+def web_search(
+    query: str,
+    count: int = 10,
+    need_content: bool = False,
+    ori_question: str = "",
+) -> str:
+    """Search the web and return ranked results (title, url, site, date, snippet, summary).
+
+    Supports search operators written directly in `query`, e.g.
+    `site:github.com`, `-site:example.com`, `lang:zh`, `after:2025-01-01`,
+    `before:2026-06-01`, `"exact phrase"`, `-excluded term`.
+
+    Args:
+        query: Search query, 1-10000 chars, supports the operators listed above
+        count: Number of results to return, 1-50
+        need_content: Include the full page text of each result (much larger output)
+        ori_question: The user's original question, helps the engine infer intent (optional)
+    """
+    if is_cancelled():
+        return CANCELLED_TOOL_RESULT
+    count = max(1, min(50, count))
+    payload: dict[str, Any] = {
+        "type": "text",
+        "query": query,
+        "count": count,
+        "need_content": bool(need_content),
+    }
+    if ori_question:
+        payload["ori_question"] = ori_question
+
+    data, error = tool_api_post("/v1/tools/search", payload)
+    if error is not None or data is None:
+        return error or "error: empty response"
+    results = data.get("results") or []
+    if not results:
+        return f"no results for {query!r}"
+
+    lines: list[str] = []
+    for index, item in enumerate(results, 1):
+        lines.append(f"{index}. {item.get('title') or '(untitled)'}")
+        lines.append(f"   {item.get('url') or ''}")
+        meta = _item_meta(item)
+        if meta:
+            lines.append("   " + " | ".join(meta))
+        if item.get("snippet"):
+            lines.append(f"   snippet: {item['snippet']}")
+        if item.get("summary"):
+            lines.append(f"   summary: {item['summary']}")
+        if need_content and item.get("content"):
+            lines.append(f"   content: {item['content']}")
+    return truncate("\n".join(lines))
+
+
+def _item_meta(item: dict) -> list[str]:
+    """一条搜索结果的附加信息行(site / date / authority / score)。"""
+    meta: list[str] = []
+    if item.get("site_name"):
+        meta.append(f"site: {item['site_name']}")
+    if item.get("date"):
+        meta.append(f"date: {item['date']}")
+    authority = item.get("authority")
+    if isinstance(authority, int) and authority >= 0:
+        meta.append(f"authority: {authority}")
+    if item.get("rerank_score") is not None:
+        meta.append(f"score: {float(item['rerank_score']):.2f}")
+    return meta
+
+
+@tool
+def web_fetch(url: str) -> str:
+    """Fetch a single web page and return its title and main content as Markdown.
+
+    Args:
+        url: HTTP/HTTPS URL to fetch (max 8192 chars, must not contain credentials)
+    """
+    if is_cancelled():
+        return CANCELLED_TOOL_RESULT
+    url = url.strip()
+    if not re.match(r"^https?://", url, re.IGNORECASE):
+        return f"error: url must be an HTTP/HTTPS URL: {url}"
+
+    data, error = tool_api_post("/v1/tools/fetch", {"url": url})
+    if error is not None or data is None:
+        return error or "error: empty response"
+    content = (data.get("content") or "").strip()
+    if not content:
+        return f"error: no content could be extracted from {url}"
+    title = (data.get("title") or "").strip()
+    header = f"# {title}\n{url}" if title else url
+    return truncate(f"{header}\n\n{content}")

@@ -1,0 +1,33 @@
+"""SQLite 持久化层:LangGraph checkpoint + 会话列表元数据。
+
+  db.py          连接、表结构、常量、checkpoint 清理与空间回收(checkpointer 也在这里)
+  sessions.py    sessions 表的读写(会话列表、标题、会话级设置)
+
+本文件只做统一出口:外部用 `from graphcode import storage` 然后 storage.xxx 即可。
+"""
+
+from graphcode.storage.db import (
+    DB_PATH,
+    DEFAULT_APPROVAL,
+    DEFAULT_REASONING_EFFORT,
+    KEEP_CHECKPOINTS,
+    STATUS_IDLE,
+    STATUS_RUNNING,
+    STATUS_STOPPED,
+    auto_vacuum_if_new,
+    checkpointer,
+    has_thread,
+    prune_checkpoints,
+    reclaim_space,
+    startup_housekeeping,
+)
+from graphcode.storage.sessions import (
+    delete_session,
+    derive_title,
+    get_session,
+    list_sessions,
+    set_approval_required,
+    set_reasoning_effort,
+    set_workspace,
+    touch_session,
+)

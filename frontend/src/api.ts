@@ -8,18 +8,14 @@ import type {
   SessionMeta,
 } from "./types";
 
+/** 后端流式事件(NDJSON,每行一个);与 graphcode/api/__init__.py 的协议对应 */
 export type AgentEvent =
   | { type: "meta"; session_id: string; model: string; cwd: string }
   | { type: "token"; content: string }
   /** 思考模式下模型输出的思维链增量 */
   | { type: "reasoning"; content: string }
   | { type: "tool_start"; id: string; name: string; args: Record<string, unknown> }
-  | {
-      type: "tool_end";
-      id: string;
-      result: string;
-      cancelled?: boolean;
-    }
+  | { type: "tool_end"; id: string; result: string; cancelled?: boolean }
   | { type: "context"; context: Partial<ContextUsage> }
   | { type: "compacting"; manual: boolean; focus: string }
   | {
@@ -37,7 +33,21 @@ export type AgentEvent =
   | { type: "error"; content: string }
   | { type: "done" };
 
-/** 流式发送消息,逐行解析 NDJSON 事件 */
+// ------------------------------------------------------------------ 通用请求
+
+/** 从非 2xx 响应里取可读的错误信息(后端可能返回 {error} 或 {detail}) */
+async function errorMessage(res: Response): Promise<string> {
+  let message = `HTTP ${res.status}`;
+  try {
+    const data = (await res.json()) as { error?: string; detail?: string };
+    message = data.error || data.detail || message;
+  } catch {
+    // 忽略非 JSON 错误体
+  }
+  return message;
+}
+
+/** 流式 POST,逐行解析 NDJSON 事件 */
 async function streamNdjson(
   url: string,
   body: unknown,
@@ -50,16 +60,7 @@ async function streamNdjson(
     body: JSON.stringify(body),
     signal,
   });
-  if (!res.ok || !res.body) {
-    let message = `HTTP ${res.status}`;
-    try {
-      const data = (await res.json()) as { error?: string; detail?: string };
-      message = data.error || data.detail || message;
-    } catch {
-      // 忽略非 JSON 错误体
-    }
-    throw new Error(message);
-  }
+  if (!res.ok || !res.body) throw new Error(await errorMessage(res));
 
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
@@ -78,6 +79,28 @@ async function streamNdjson(
   }
 }
 
+/** 普通 JSON POST;后端返回 {ok:false,error} 时抛出该错误 */
+async function postJson<T>(url: string, body: unknown): Promise<T> {
+  const res = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const data = (await res.json()) as T & { error?: string };
+  if (data.error) throw new Error(data.error);
+  return data;
+}
+
+/** 普通 JSON GET(非 2xx 抛错) */
+async function getJson<T>(url: string): Promise<T> {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return (await res.json()) as T;
+}
+
+// ------------------------------------------------------------------ 运行一轮对话
+
 /** 发送一条用户消息（可带图片） */
 export type ChatPayload = {
   message: string;
@@ -90,6 +113,7 @@ export type ChatPayload = {
   workspace: string;
 };
 
+/** 发起一轮对话(后端流式返回事件) */
 export async function chatStream(
   payload: ChatPayload,
   onEvent: (event: AgentEvent) => void,
@@ -108,85 +132,6 @@ export async function chatStream(
     onEvent,
     signal,
   );
-}
-
-/** 切换会话的工作区(下一轮生效) */
-export async function saveWorkspace(
-  sessionId: string,
-  workspace: string,
-): Promise<{ workspace: string; is_default: boolean }> {
-  const res = await fetch("/api/workspace", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ session_id: sessionId, workspace }),
-  });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  const data = (await res.json()) as {
-    ok?: boolean;
-    error?: string;
-    workspace?: string;
-    is_default?: boolean;
-  };
-  if (data.error) throw new Error(data.error);
-  return {
-    workspace: data.workspace ?? "",
-    is_default: Boolean(data.is_default),
-  };
-}
-
-/** 目录列表的某一项 */
-export type DirEntry = { name: string; path: string };
-
-/** 列出某个目录下的子目录(给工作区选择器用) */
-export async function listDirs(
-  path: string,
-): Promise<{ path: string; parent: string; dirs: DirEntry[] }> {
-  const query = path ? `?path=${encodeURIComponent(path)}` : "";
-  const res = await fetch(`/api/fs/dirs${query}`);
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  const data = (await res.json()) as {
-    ok?: boolean;
-    error?: string;
-    path?: string;
-    parent?: string;
-    dirs?: DirEntry[];
-  };
-  if (data.error) throw new Error(data.error);
-  return {
-    path: data.path ?? path,
-    parent: data.parent ?? "",
-    dirs: data.dirs ?? [],
-  };
-}
-
-/** 切换会话的人工审批开关(立即生效,本轮也生效) */
-export async function setApprovalMode(
-  sessionId: string,
-  enabled: boolean,
-): Promise<void> {
-  const res = await fetch("/api/approval-mode", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ session_id: sessionId, enabled }),
-  });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  const data = (await res.json()) as { ok?: boolean; error?: string };
-  if (data.error) throw new Error(data.error);
-}
-
-/** 切换会话的思考强度(none/low/high/max,next 轮生效) */
-export async function setReasoningEffort(
-  sessionId: string,
-  effort: ReasoningEffort,
-): Promise<void> {
-  const res = await fetch("/api/reasoning-effort", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ session_id: sessionId, effort }),
-  });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  const data = (await res.json()) as { ok?: boolean; error?: string };
-  if (data.error) throw new Error(data.error);
 }
 
 /** 从 checkpoint 恢复被停止的运行 */
@@ -221,12 +166,7 @@ export async function compactStream(
   onEvent: (event: AgentEvent) => void,
   signal?: AbortSignal,
 ): Promise<void> {
-  return streamNdjson(
-    "/api/compact",
-    { session_id: sessionId, focus },
-    onEvent,
-    signal,
-  );
+  return streamNdjson("/api/compact", { session_id: sessionId, focus }, onEvent, signal);
 }
 
 /** 请求后端停止当前运行 */
@@ -238,17 +178,74 @@ export async function stopRun(sessionId: string): Promise<void> {
   });
 }
 
+// ------------------------------------------------------------------ 会话
+
+/** 目录列表的某一项 */
+export type DirEntry = { name: string; path: string };
+
+export async function fetchSessions(): Promise<SessionMeta[]> {
+  const data = await getJson<{ sessions?: SessionMeta[] }>("/api/sessions");
+  return data.sessions ?? [];
+}
+
+/** 读取会话元数据 + 由 checkpoint 还原的历史消息 */
+export async function fetchSession(sessionId: string): Promise<SessionDetail> {
+  const data = await getJson<SessionDetail & { error?: string }>(
+    `/api/sessions/${encodeURIComponent(sessionId)}`,
+  );
+  if (data.error) throw new Error(data.error);
+  return data;
+}
+
+export async function deleteSession(sessionId: string): Promise<void> {
+  await fetch(`/api/sessions/${encodeURIComponent(sessionId)}`, { method: "DELETE" });
+}
+
+/** 切换会话的工作区(下一轮生效) */
+export async function saveWorkspace(
+  sessionId: string,
+  workspace: string,
+): Promise<{ workspace: string; is_default: boolean }> {
+  const data = await postJson<{ workspace?: string; is_default?: boolean }>("/api/workspace", {
+    session_id: sessionId,
+    workspace,
+  });
+  return { workspace: data.workspace ?? "", is_default: Boolean(data.is_default) };
+}
+
+/** 列出某个目录下的子目录(给工作区选择器用) */
+export async function listDirs(
+  path: string,
+): Promise<{ path: string; parent: string; dirs: DirEntry[] }> {
+  const query = path ? `?path=${encodeURIComponent(path)}` : "";
+  const data = await getJson<{ path?: string; parent?: string; dirs?: DirEntry[] }>(
+    `/api/fs/dirs${query}`,
+  );
+  return { path: data.path ?? path, parent: data.parent ?? "", dirs: data.dirs ?? [] };
+}
+
+/** 切换会话的人工审批开关(立即生效,本轮也生效) */
+export async function setApprovalMode(sessionId: string, enabled: boolean): Promise<void> {
+  await postJson("/api/approval-mode", { session_id: sessionId, enabled });
+}
+
+/** 切换会话的思考强度(none/low/high/max,下一轮生效) */
+export async function setReasoningEffort(
+  sessionId: string,
+  effort: ReasoningEffort,
+): Promise<void> {
+  await postJson("/api/reasoning-effort", { session_id: sessionId, effort });
+}
+
+// ------------------------------------------------------------------ 配置(API Key)
+
 export async function fetchHealth(): Promise<Health> {
-  const res = await fetch("/api/health");
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  return res.json();
+  return getJson<Health>("/api/health");
 }
 
 /** 读取配置概览(API Key 是否就绪、来源、脱敏提示) */
 export async function fetchConfig(): Promise<ConfigView> {
-  const res = await fetch("/api/config");
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  return res.json();
+  return getJson<ConfigView>("/api/config");
 }
 
 /** 保存用户输入的 API Key(后端会先校验,无效则返回 error) */
@@ -284,34 +281,12 @@ export async function detectEnvKey(): Promise<{
   return res.json();
 }
 
-export async function fetchSessions(): Promise<SessionMeta[]> {
-  const res = await fetch("/api/sessions");
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  const data = (await res.json()) as { sessions?: SessionMeta[] };
-  return data.sessions ?? [];
-}
-
-/** 读取会话元数据 + 由 checkpoint 还原的历史消息 */
-export async function fetchSession(sessionId: string): Promise<SessionDetail> {
-  const res = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}`);
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  const data = (await res.json()) as SessionDetail & { error?: string };
-  if (data.error) throw new Error(data.error);
-  return data;
-}
-
-export async function deleteSession(sessionId: string): Promise<void> {
-  await fetch(`/api/sessions/${encodeURIComponent(sessionId)}`, {
-    method: "DELETE",
-  });
-}
+// ------------------------------------------------------------------ 后台任务(服务)
 
 /** 后台任务(服务)列表:sessionId 为空 = 列全部 */
 export async function fetchJobs(sessionId: string): Promise<JobInfo[]> {
   const query = sessionId ? `?session_id=${encodeURIComponent(sessionId)}` : "";
-  const res = await fetch(`/api/jobs${query}`);
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  const data = (await res.json()) as { jobs?: JobInfo[] };
+  const data = await getJson<{ jobs?: JobInfo[] }>(`/api/jobs${query}`);
   return data.jobs ?? [];
 }
 
@@ -331,9 +306,7 @@ export async function startJob(
 }
 
 export async function stopJob(jobId: string): Promise<{ ok: boolean; error?: string }> {
-  const res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/stop`, {
-    method: "POST",
-  });
+  const res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/stop`, { method: "POST" });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return res.json();
 }
@@ -341,9 +314,7 @@ export async function stopJob(jobId: string): Promise<{ ok: boolean; error?: str
 export async function restartJob(
   jobId: string,
 ): Promise<{ ok: boolean; job?: JobInfo; error?: string }> {
-  const res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/restart`, {
-    method: "POST",
-  });
+  const res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/restart`, { method: "POST" });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return res.json();
 }
@@ -357,10 +328,8 @@ export async function fetchJobLogs(
   jobId: string,
   lines = 200,
 ): Promise<{ logs: string; job?: JobInfo }> {
-  const res = await fetch(
+  const data = await getJson<{ logs?: string; job?: JobInfo }>(
     `/api/jobs/${encodeURIComponent(jobId)}/logs?lines=${lines}`,
   );
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  const data = (await res.json()) as { logs?: string; job?: JobInfo };
   return { logs: data.logs ?? "", job: data.job };
 }

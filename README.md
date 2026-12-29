@@ -1,10 +1,40 @@
 # graphcode
 
-极简编码 Agent:LangGraph Agent Loop(`agent.py`)+ FastAPI 流式服务(`web_server.py`)+ Vite/React 前端(`frontend/`),会话与历史由 SQLite 持久化(`storage.py`)。
+极简编码 Agent:LangGraph Agent Loop(`graphcode/agent/`)+ FastAPI 流式服务(`graphcode/api/`)+ Vite/React 前端(`frontend/`),会话与历史由 SQLite 持久化(`graphcode/storage/`)。
 
 界面上的品牌标识是一枚「三节点循环图」(两条实线 + 一条虚线),对应项目自身的 LangGraph 结构 `llm_call ⇄ tool_node`:
-- 顶栏 logo 用 React 组件 `frontend/src/Logo.tsx`(内联 SVG,尺寸可调);
-- 站点图标是 `frontend/public/favicon.svg`,构建时由 vite 复制到 `dist/`,生产模式下由 `web_server.py` 的 `/favicon.svg` 路由提供。
+- 顶栏 logo 是 `frontend/src/components/HeaderBar.tsx` 里的 `Logo` 组件(内联 SVG,尺寸可调);
+- 站点图标是 `frontend/public/favicon.svg`,构建时由 vite 复制到 `dist/`,生产模式下由 `graphcode/api/app.py` 的 `/favicon.svg` 路由提供。
+
+## 代码结构
+
+```
+graphcode/
+├─ settings.py      全局常量(模型名、上限与阈值)
+├─ config.py        API Key 配置(~/.graphcode/config.json)
+├─ cli.py           命令行交互入口
+├─ common/          通用:runtime.py(按线程隔离的停止信号/审批/思考强度/工作区)、text.py(截断、content 解析、token 估算)
+├─ storage/         db.py(连接/表结构/checkpoint 清理)、sessions.py(会话表读写)
+├─ jobs/            job.py(Job 模型/端口探测/杀进程组)、manager.py(JobManager + 单例 JOBS + 会话归属)
+├─ agent/           graph.py(状态/节点/路由/组图)、llm.py(模型客户端 + 系统提示词 + llm_call)、
+│                   history.py(历史切分与修复)、usage.py(上下文计量)、compact.py(压缩 + 摘要)、
+│                   tools/{files,shell,web,background}.py
+└─ api/             app.py(装配)、schemas.py、runtime.py(Session 表)、snapshot.py(读快照 + turns)、
+                    stream.py(NDJSON 响应)、worker.py(跑图 + 事件翻译 + 收尾)、
+                    routes_{chat,sessions,config,jobs}.py
+
+frontend/src/
+├─ App.tsx          页面装配(只连线)
+├─ api.ts           后端接口调用
+├─ constants.ts / types.ts
+├─ hooks/           useChatStore(状态容器)、useChatRun(发消息 + 事件流)、useRunControl(审批/继续/停止/压缩)、
+│                   useSessions(会话切换/工作区/开关)、useAttachments(图片)、useAppShell(启动加载 + 滚动 + 轮询)
+├─ components/      Sidebar、HeaderBar(含 Logo/审批开关)、ChatArea(含 Markdown/思考块/工具卡)、
+│                   Composer、ConfigPanel(含配置动作)、WorkspacePicker、ApprovalModal、ContextBar、JobsDrawer
+└─ utils/           turns.ts(工具卡片状态变换)、workspace.ts(工作区归拢/时间格式)
+
+web_server.py / agent.py 只是向后兼容的入口(转发到 graphcode.api.app / graphcode.cli)。
+```
 
 ## 架构
 
@@ -12,18 +42,18 @@
 frontend/ (Vite + React + TS)  ← 侧栏会话列表
    │  /api/chat (NDJSON 流式事件)
    ▼
-web_server.py (FastAPI)
+graphcode/api/ (FastAPI)
    │  agent.agent.stream(stream_mode=["messages","updates"])
    ▼
-agent.py (LangGraph StateGraph: llm_call ⇄ tool_node)
+graphcode/agent/graph.py (LangGraph StateGraph: llm_call ⇄ tool_node)
    本地工具: bash / read / write / edit / grep / glob
    联网工具: web_search / web_fetch (DeepSeek 工具 API)
-   后台服务: job_start / job_list / job_logs / job_stop  → jobs.py 的 JobManager
+   后台服务: job_start / job_list / job_logs / job_stop  → jobs.JOBS
 
-jobs.py (后台任务登记表,进程级单例 JOBS)
+graphcode/jobs/ (后台任务登记表,进程级单例 JOBS)
    └─ 每个 job 独立进程组 + 有界日志缓冲;Web 端 /api/jobs 与 Agent 工具共用同一份
 
-storage.py (SQLite)
+graphcode/storage/ (SQLite)
    ├─ checkpointer (SqliteSaver) → 每个 thread_id 的消息历史 / 中断点
    └─ sessions 表                → 会话列表(标题、时间、状态)
 ```
@@ -44,7 +74,7 @@ storage.py (SQLite)
 | `stopped` | 本轮因用户暂停而挂起(`resumable=true` 表示可点「继续运行」恢复) |
 | `error` / `done` | 错误提示 / 本轮结束 |
 
-停止/恢复基于 LangGraph checkpointer(`storage.py` 中的 `SqliteSaver`)与 `interrupt()`:
+停止/恢复基于 LangGraph checkpointer(`graphcode/storage/db.py` 中的 `SqliteSaver`)与 `interrupt()`:
 - `POST /api/stop` 暂停当前运行:正在执行的工具(如 bash 进程组)会被真正中止;通过 `interrupt()` 把当前挂起点写入 checkpoint,被中止的工具不产生结果,等待恢复后重新执行(若工具在暂停信号到达前已经跑完,则照常提交其真实结果,恢复时不会重复执行)。
 - `POST /api/resume` 以 `input=None` 从最后一个挂起点继续运行:继续执行未完成的工具调用或重新生成被暂停的模型回复。没有挂起任务时返回错误「没有可恢复的中断点」,不修改会话状态。
 - 多工具批次逐个执行并逐个提交结果,暂停在后续工具时,前面已完成的工具不会在恢复时重复执行。
@@ -55,7 +85,7 @@ storage.py (SQLite)
 
 `bash` / `write` / `edit` 会改动文件或执行任意命令,可以要求**先由用户批准才能执行**;只读工具
 (`read` / `grep` / `glob` / `web_search` / `web_fetch`)永远不审批,避免打扰。要审批的工具由
-`agent.APPROVAL_TOOLS` 定义。
+`settings.APPROVAL_TOOLS` 定义。
 
 ### 开关
 
@@ -121,14 +151,14 @@ LangGraph 的 `SqliteSaver` 每走一步(superstep)就把**整份状态**(全部
 `storage.prune_checkpoints(keep=KEEP_CHECKPOINTS=10)` 每个会话只保留最近 10 个
 checkpoint(连同它们的 `writes` 记录),删掉的都是不会再被读的旧快照:
 
-- 每轮对话结束(`web_server.agent_worker` 的 finally)对本会话做一次;
+- 每轮对话结束(`api/worker.py` 的 `agent_worker` 的 finally)对本会话做一次;
 - 进程启动时对所有会话做一次,顺手 `VACUUM` 把腾出来的页还给文件系统
   (`storage.reclaim_space`,只在空闲页超过 32MB 时才做);
 - 新建库会设 `auto_vacuum=INCREMENTAL`,以后删数据能直接回收空间。
 
 效果:一次实测把 4.2GB 的库缩到 ~50MB(4.2GB → 删掉 3106 份旧快照 → `VACUUM` 0.2 秒)。
 长会话仍在增长的部分是**当前状态本身**(消息越多每份快照越大),这部分由上下文压缩
-(`agent.AUTO_COMPACT_RATIO`)控制。
+(`settings.AUTO_COMPACT_RATIO`)控制。
 
 会话相关接口:
 
@@ -144,7 +174,7 @@ checkpoint(连同它们的 `writes` 记录),删掉的都是不会再被读的旧
 
 ## 工作区
 
-默认工作区是 uvicorn 的启动目录(`agent.DEFAULT_CWD`),**每个会话可以有自己的工作区**。
+默认工作区是 uvicorn 的启动目录(`settings.DEFAULT_CWD`),**每个会话可以有自己的工作区**。
 
 ### 界面
 
@@ -175,13 +205,13 @@ checkpoint(连同它们的 `writes` 记录),删掉的都是不会再被读的旧
 - 存储:agent 用 ContextVar 保存"当前运行的工作区",worker 每次运行开始时按
   `session.workspace` 设置;`bash` 的 `cwd`、`read`/`write`/`edit`/`grep`/`glob` 的相对路径解析、
   系统提示词里的 `Working directory:` 都读它——所以模型"看到"的就是这个目录;
-- 路径校验在 `agent.resolve_workspace()`:展开 `~`、转成绝对路径(跟随符号链接),不存在
+- 路径校验在 `common.runtime.resolve_workspace()`:展开 `~`、转成绝对路径(跟随符号链接),不存在
   或不是目录时直接报错,不会把会话改坏;
 - `workspace` 存在 `sessions` 表,重开会话/重启服务后保持;`GET /api/sessions` 的每条会话都带
   `workspace`(侧栏据此分组),`GET /api/sessions/{id}` 与流式 `meta` 事件的 `cwd` 返回该会话
   实际使用的工作区;
 - `grep`/`glob` 的结果路径仍相对工作区显示;模型若给了工作区之外的绝对路径,会原样显示(不再报错);
-- 命令行模式始终用启动目录(`agent.DEFAULT_CWD`),不参与会话级设置。
+- 命令行模式始终用启动目录(`settings.DEFAULT_CWD`),不参与会话级设置。
 
 ## 图片输入与思考强度
 
@@ -216,7 +246,7 @@ checkpoint(连同它们的 `writes` 记录),删掉的都是不会再被读的旧
 
 ### 显示
 
-顶栏右侧的占用条显示当前上下文用量(百分比 + tokens / 窗口),悬停可看到明细,竖线是自动压缩阈值。数值来自 `agent.context_usage(messages, summary, compaction)`:
+顶栏右侧的占用条显示当前上下文用量(百分比 + tokens / 窗口),悬停可看到明细,竖线是自动压缩阈值。数值来自 `agent.usage.context_usage(messages, summary, compaction)`:
 
 - **以模型返回的 `usage` 为锚点(准)**:最近一次 `llm_call` 的 `usage_metadata.input_tokens` 就是当时的完整提示词大小(system + 工具 schema + 摘要 + 历史),加上它自己的输出,再补上之后新增消息(工具结果等)的估算。
 - **没有锚点时(估算)**:刚压缩完、或历史来自旧版本时,按字符类别加权估算。实测 `deepseek-flash` 每 1k 字符约:中文 523 / 英文 156 / 代码 253 / JSON 344 / 数字 454 tokens,估算按偏保守(偏高)的权重取,宁可早压缩也不贴着上限。
@@ -229,7 +259,7 @@ checkpoint(连同它们的 `writes` 记录),删掉的都是不会再被读的旧
 - `START → route_entry`:手动请求或用量已达阈值时先压缩,再进 `llm_call`;
 - `tool_node → after_tool_node`:每批工具执行完也检查一次,因为一次 `bash`/`read` 的输出就可能顶掉几万 token。
 
-阈值由 `agent.CONTEXT_WINDOW`(1M,deepseek-flash 的官方窗口)与 `agent.AUTO_COMPACT_RATIO`(0.4,即约 400K)决定。压缩后继续本轮对话,不需要用户干预。
+阈值由 `settings.CONTEXT_WINDOW`(1M,deepseek-flash 的官方窗口)与 `settings.AUTO_COMPACT_RATIO`(0.4,即约 400K)决定。压缩后继续本轮对话,不需要用户干预。
 
 ### 主动压缩
 
@@ -241,7 +271,7 @@ checkpoint(连同它们的 `writes` 记录),删掉的都是不会再被读的旧
 
 ### 压缩怎么做
 
-`compact_node`(agent.py):
+`compact_node`(`graphcode/agent/compact.py`):
 
 1. 把消息按「不可拆分单元」分组:带 `tool_calls` 的 `AIMessage` 与其全部 `ToolMessage` 必须在一起,切分只发生在组边界,否则会造出「有 tool_call 没有结果」的非法历史;
 2. 从后往前保留最近的若干组,直到同时满足 `KEEP_RECENT_MESSAGES`(10 条)和 `KEEP_RECENT_TOKENS`(150K)两个下限——都满足才算够,所以保留段取两者中较长的那段;并让保留段从一条用户消息开始(不把某一轮劈开);手动压缩保留更少(`KEEP_RECENT_MANUAL_MESSAGES=4`)且不看 token 下限;
@@ -253,7 +283,7 @@ checkpoint(连同它们的 `writes` 记录),删掉的都是不会再被读的旧
 
 其他细节:
 
-- 摘要调用是独立的模型调用(`agent.summary_model`,`max_tokens=SUMMARY_MAX_TOKENS=4000`),不走 `llm_call`,因此不计入 `MAX_LLM_CALLS` 步数预算,也不会把摘要文本推给前端当 token;
+- 摘要调用是独立的模型调用(`agent.llm.summary_model`,`max_tokens=settings.SUMMARY_MAX_TOKENS=4000`),不走 `llm_call`,因此不计入 `MAX_LLM_CALLS` 步数预算,也不会把摘要文本推给前端当 token;
 - 送进摘要的单条消息按 `SUMMARY_MSG_MAX_CHARS=8000`(保留头尾)截断,总量按 `SUMMARY_INPUT_MAX_CHARS=240K` 截断,避免摘要请求本身就超窗口;
 - 摘要调用自己消费流式 chunk 并轮询停止信号,压缩途中点停止同样能立刻中断;
 - 步数预算改用 `state.llm_calls` 计数(`should_continue`),不再数消息条数——否则压缩删掉消息会把本轮的步数预算清零。
@@ -267,7 +297,7 @@ DeepSeek API Key 有两种来源,**本地保存的优先,其次环境变量**:
    验证(401 直接拒绝保存,402 余额不足会提示但仍可保存),通过后写入
    `~/.graphcode/config.json`(目录 700、文件 600,`GRAPHCODE_CONFIG` 可改路径;跟项目目录
    无关,同一台机器的多个工作区共用一份 Key)。
-   保存后**立即生效**,不需要重启服务——`agent.chat_model()`
+   保存后**立即生效**,不需要重启服务——`agent.llm.chat_model()`
    按当前生效的 key 懒加载并缓存模型客户端,换 key 后下一轮 LLM 调用就用新客户端。
 2. **环境变量 `DEEPSEEK_API_KEY`**:面板里的「检测环境变量」按钮会显示是否检测到
    以及脱敏后的提示(`sk-…abcd`);环境变量存在但没有保存值时直接用它。「清除」按钮
@@ -305,7 +335,7 @@ export DEEPSEEK_API_KEY="你的 DeepSeek API Key"   # 也可以启动后在网�
 
 ```bash
 # 终端 1:后端
-uv run uvicorn web_server:app --host 127.0.0.1 --port 8001
+uv run uvicorn graphcode.api.app:app --host 127.0.0.1 --port 8001   # web_server:app 仍可用
 
 # 终端 2:前端(vite 将 /api 代理到 8001)
 cd frontend && npm install && npm run dev
@@ -317,7 +347,7 @@ cd frontend && npm install && npm run dev
 
 ```bash
 cd frontend && npm run build && cd ..
-uv run uvicorn web_server:app --host 127.0.0.1 --port 8001
+uv run uvicorn graphcode.api.app:app --host 127.0.0.1 --port 8001   # web_server:app 仍可用
 ```
 
 打开 <http://127.0.0.1:8001>。
@@ -325,7 +355,7 @@ uv run uvicorn web_server:app --host 127.0.0.1 --port 8001
 **纯命令行**:
 
 ```bash
-uv run python agent.py
+uv run python -m graphcode.cli          # 或 uv run python agent.py
 ```
 
 ## 功能
@@ -343,12 +373,12 @@ uv run python agent.py
 - 后台服务:Agent 用 `job_start` 起常驻进程(`npm run dev` / `uvicorn` 等),顶栏「▶ 服务」抽屉里看日志、停止、重启(见下文「后台任务(服务)」)
 - 暂停/续跑:停止会真正中止当前工具并保留挂起点,点「继续运行」从断点继续;挂起状态随 SQLite 持久化,重启服务后也可恢复
 - 上下文显示与压缩:顶栏占用条实时显示 token 用量;用量超过窗口 40% 时自动压缩历史,也可点「压缩上下文」主动压缩(见下文「上下文管理」)
-- 步数预算:超过 `agent.MAX_LLM_CALLS`(默认 200 次 LLM 调用)时优雅收尾并提示,不抛 `GraphRecursionError`
+- 步数预算:超过 `settings.MAX_LLM_CALLS`(默认 200 次 LLM 调用)时优雅收尾并提示,不抛 `GraphRecursionError`
 
 ## 后台任务(服务)
 
 `bash` 工具要等命令结束且有 `BASH_TIMEOUT`(30s)超时,跑不了 `npm run dev` / `uv run uvicorn ...`
-这类常驻服务。`jobs.py` 提供了一套后台任务机制:
+这类常驻服务。`graphcode/jobs/` 提供了一套后台任务机制:
 
 | 工具 | 作用 |
 |---|---|
@@ -366,7 +396,7 @@ uv run python agent.py
 - 端口是**启发式猜测**(`--port N`、`-p N`、`PORT=N`、`host:N`、`http.server N`),猜不到就不给链接;
 - 登记表只有内存一份,进程退出时 `atexit` 统一终止所有 job(不留孤儿);重启服务后列表是空的;
 - 删除会话会连带停掉该会话的 job;会话归属靠 `jobs` 的 ContextVar(worker 线程按会话设置),所以不同会话互相看不到对方的 job;
-- `job_start` 在 `agent.APPROVAL_TOOLS` 里:打开人工审批开关后,启动服务前也要用户点头(和 `bash` 一致)。
+- `job_start` 在 `settings.APPROVAL_TOOLS` 里:打开人工审批开关后,启动服务前也要用户点头(和 `bash` 一致)。
 
 Web 端(顶栏「▶ 服务」按钮 + 右侧抽屉):
 
@@ -392,16 +422,16 @@ Web 端(顶栏「▶ 服务」按钮 + 右侧抽屉):
 | `web_fetch` | `POST /v1/tools/fetch` | `url`(HTTP/HTTPS,≤8192 字符) |
 
 - `web_search` 返回每条结果的标题、URL、站点、发布时间、权威性、排序分、`snippet`(短摘要)与 `summary`(长摘要,给模型阅读);`need_content=true` 时附带正文,输出量明显变大。
-- `web_fetch` 返回 `title` + Markdown 正文,整体按 `agent.MAX_OUTPUT` 截断。
+- `web_fetch` 返回 `title` + Markdown 正文,整体按 `settings.MAX_OUTPUT` 截断。
 - 图片搜索(`text_to_image` / `image_to_image`)未暴露给模型。
 - 请求在后台线程执行,主线程轮询停止信号:点停止可立即返回(不必等请求超时);后台请求随超时/进程结束收尾。
-- 按文档建议对 HTTP 408 / 429 / 5xx 退避重试(`agent.WEB_RETRIES`,默认 2 次,仅只读请求重试);402 余额不足直接报错。
+- 按文档建议对 HTTP 408 / 429 / 5xx 退避重试(`settings.WEB_RETRIES`,默认 2 次,仅只读请求重试);402 余额不足直接报错。
 - 费用:Search 与 Fetch 均按成功请求计费(每 1,000 次 5 元),限速 Search 100 QPS、Fetch 25 QPS(账号级)。
 
 ## 开发
 
 ```bash
-uv run ty check agent.py web_server.py storage.py jobs.py config.py   # Python 静态检查
+uv run ty check graphcode                  # Python 静态检查
 cd frontend && npm run build                        # 前端类型检查 + 构建
 ```
 

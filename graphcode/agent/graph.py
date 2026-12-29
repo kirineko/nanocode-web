@@ -1,0 +1,197 @@
+"""Agent 的图:状态定义、节点(tool_node / limit_node)、条件路由与编译。
+
+    START → route_entry ─┬─ compact_node ─(手动→END / 自动→llm_call)
+                         └─ llm_call ─┬─ tool_node ⇄ (工具/压缩/模型)
+                                      ├─ limit_node → END
+                                      └─ END
+"""
+
+from typing import Annotated, Literal, TypedDict
+
+from langchain.messages import AIMessage, AnyMessage, ToolMessage
+from langgraph.graph import END, START, StateGraph
+from langgraph.graph.message import add_messages
+from langgraph.types import interrupt
+
+from graphcode.agent.compact import compact_node, needs_compaction
+from graphcode.agent.history import pending_tool_call
+from graphcode.agent.llm import llm_call
+from graphcode.agent.tools import tools, tools_by_name
+from graphcode.common.runtime import is_approval_required, is_cancelled
+from graphcode.settings import (
+    APPROVAL_TOOLS,
+    CANCELLED_TOOL_RESULT,
+    MAX_LLM_CALLS,
+    REJECTED_TOOL_RESULT,
+)
+from graphcode.storage import checkpointer
+
+# 与 api.runtime.RECURSION_LIMIT 同源的兜底上限:主控制是 MAX_LLM_CALLS,这里只是保险
+RECURSION_LIMIT = MAX_LLM_CALLS * (len(tools) + 2) + 100
+
+
+# ---------------------------------------------------------------- 状态
+class MessagesState(TypedDict):
+    # 用 add_messages 而不是 operator.add:它支持 RemoveMessage(压缩历史时删消息),
+    # 并给缺少 id 的消息(如 tool_node 产出的 ToolMessage)补上 id,便于精确替换/删除
+    messages: Annotated[list[AnyMessage], add_messages]
+    llm_calls: int
+    summary: str  # 压缩后的历史摘要(空串 = 还没压缩过)
+    compact_request: dict | None  # 手动压缩请求,{"focus": str};None 表示没有
+    compaction: dict | None  # 最近一次压缩的信息(tokens/条数/是否手动),给 UI 用
+
+
+SKIPPED_TOOL_RESULT = "error: tool call skipped (step limit reached)"
+STEP_LIMIT_NOTICE = (
+    f"已达到工具调用步数上限({MAX_LLM_CALLS} 次),本轮自动执行已停止。"
+    "请把任务拆小一些,或发送新消息继续处理。"
+)
+
+
+# ---------------------------------------------------------------- 节点
+def tool_node(state: dict):
+    """执行下一个尚未完成的工具调用;每个 superstep 只执行一个,便于暂停/续跑不重复已完成项。"""
+
+    # 已请求暂停:在执行工具前 interrupt,保证不会产生副作用,resume 后从这里继续
+    if is_cancelled():
+        interrupt({"reason": "stopped by user", "node": "tool_node"})
+
+    tool_call = pending_tool_call(state["messages"])
+    if tool_call is None:
+        return {"messages": []}
+
+    name = tool_call["name"]
+
+    # 人工审批闸门:开关打开时,bash / write / edit 必须经用户批准才执行。
+    # 这个 interrupt 调用位置固定,只有「本次运行是否开启审批」决定要不要弹窗
+    # (开关在运行期不变时配对稳定——LangGraph 按调用顺序把 resume 值配给
+    # interrupt(),恢复时该调用直接拿到 approve/reject,不会重复弹窗)。
+    # 注意:如果 checkpoint 里已经有待审批的挂起,恢复运行必须保持闸门开启,
+    # 否则那个 resume 值没有 interrupt() 去消费(见 api/worker.py)。
+    if name in APPROVAL_TOOLS and is_approval_required():
+        decision = interrupt(
+            {
+                "reason": "approval",
+                "node": "tool_node",
+                "tool_call_id": tool_call["id"],
+                "name": name,
+                "args": tool_call["args"],
+            }
+        )
+        if decision != "approve":
+            # 拒绝也要回一条 ToolMessage:AI 的每个 tool_call 都必须有配对结果,
+            # 否则下一轮请求模型 API 会返回 400
+            return {
+                "messages": [
+                    ToolMessage(content=REJECTED_TOOL_RESULT, tool_call_id=tool_call["id"])
+                ]
+            }
+
+    tool = tools_by_name.get(name)
+    if tool is None:
+        observation = f"error: unknown tool: {name}"
+    else:
+        try:
+            observation = tool.invoke(tool_call["args"])
+        except Exception as err:
+            # 单个工具失败也必须返回 ToolMessage,否则历史会缺少配对结果
+            observation = f"error: tool {name} failed: {type(err).__name__}: {err}"
+
+    # 工具执行期间用户按了暂停(例如 bash 进程组已被中止):结果作废,在这里 interrupt,
+    # 恢复时会重新执行同一个 tool_call,而不是把它当成已取消的工具结果。
+    # 只在"工具确实被中止"时作废:如果工具已经跑完(暂停信号只是迟到,例如命令刚结束
+    # 用户才点停止),就提交这个真实结果,避免恢复后把已经生效的操作再执行一次;
+    # 暂停挂起点留到下一个节点入口(tool_node/llm_call 的入口 interrupt)去建立。
+    if is_cancelled() and observation == CANCELLED_TOOL_RESULT:
+        interrupt(
+            {"reason": "stopped by user", "node": "tool_node", "tool_call_id": tool_call["id"]}
+        )
+
+    return {"messages": [ToolMessage(content=observation, tool_call_id=tool_call["id"])]}
+
+
+def limit_node(state: dict):
+    """步数预算用尽时收尾:为未执行的工具调用补上结果,再追加一条说明。
+
+    补 ToolMessage 是为了保持历史合法(AIMessage 的每个 tool_call 都必须有配对结果),
+    否则下一轮请求模型 API 会返回 400。
+    """
+    last_message = state["messages"][-1]
+    results = [
+        ToolMessage(content=SKIPPED_TOOL_RESULT, tool_call_id=call["id"])
+        for call in last_message.tool_calls
+    ]
+    return {"messages": [*results, AIMessage(content=STEP_LIMIT_NOTICE)]}
+
+
+# ---------------------------------------------------------------- 路由
+def should_continue(state: MessagesState) -> Literal["tool_node", "limit_node", "__end__"]:
+    """Decide if we should continue the loop or stop based upon whether the LLM made a tool call"""
+
+    messages = state["messages"]
+    last_message = messages[-1]
+
+    # If the LLM makes a tool call, then perform an action
+    if isinstance(last_message, AIMessage) and last_message.tool_calls:
+        # 已请求暂停:交给 tool_node 入口 interrupt,保住这个挂起点
+        if is_cancelled():
+            return "tool_node"
+        # 步数预算按本轮计数(state.llm_calls 在收到 HumanMessage 时重置为 1);
+        # 用状态里的计数而不是数消息,压缩历史删掉消息也不会把预算清零
+        if state.get("llm_calls", 0) >= MAX_LLM_CALLS:
+            return "limit_node"
+        return "tool_node"
+
+    # Otherwise, we stop (reply to the user); END 的值即 "__end__"
+    return "__end__"
+
+
+def route_entry(state: MessagesState) -> Literal["compact_node", "llm_call"]:
+    """图入口:需要压缩(手动请求或用量超阈值)就先压缩,否则直接调用模型"""
+    return "compact_node" if needs_compaction(state) else "llm_call"
+
+
+def after_compact(state: MessagesState) -> Literal["llm_call", "__end__"]:
+    """手动压缩是一次性操作,压完就结束;自动压缩则继续本轮对话"""
+    compaction = state.get("compaction") or {}
+    return "__end__" if compaction.get("manual") else "llm_call"
+
+
+def after_tool_node(
+    state: MessagesState,
+) -> Literal["tool_node", "compact_node", "llm_call"]:
+    """还有未执行的 tool_call 就继续下一个;否则视上下文用量决定压缩或回到模型"""
+    if pending_tool_call(state["messages"]) is not None:
+        return "tool_node"
+    # 工具输出往往一次就顶掉几万 token,所以每轮工具执行完都检查一次用量
+    if needs_compaction(state):
+        return "compact_node"
+    return "llm_call"
+
+
+# ---------------------------------------------------------------- 组图
+def build_graph():
+    # 注：下行 ignore 为 ty 误报——typing.TypedDict 运行时具备
+    # __required_keys__/__optional_keys__，满足 StateGraph 的 StateLike bound
+    builder = StateGraph(MessagesState)  # ty: ignore[invalid-argument-type]
+
+    builder.add_node("llm_call", llm_call)
+    builder.add_node("tool_node", tool_node)
+    builder.add_node("limit_node", limit_node)
+    builder.add_node("compact_node", compact_node)
+
+    builder.add_conditional_edges(START, route_entry, ["compact_node", "llm_call"])
+    builder.add_conditional_edges("compact_node", after_compact, ["llm_call", END])
+    builder.add_conditional_edges(
+        "llm_call", should_continue, ["tool_node", "limit_node", END]
+    )
+    builder.add_conditional_edges(
+        "tool_node", after_tool_node, ["tool_node", "compact_node", "llm_call"]
+    )
+    builder.add_edge("limit_node", END)
+    return builder
+
+
+# checkpointer 来自 storage:SqliteSaver,按 thread_id 把每步状态写入
+# SQLite(~/.graphcode/graphcode.db),进程重启后历史与中断点仍在,支持中断后续跑
+agent = build_graph().compile(checkpointer=checkpointer)

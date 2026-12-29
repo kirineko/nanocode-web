@@ -1,0 +1,80 @@
+"""请求体模型(pydantic)与入参校验(含图片 data URL 的限制)。"""
+
+from pydantic import BaseModel, Field
+
+# DeepSeek 的 deepseek-flash 支持 JPEG/PNG/GIF/WebP 的 data URL 内联
+MAX_IMAGES = 6  # 一条消息最多带几张图
+MAX_IMAGE_CHARS = 12_000_000  # 单张 data URL 的字符上限(约 9MB 原图)
+IMAGE_PREFIXES = (
+    "data:image/jpeg;base64,",
+    "data:image/png;base64,",
+    "data:image/gif;base64,",
+    "data:image/webp;base64,",
+)
+
+
+def validate_images(images: list[str]) -> str | None:
+    """校验图片 data URL;通过返回 None,否则返回错误说明。"""
+    if len(images) > MAX_IMAGES:
+        return f"一条消息最多带 {MAX_IMAGES} 张图片"
+    for idx, url in enumerate(images, start=1):
+        if not isinstance(url, str) or not url.startswith(IMAGE_PREFIXES):
+            return f"第 {idx} 张图片格式不支持(只支持 JPEG/PNG/GIF/WebP 的 data URL)"
+        if len(url) > MAX_IMAGE_CHARS:
+            return f"第 {idx} 张图片太大(上限约 9MB)"
+    return None
+
+
+class ChatRequest(BaseModel):
+    # 允许空文本:只发图片时 message 为空串
+    message: str = Field(default="", max_length=20000)
+    session_id: str = Field(default="", max_length=100)
+    # 人工审批开关(可空):新会话第一条消息时一起带上,决定本会话是否弹审批
+    approval_required: bool | None = None
+    # 思考强度(可空):none/low/high/max,同样可在会话上单独切换
+    reasoning_effort: str | None = None
+    # 随消息一起发的图片:data URL 列表;数量/格式/大小由 validate_images 校验并返回
+    # 可读的错误事件(不用 pydantic 的 max_length,那样会变成 422 JSON 而不是流式 error)
+    images: list[str] = Field(default_factory=list)
+    # 工作区目录(可空):空串 = 默认工作区,不给 = 沿用会话当前值
+    workspace: str | None = None
+
+
+class SessionRequest(BaseModel):
+    session_id: str = Field(default="", max_length=100)
+
+
+class CompactRequest(BaseModel):
+    session_id: str = Field(default="", max_length=100)
+    focus: str = Field(default="", max_length=2000)  # 压缩重点提示(可空)
+
+
+class ApproveRequest(BaseModel):
+    session_id: str = Field(default="", max_length=100)
+    decision: str = Field(default="reject", max_length=20)  # approve / reject
+    tool_call_id: str = Field(default="", max_length=200)  # 可选:防止批错对象
+
+
+class ApprovalModeRequest(BaseModel):
+    session_id: str = Field(default="", max_length=100)
+    enabled: bool = False  # True = 执行 bash/write/edit 前需要人工审批
+
+
+class ReasoningEffortRequest(BaseModel):
+    session_id: str = Field(default="", max_length=100)
+    effort: str = Field(default="high", max_length=10)  # none / low / high / max
+
+
+class WorkspaceRequest(BaseModel):
+    session_id: str = Field(default="", max_length=100)
+    workspace: str = Field(default="", max_length=4096)  # 空串 = 默认工作区
+
+
+class JobStartRequest(BaseModel):
+    session_id: str = Field(default="", max_length=100)
+    cmd: str = Field(min_length=1, max_length=4000)
+    name: str = Field(default="", max_length=100)
+
+
+class ApiKeyRequest(BaseModel):
+    api_key: str = Field(min_length=1, max_length=400)

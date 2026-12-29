@@ -1,0 +1,163 @@
+/** 会话相关的动作:新建/打开/删除、切换工作区、会话级开关与思考强度。 */
+
+import { useState } from "react";
+import {
+  deleteSession,
+  fetchSession,
+  saveWorkspace,
+  setApprovalMode,
+  setReasoningEffort,
+  stopRun,
+} from "../api";
+import { NEW_SESSION_APPROVAL, NEW_SESSION_EFFORT } from "../constants";
+import type { ChatStore } from "./useChatStore";
+import type { ReasoningEffort } from "../types";
+
+export function useSessions(
+  store: ChatStore,
+  clearImages: () => void,
+  scrollToBottom: () => void,
+) {
+  const [showWorkspace, setShowWorkspace] = useState(false);
+
+  /** 开启全新会话:先让后台停止,再断开前端流 */
+  const newSession = async () => {
+    const id = store.sessionIdRef.current;
+    if (id) {
+      await stopRun(id).catch(() => {});
+    }
+    store.abortRef.current?.abort();
+    store.setSessionId("");
+    store.sessionIdRef.current = "";
+    store.applyTurns([]);
+    store.setBanner(null);
+    store.setCanResume(false);
+    store.setStopping(false);
+    store.setStreaming(false);
+    store.setRemoteRunning(false);
+    store.setApproval(null);
+    store.setApprovalRequired(NEW_SESSION_APPROVAL);
+    store.setReasoning(NEW_SESSION_EFFORT);
+    // 工作区不重置:新会话开在当前工作区里(侧栏按工作区归拢会话)
+    clearImages();
+    store.setContext(null);
+    store.setSummary("");
+    store.setCompaction(null);
+    store.setCompacting(false);
+    scrollToBottom();
+  };
+
+  /** 从 SQLite 加载历史会话 */
+  const openSession = async (id: string) => {
+    if (store.streaming || id === store.sessionIdRef.current) return;
+    store.setBanner(null);
+    try {
+      const detail = await fetchSession(id);
+      store.setSessionId(detail.session_id);
+      store.sessionIdRef.current = detail.session_id;
+      store.applyTurns(detail.turns);
+      store.applyDetail(detail);
+      store.setCanResume(detail.can_resume);
+      store.setApproval(detail.pending_approval ?? null);
+      store.setCompacting(false);
+      store.setStopping(false);
+      store.setRemoteRunning(detail.status === "running");
+      // 该会话所在的工作区分组如果是收起的,展开它(否则当前会话被藏起来)
+      if (detail.workspace) {
+        store.setCollapsedGroups((cur) =>
+          cur[detail.workspace] ? { ...cur, [detail.workspace]: false } : cur,
+        );
+      }
+      // 切到另一个会话:清掉上一会话里还没发出去的图片附件,并重新跟随到底部
+      clearImages();
+      scrollToBottom();
+      if (detail.status === "running") {
+        store.setBanner("该会话正在后台运行，完成后会自动刷新历史。");
+      }
+    } catch (err) {
+      store.setBanner(`加载会话失败: ${(err as Error).message}`);
+      void store.refreshSessions();
+    }
+  };
+
+  const removeSession = async (id: string) => {
+    if (store.streaming) return;
+    await deleteSession(id).catch(() => {});
+    if (id === store.sessionIdRef.current) void newSession();
+    void store.refreshSessions();
+  };
+
+  /** 选择工作区:没有会话时只是本地选择(随首条消息带给后端),
+   *  已有会话则立刻保存,下一轮生效 */
+  const pickWorkspace = async (path: string) => {
+    const id = store.sessionIdRef.current;
+    // 目标分组如果被收起过,选完之后展开它,免得看不到当前会话
+    const expand = (target: string) =>
+      store.setCollapsedGroups((cur) => ({ ...cur, [target]: false }));
+    if (!id) {
+      store.setWorkspacePath(path);
+      expand(path);
+      setShowWorkspace(false);
+      return;
+    }
+    try {
+      const saved = await saveWorkspace(id, path);
+      const next = saved.workspace || path;
+      store.setWorkspacePath(next);
+      expand(next);
+      setShowWorkspace(false);
+      store.setBanner(
+        saved.is_default
+          ? "已切回默认工作区（下一轮生效）"
+          : `工作区已切换到 ${saved.workspace}（下一轮生效）`,
+      );
+      // 会话换了工作区,侧栏分组要跟着动
+      void store.refreshSessions();
+    } catch (err) {
+      store.setBanner(`切换工作区失败: ${(err as Error).message}`);
+    }
+  };
+
+  /** 切换人工审批开关(会话级,立即生效——本轮也生效) */
+  const toggleApproval = async () => {
+    const id = store.sessionIdRef.current;
+    const next = !store.approvalRequired;
+    // 还没有会话(首条消息未发出)时只改本地状态,发消息时随 /api/chat 一起带上
+    if (!id) {
+      store.setApprovalRequired(next);
+      return;
+    }
+    store.setApprovalRequired(next); // 乐观更新,失败再回滚
+    try {
+      await setApprovalMode(id, next);
+    } catch (err) {
+      store.setApprovalRequired(!next);
+      store.setBanner(`切换审批开关失败: ${(err as Error).message}`);
+    }
+  };
+
+  /** 切换思考强度:会话级,下一轮生效(新会话随 /api/chat 带上) */
+  const changeReasoning = async (next: ReasoningEffort) => {
+    const id = store.sessionIdRef.current;
+    const previous = store.reasoningEffort;
+    store.setReasoning(next); // 乐观更新
+    if (!id) return;
+    try {
+      await setReasoningEffort(id, next);
+    } catch (err) {
+      store.setReasoning(previous);
+      store.setBanner(`切换思考强度失败: ${(err as Error).message}`);
+    }
+  };
+
+  return {
+    newSession,
+    openSession,
+    removeSession,
+    pickWorkspace,
+    showWorkspace,
+    setShowWorkspace,
+    toggleApproval,
+    changeReasoning,
+  };
+}

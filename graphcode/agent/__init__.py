@@ -1,0 +1,23 @@
+"""Agent 模块:LangGraph 图、模型客户端、历史处理、上下文压缩、工具。
+
+  graph.py     状态定义、系统提示词、tool_node/limit_node、条件路由、组图并编译
+  llm.py       模型客户端(按当前 API Key 懒加载)与 llm_call 节点
+  history.py   历史切分/修复(压缩边界、工具配对、挂起调用)
+  usage.py     上下文占用计量(锚点 + 估算)
+  compact.py   上下文压缩(摘要提示词 + 调模型写摘要 + compact_node)
+  tools/       12 个工具,见 tools/__init__.py
+"""
+
+from graphcode.agent.graph import RECURSION_LIMIT, MessagesState, agent, build_graph
+from graphcode.agent.tools import tools, tools_by_name
+from graphcode.agent.usage import context_usage
+
+__all__ = [
+    "MessagesState",
+    "RECURSION_LIMIT",
+    "agent",
+    "build_graph",
+    "context_usage",
+    "tools",
+    "tools_by_name",
+]

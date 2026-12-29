@@ -1,0 +1,45 @@
+import type { ContextUsage, ReasoningEffort } from "./types";
+
+/** 后端取消工具调用时写回的固定文案 */
+export const CANCELLED_RESULT = "error: cancelled by user";
+
+/** token 事件的合并间隔(毫秒):模型每秒会推几十个 token,逐个 setState 会把渲染打满 */
+export const TOKEN_FLUSH_MS = 80;
+/** 距底部多少像素以内算"贴底"(超过就不自动跟随滚动) */
+export const BOTTOM_THRESHOLD = 60;
+
+/** 一条消息最多带几张图 */
+export const MAX_ATTACHMENTS = 6;
+
+// 选项文案尽量短:原生 select 的宽度由最长选项决定,写「关闭思考」会把整个胶囊撑宽
+export const EFFORT_LABELS: Record<ReasoningEffort, string> = {
+  none: "关",
+  low: "低",
+  high: "高",
+  max: "最高",
+};
+
+export const EFFORT_HINTS: Record<ReasoningEffort, string> = {
+  none: "关闭思考:直接回答,最快",
+  low: "低强度思考",
+  high: "高强度思考(默认)",
+  max: "最高强度思考:最慢也最准",
+};
+
+/** 后端尚未返回 context 事件时的占位(字段会被事件里的实际值覆盖) */
+export const DEFAULT_CONTEXT: ContextUsage = {
+  tokens: 0,
+  window: 1_000_000,
+  percent: 0,
+  auto_compact_percent: 40,
+  messages: 0,
+  has_summary: false,
+  exact: false,
+  input_tokens: 0,
+  output_tokens: 0,
+  cache_read: 0,
+};
+
+/** 新会话的默认值(与后端 storage.DEFAULT_APPROVAL / DEFAULT_REASONING_EFFORT 一致) */
+export const NEW_SESSION_APPROVAL = false;
+export const NEW_SESSION_EFFORT: ReasoningEffort = "high";

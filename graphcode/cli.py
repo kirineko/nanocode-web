@@ -1,0 +1,117 @@
+"""命令行交互入口:python -m graphcode.cli(或根目录 agent.py)。
+
+支持 /q 退出、/c 清空会话、/compact [重点] 主动压缩;需要人工审批时在终端里询问。
+"""
+
+from typing import Any, Mapping
+
+from langchain.messages import HumanMessage
+from langchain_core.runnables import RunnableConfig
+from langgraph.types import Command
+
+from graphcode.agent import RECURSION_LIMIT, agent
+from graphcode.common.runtime import workspace
+from graphcode.settings import MODEL
+
+
+def cli_config(thread_no: int) -> RunnableConfig:
+    return {
+        "configurable": {"thread_id": f"cli-{thread_no}"},
+        "recursion_limit": RECURSION_LIMIT,
+    }
+
+
+def pending_approval_of(result: Mapping[str, Any]) -> dict | None:
+    """从 invoke 的返回结果里取出待审批的请求(没有则返回 None)。"""
+    for intr in result.get("__interrupt__") or ():
+        value = getattr(intr, "value", None)
+        if isinstance(value, dict) and value.get("reason") == "approval":
+            return value
+    return None
+
+
+def describe_approval(request: dict) -> str:
+    """把待审批的工具调用渲染成终端可读的形式。"""
+    name = str(request.get("name") or "")
+    args = request.get("args") or {}
+    if name == "bash":
+        return f"命令: {args.get('cmd', '')}"
+    path = args.get("path", "")
+    if name == "write":
+        content = str(args.get("content", ""))
+        preview = (
+            content if len(content) <= 800 else content[:800] + f"…(共 {len(content)} 字符)"
+        )
+        return f"写入文件: {path}\n{preview}"
+    if name == "edit":
+        return (
+            f"编辑文件: {path}\n"
+            f"- {args.get('old_text', '')}\n"
+            f"+ {args.get('new_text', '')}"
+        )
+    return f"{name}({args})"
+
+
+def ask_approval(request: dict) -> str:
+    """命令行下询问是否批准;返回 approve / reject。"""
+    print(f"\n⏺ 需要人工审批: {request.get('name')}")
+    print(f"  {describe_approval(request)}")
+    try:
+        answer = input("  批准执行? [y/N] ").strip().lower()
+    except (KeyboardInterrupt, EOFError):
+        return "reject"
+    return "approve" if answer in ("y", "yes") else "reject"
+
+
+def run_compact(config: RunnableConfig, focus: str) -> None:
+    """主动压缩:/compact [重点提示],与网页端的「压缩上下文」按钮等价"""
+    result = agent.invoke({"compact_request": {"focus": focus}}, config=config)
+    compaction = result.get("compaction") or {}
+    if compaction.get("skipped"):
+        print("⏺ 历史太短,没有可压缩的内容")
+    else:
+        print(
+            f"⏺ 已压缩 {compaction.get('summarized', 0)} 条旧消息"
+            f",上下文 {compaction.get('tokens_before', 0)} → "
+            f"{compaction.get('tokens_after', 0)} tokens"
+        )
+
+
+def main() -> None:
+    print(f"graphcode | {MODEL} | {workspace()}")
+    # 历史由 checkpointer 管理,每轮只传新增的用户消息;
+    # /c 通过切换 thread_id 开启全新会话
+    thread_no = 0
+    config = cli_config(thread_no)
+    while True:
+        try:
+            user_input = input("\n❯ ").strip()
+        except (KeyboardInterrupt, EOFError):
+            break
+        if not user_input:
+            continue
+        if user_input in ("/q", "exit"):
+            break
+        if user_input == "/c":
+            thread_no += 1
+            config = cli_config(thread_no)
+            print("⏺ 已清空会话")
+            continue
+        if user_input == "/compact" or user_input.startswith("/compact "):
+            run_compact(config, user_input[len("/compact") :].strip())
+            continue
+
+        result = agent.invoke({"messages": [HumanMessage(content=user_input)]}, config=config)
+        # 人工审批:bash/write/edit 被 interrupt 挂起时,在终端逐个询问,批准后继续跑
+        while (request := pending_approval_of(result)) is not None:
+            result = agent.invoke(Command(resume=ask_approval(request)), config=config)
+        messages = result["messages"]
+
+        # 只回显最终回复(无 tool_calls 的最后一条 AI 消息)
+        final = messages[-1]
+        if getattr(final, "content", None):
+            print(f"\n⏺ {final.content}")
+
+
+if __name__ == "__main__":
+    main()

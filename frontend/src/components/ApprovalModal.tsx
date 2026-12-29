@@ -1,4 +1,4 @@
-import type { ApprovalRequest } from "./types";
+import type { ApprovalRequest } from "../types";
 
 const TOOL_ICONS: Record<string, string> = {
   bash: "$",

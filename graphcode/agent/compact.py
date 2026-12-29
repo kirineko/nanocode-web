@@ -1,0 +1,209 @@
+"""上下文压缩:判断是否该压、调模型把旧消息压成摘要、把历史换成摘要 + 最近原文。
+
+摘要提示词也放在这个文件里(纯文本常量),免得代码被长文本淹没。
+"""
+
+import json
+import time
+from typing import Any, Mapping
+
+from langchain.messages import (
+    AIMessage,
+    AnyMessage,
+    HumanMessage,
+    RemoveMessage,
+    SystemMessage,
+    ToolMessage,
+)
+from langgraph.graph.message import REMOVE_ALL_MESSAGES
+from langgraph.types import interrupt
+
+from graphcode.agent.history import split_history
+from graphcode.agent.llm import summary_model
+from graphcode.agent.usage import context_usage
+from graphcode.common.runtime import is_cancelled
+from graphcode.common.text import image_blocks, message_text, middle_truncate
+from graphcode.settings import (
+    AUTO_COMPACT_RATIO,
+    CONTEXT_WINDOW,
+    KEEP_RECENT_MANUAL_MESSAGES,
+    KEEP_RECENT_MANUAL_TOKENS,
+    KEEP_RECENT_MESSAGES,
+    KEEP_RECENT_TOKENS,
+    SUMMARY_INPUT_MAX_CHARS,
+    SUMMARY_MSG_MAX_CHARS,
+)
+
+# ---------------------------------------------------------------- 摘要提示词
+SUMMARY_PROMPT = """You are compacting the context of a long coding-agent session.
+
+The messages below will be REPLACED by the summary you write. After compaction you will
+only have this summary and the most recent messages, so the summary must carry everything
+needed to continue the work without the original messages. Be specific: exact file paths,
+command lines, symbol names, error messages, and decisions with their reasons. Do not
+invent anything that is not in the conversation.
+
+Write the summary in the same language the user writes in. Use exactly these sections:
+
+## SESSION INTENT
+What the user is trying to accomplish overall, plus any constraints or preferences stated.
+
+## DECISIONS & FINDINGS
+Choices made and why; root causes found; approaches rejected and why.
+
+## FILES & ARTIFACTS
+Files read/written/edited and what was done to each; commands run and their key output.
+
+## CURRENT STATE
+Where things stand right now: what works, what is broken, what was in progress.
+
+## NEXT STEPS
+Concrete remaining steps to finish the task.
+
+Output only the summary, with no preamble or closing remarks."""
+
+# 已有摘要时的合并要求(增量压缩:旧摘要的信息要保留)
+MERGE_NOTE = (
+    "## Earlier summary (history already compacted before this)\n\n"
+    "{summary}\n\n"
+    "Write one updated summary that covers BOTH the earlier summary above and\n"
+    "the new messages below. The earlier summary is the only record of that part\n"
+    "of the session, so carry over every still-relevant detail from it — file\n"
+    "paths, decisions, commands, findings — instead of shortening or dropping it.\n"
+    "Only remove something when the new messages clearly make it obsolete."
+)
+
+# 用户指定压缩重点时的追加要求
+FOCUS_NOTE = (
+    "## Focus requested by the user\n\n"
+    "{focus}\n\n"
+    "Pay particular attention to this when writing the summary (but do not drop\n"
+    "other important facts just because they are not in the focus)."
+)
+
+
+# ---------------------------------------------------------------- 调模型写摘要
+def render_for_summary(messages: list[AnyMessage]) -> str:
+    """把要压缩的消息渲染成给摘要模型看的文本(每条按 SUMMARY_MSG_MAX_CHARS 截断)"""
+    chunks: list[str] = []
+    for msg in messages:
+        text = message_text(msg.content)
+        images = len(image_blocks(msg.content))
+        if images:
+            # 图片本身进不了摘要文本,留个占位让摘要知道这里有过图
+            note = f"[{images} 张图片]"
+            text = f"{text} {note}".strip() if text else note
+        if isinstance(msg, HumanMessage):
+            role = "User"
+        elif isinstance(msg, AIMessage):
+            role = "Assistant"
+            if msg.tool_calls:
+                calls = "\n".join(
+                    f"- {call['name']}({json.dumps(call['args'], ensure_ascii=False)})"
+                    for call in msg.tool_calls
+                )
+                text = f"{text}\n[tool calls]\n{calls}" if text else f"[tool calls]\n{calls}"
+        elif isinstance(msg, ToolMessage):
+            role = f"Tool result ({msg.name or 'tool'})"
+        else:
+            role = "Message"
+        body = middle_truncate(text.strip(), SUMMARY_MSG_MAX_CHARS) or "(empty)"
+        chunks.append(f"### {role}\n{body}")
+    return middle_truncate("\n\n".join(chunks), SUMMARY_INPUT_MAX_CHARS)
+
+
+def summarize(messages: list[AnyMessage], existing_summary: str, focus: str) -> str:
+    """调用模型把旧消息压成摘要;已有的摘要会被合并进来(增量压缩)"""
+    parts: list[str] = []
+    if existing_summary:
+        parts.append(MERGE_NOTE.format(summary=existing_summary))
+    if focus:
+        parts.append(FOCUS_NOTE.format(focus=focus))
+    parts.append("## Messages to summarize\n\n" + render_for_summary(messages))
+    prompt = [SystemMessage(content=SUMMARY_PROMPT), HumanMessage(content="\n\n".join(parts))]
+
+    # 摘要是一次较长的模型调用:自己消费流式 chunk 以便随时响应停止
+    stream = summary_model().stream(prompt)
+    full: Any = None
+    try:
+        for chunk in stream:
+            full = chunk if full is None else full + chunk
+            if is_cancelled():
+                interrupt({"reason": "stopped by user", "node": "compact_node"})
+    finally:
+        close = getattr(stream, "close", None)
+        if close:
+            close()
+    if is_cancelled():
+        interrupt({"reason": "stopped by user", "node": "compact_node"})
+    return message_text(full.content if full is not None else "").strip()
+
+
+# ---------------------------------------------------------------- 压缩节点
+def needs_compaction(state: Mapping[str, Any]) -> bool:
+    """是否需要压缩:手动请求一定有;自动压缩要求有可压缩的历史且用量超过阈值"""
+    if state.get("compact_request") is not None:
+        return True
+    messages = state["messages"]
+    to_summarize, _ = split_history(messages)
+    if not to_summarize:
+        return False
+    usage = context_usage(messages, state.get("summary") or "", state.get("compaction"))
+    return usage["tokens"] >= CONTEXT_WINDOW * AUTO_COMPACT_RATIO
+
+
+def compact_node(state: dict) -> dict:
+    """压缩历史:旧消息交给模型生成摘要,只保留最近若干条原文。
+
+    - 自动压缩:用量达到 AUTO_COMPACT_RATIO 时由路由进入,压缩完继续本轮(llm_call)
+    - 手动压缩:compact_request 来自 /api/compact(可带 focus),压缩完直接结束
+    """
+    if is_cancelled():
+        interrupt({"reason": "stopped by user", "node": "compact_node"})
+
+    request = state.get("compact_request")
+    manual = request is not None
+    focus = str((request or {}).get("focus") or "").strip()
+    messages = state["messages"]
+    summary = state.get("summary") or ""
+    before = context_usage(messages, summary, state.get("compaction"))
+
+    to_summarize, kept = split_history(
+        messages,
+        keep_messages=KEEP_RECENT_MANUAL_MESSAGES if manual else KEEP_RECENT_MESSAGES,
+        keep_tokens=KEEP_RECENT_MANUAL_TOKENS if manual else KEEP_RECENT_TOKENS,
+    )
+    if not to_summarize:
+        # 历史还太短,全部都在保留窗口里:不改消息,只记一笔供 UI 提示
+        return {
+            "compact_request": None,
+            "compaction": {
+                **(state.get("compaction") or {}),
+                "manual": manual,
+                "skipped": True,
+                "at": time.time(),
+            },
+        }
+
+    new_summary = summarize(to_summarize, summary, focus)
+    if not new_summary:
+        raise RuntimeError("摘要生成失败:模型返回空内容")
+
+    after = context_usage(kept, new_summary, {"messages_after": len(kept)})
+    compaction = {
+        "manual": manual,
+        "skipped": False,
+        "summarized": len(to_summarize),
+        "kept": len(kept),
+        "tokens_before": before["tokens"],
+        "tokens_after": after["tokens"],
+        "messages_after": len(kept),  # 压缩后保留的消息数:更早的 usage 锚点作废
+        "focus": focus,
+        "at": time.time(),
+    }
+    return {
+        "messages": [RemoveMessage(id=REMOVE_ALL_MESSAGES), *kept],
+        "summary": new_summary,
+        "compact_request": None,
+        "compaction": compaction,
+    }

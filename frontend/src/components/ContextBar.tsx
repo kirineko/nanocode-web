@@ -1,4 +1,4 @@
-import type { CompactionInfo, ContextUsage } from "./types";
+import type { CompactionInfo, ContextUsage } from "../types";
 
 /** 把 token 数缩写成 1.2K / 355K / 1.0M */
 export function formatTokens(n: number): string {

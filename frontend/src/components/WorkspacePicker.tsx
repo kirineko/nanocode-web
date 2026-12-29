@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
-import { listDirs } from "./api";
-import type { DirEntry } from "./api";
+import { listDirs } from "../api";
+import type { DirEntry } from "../api";
 
 /** 选择工作区:逐级浏览目录,选中后作为该会话(或下一个新会话)的工作区 */
 export function WorkspacePicker({

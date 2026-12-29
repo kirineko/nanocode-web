@@ -1,0 +1,165 @@
+"""后台任务(常驻进程)的数据模型:Job 本体、端口探测、进程组终止。"""
+
+import os
+import re
+import signal
+import subprocess
+import threading
+import time
+from collections import deque
+from dataclasses import dataclass, field
+from typing import Any
+
+MAX_LOG_CHARS = 200_000  # 每个 job 保留的日志字符上限(环形缓冲,超出丢最旧的)
+MAX_JOBS = 32  # 登记表上限,超出时先淘汰最老的已结束 job
+STOP_TIMEOUT = 5.0  # SIGTERM 后等多久再 SIGKILL(秒)
+STARTUP_PROBE_SECONDS = 1.2  # 启动后观察这么久,用来捕获「秒退」并抓首批日志
+STARTUP_LOG_LINES = 20  # 启动时回给模型的首批日志行数
+
+# 端口探测:从命令行里猜服务监听端口,前端据此给一个可点的链接。
+# 只是启发式:猜不到就是 None,不影响其他功能。
+_PORT_PATTERNS = (
+    re.compile(r"--port[=\s]+(\d{2,5})"),
+    re.compile(r"(?<![\w-])-p[=\s]+(\d{2,5})"),
+    re.compile(r"\bPORT=(\d{2,5})"),
+    re.compile(r"localhost:(\d{2,5})"),
+    re.compile(r"127\.0\.0\.1:(\d{2,5})"),
+    # python -m http.server 8123 / -m http.server 8123 --bind ...
+    re.compile(r"http\.server\s+(\d{2,5})"),
+)
+
+
+def detect_port(cmd: str) -> int | None:
+    """从命令里猜监听端口(取第一个 1-65535 之间的匹配)。"""
+    for pattern in _PORT_PATTERNS:
+        for match in pattern.finditer(cmd):
+            port = int(match.group(1))
+            if 0 < port < 65536:
+                return port
+    return None
+
+
+def default_name(cmd: str) -> str:
+    """没起名字时用命令的前几个词当标签。"""
+    text = " ".join(cmd.split())
+    return text if len(text) <= 40 else text[:37] + "..."
+
+
+def terminate_process(proc: subprocess.Popen, timeout: float = STOP_TIMEOUT) -> None:
+    """终止进程及其整个进程组(先 SIGTERM,超时再 SIGKILL)。"""
+    if proc.poll() is not None:
+        return
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+    except (ProcessLookupError, PermissionError, AttributeError):
+        try:
+            proc.terminate()
+        except ProcessLookupError:
+            pass
+    try:
+        proc.wait(timeout=min(timeout, 3.0))
+        return
+    except subprocess.TimeoutExpired:
+        pass
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError, AttributeError):
+        try:
+            proc.kill()
+        except ProcessLookupError:
+            pass
+    try:
+        proc.wait(timeout=1.0)
+    except subprocess.TimeoutExpired:
+        pass
+
+
+@dataclass
+class Job:
+    """一个后台进程及其日志缓冲。"""
+
+    id: str
+    session_id: str
+    name: str
+    cmd: str
+    cwd: str
+    started_at: float
+    port: int | None = None
+    proc: subprocess.Popen | None = None
+    # running=在跑, exited=自己结束了, stopped=被我们停掉
+    status: str = "running"
+    exit_code: int | None = None
+    ended_at: float | None = None
+    restarts: int = 0
+    log: deque[str] = field(default_factory=deque)
+    log_chars: int = 0
+    lock: threading.Lock = field(default_factory=threading.Lock)
+
+    @property
+    def pid(self) -> int | None:
+        return self.proc.pid if self.proc is not None else None
+
+    def append_log(self, text: str) -> None:
+        """往环形缓冲追加日志,超出字符上限就丢最旧的整行。"""
+        if not text:
+            return
+        with self.lock:
+            self.log.append(text)
+            self.log_chars += len(text)
+            while self.log_chars > MAX_LOG_CHARS and len(self.log) > 1:
+                self.log_chars -= len(self.log.popleft())
+
+    def tail(self, lines: int = 200) -> str:
+        """最近 lines 行日志(行数不足就全给)。"""
+        with self.lock:
+            chunk = list(self.log)[-max(1, lines) :]
+        return "".join(chunk)
+
+    def to_dict(self) -> dict[str, Any]:
+        """给前端/接口用的 JSON 形态(不含日志正文,Popen 不可序列化)。"""
+        ended = self.ended_at or (time.time() if self.status != "running" else None)
+        return {
+            "id": self.id,
+            "session_id": self.session_id,
+            "name": self.name,
+            "cmd": self.cmd,
+            "cwd": self.cwd,
+            "pid": self.pid,
+            "status": self.status,
+            "exit_code": self.exit_code,
+            "started_at": self.started_at,
+            "ended_at": self.ended_at,
+            "uptime": round((ended or time.time()) - self.started_at, 1),
+            "port": self.port,
+            "url": (
+                f"http://127.0.0.1:{self.port}"
+                if self.port and self.status == "running"
+                else None
+            ),
+            "restarts": self.restarts,
+            "log_chars": self.log_chars,
+        }
+
+
+def pump_job(job: Job) -> None:
+    """读线程:把子进程输出持续收进环形缓冲,并在进程退出时记录状态。"""
+    proc = job.proc
+    if proc is None or proc.stdout is None:
+        return
+    try:
+        for line in proc.stdout:
+            job.append_log(line)
+    except Exception:
+        pass  # 进程被 kill 时读管道会抛错,忽略
+    finally:
+        try:
+            proc.stdout.close()
+        except Exception:
+            pass
+    code = proc.wait()
+    # stop() 会先把状态改成 stopped;只在仍是 running 时才算「自己结束」
+    with job.lock:
+        if job.status == "running":
+            job.status = "exited"
+            job.exit_code = code
+            job.ended_at = time.time()
