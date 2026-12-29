@@ -1,0 +1,83 @@
+import type { Health } from "./types";
+
+export type AgentEvent =
+  | { type: "meta"; session_id: string; model: string; cwd: string }
+  | { type: "token"; content: string }
+  | { type: "tool_start"; id: string; name: string; args: Record<string, unknown> }
+  | { type: "tool_end"; id: string; result: string }
+  | { type: "stopped" }
+  | { type: "error"; content: string }
+  | { type: "done" };
+
+/** 流式发送消息,逐行解析 NDJSON 事件 */
+async function streamNdjson(
+  url: string,
+  body: unknown,
+  onEvent: (event: AgentEvent) => void,
+  signal?: AbortSignal,
+): Promise<void> {
+  const res = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+    signal,
+  });
+  if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`);
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    let newline: number;
+    while ((newline = buffer.indexOf("\n")) >= 0) {
+      const line = buffer.slice(0, newline).trim();
+      buffer = buffer.slice(newline + 1);
+      if (line) onEvent(JSON.parse(line) as AgentEvent);
+    }
+  }
+}
+
+export async function chatStream(
+  message: string,
+  sessionId: string,
+  onEvent: (event: AgentEvent) => void,
+  signal?: AbortSignal,
+): Promise<void> {
+  return streamNdjson("/api/chat", { message, session_id: sessionId }, onEvent, signal);
+}
+
+/** 从 checkpoint 恢复被停止的运行 */
+export async function resumeStream(
+  sessionId: string,
+  onEvent: (event: AgentEvent) => void,
+  signal?: AbortSignal,
+): Promise<void> {
+  return streamNdjson("/api/resume", { session_id: sessionId }, onEvent, signal);
+}
+
+/** 请求后端停止当前运行 */
+export async function stopRun(sessionId: string): Promise<void> {
+  await fetch("/api/stop", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ session_id: sessionId }),
+  });
+}
+
+export async function fetchHealth(): Promise<Health> {
+  const res = await fetch("/api/health");
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+
+export async function resetSession(sessionId: string): Promise<void> {
+  await fetch("/api/reset", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ session_id: sessionId }),
+  });
+}

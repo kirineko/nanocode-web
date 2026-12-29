@@ -1,0 +1,38 @@
+import type { ToolPart } from "./types";
+
+const TOOL_ICONS: Record<string, string> = {
+  bash: "$",
+  read: "📄",
+  write: "✏️",
+  edit: "✂️",
+  grep: "🔍",
+  glob: "🗂",
+};
+
+export function ToolCard({ part }: { part: ToolPart }) {
+  const icon = TOOL_ICONS[part.name] ?? "⚙️";
+  const summary = Object.values(part.args)
+    .map((v) => String(v))
+    .join(" · ");
+
+  return (
+    <div className={`tool-card ${part.running ? "running" : ""}`}>
+      <div className="tool-header">
+        <span className="tool-icon">{icon}</span>
+        <span className="tool-name">{part.name}</span>
+        <span className="tool-args" title={summary}>
+          {summary}
+        </span>
+        <span className="tool-status">
+          {part.running ? <span className="spinner" /> : "✓"}
+        </span>
+      </div>
+      {part.result !== undefined && (
+        <details>
+          <summary>输出</summary>
+          <pre>{part.result}</pre>
+        </details>
+      )}
+    </div>
+  );
+}
