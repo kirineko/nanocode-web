@@ -12,7 +12,8 @@ web_server.py (FastAPI)
    │  agent.agent.stream(stream_mode=["messages","updates"])
    ▼
 agent.py (LangGraph StateGraph: llm_call ⇄ tool_node)
-   工具: bash / read / write / edit / grep / glob
+   本地工具: bash / read / write / edit / grep / glob
+   联网工具: web_search / web_fetch (DeepSeek 工具 API)
 
 storage.py (SQLite)
    ├─ checkpointer (SqliteSaver) → 每个 thread_id 的消息历史 / 中断点
@@ -101,8 +102,25 @@ uv run python agent.py
 - Token 级流式展示模型回复
 - 工具调用卡片:命令/参数、运行状态、可折叠输出
 - 6 个编码工具:执行命令、读/写/编辑文件、正则搜索、glob 匹配
+- 2 个联网工具:`web_search` 搜索、`web_fetch` 抓取网页正文(Markdown),见下文「联网工具」
 - 暂停/续跑:停止会真正中止当前工具并保留挂起点,点「继续运行」从断点继续;挂起状态随 SQLite 持久化,重启服务后也可恢复
 - 步数预算:超过 `agent.MAX_LLM_CALLS`(默认 40 次 LLM 调用)时优雅收尾并提示,不抛 `GraphRecursionError`
+
+## 联网工具
+
+两个工具都调用 DeepSeek 工具 API,复用模型用的 `DEEPSEEK_API_KEY`(根地址默认 `https://api.deepseek.com`,可用 `DEEPSEEK_API_BASE` 覆盖)。
+
+| 工具 | 接口 | 参数 |
+|---|---|---|
+| `web_search` | `POST /v1/tools/search` | `query`(支持 `site:` / `-site:` / `lang:` / `after:` / `before:` / `"精确短语"` 等语法)、`count` 1–50、`need_content` 是否带网页正文、`ori_question` |
+| `web_fetch` | `POST /v1/tools/fetch` | `url`(HTTP/HTTPS,≤8192 字符) |
+
+- `web_search` 返回每条结果的标题、URL、站点、发布时间、权威性、排序分、`snippet`(短摘要)与 `summary`(长摘要,给模型阅读);`need_content=true` 时附带正文,输出量明显变大。
+- `web_fetch` 返回 `title` + Markdown 正文,整体按 `agent.MAX_OUTPUT` 截断。
+- 图片搜索(`text_to_image` / `image_to_image`)未暴露给模型。
+- 请求在后台线程执行,主线程轮询停止信号:点停止可立即返回(不必等请求超时);后台请求随超时/进程结束收尾。
+- 按文档建议对 HTTP 408 / 429 / 5xx 退避重试(`agent.WEB_RETRIES`,默认 2 次,仅只读请求重试);402 余额不足直接报错。
+- 费用:Search 与 Fetch 均按成功请求计费(每 1,000 次 5 元),限速 Search 100 QPS、Fetch 25 QPS(账号级)。
 
 ## 开发
 

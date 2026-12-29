@@ -7,6 +7,8 @@ const TOOL_ICONS: Record<string, string> = {
   edit: "✂️",
   grep: "🔍",
   glob: "🗂",
+  web_search: "🌐",
+  web_fetch: "📥",
 };
 
 export function ToolCard({ part }: { part: ToolPart }) {
