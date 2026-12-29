@@ -16,7 +16,11 @@ export function ToolCard({ part }: { part: ToolPart }) {
     .join(" · ");
 
   return (
-    <div className={`tool-card ${part.running ? "running" : ""}`}>
+    <div
+      className={`tool-card ${part.running ? "running" : ""} ${
+        part.paused ? "paused" : ""
+      } ${part.cancelled ? "cancelled" : ""}`}
+    >
       <div className="tool-header">
         <span className="tool-icon">{icon}</span>
         <span className="tool-name">{part.name}</span>
@@ -24,7 +28,15 @@ export function ToolCard({ part }: { part: ToolPart }) {
           {summary}
         </span>
         <span className="tool-status">
-          {part.running ? <span className="spinner" /> : "✓"}
+          {part.running ? (
+            <span className="spinner" />
+          ) : part.paused ? (
+            "已暂停"
+          ) : part.cancelled ? (
+            "已取消"
+          ) : (
+            "✓"
+          )}
         </span>
       </div>
       {part.result !== undefined && (

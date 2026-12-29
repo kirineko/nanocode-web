@@ -27,13 +27,15 @@ storage.py (SQLite)
 | `token` | 助手文本增量 |
 | `tool_start` | 工具调用开始(name + args) |
 | `tool_end` | 工具返回(result) |
-| `stopped` | 用户停止,状态已存入 checkpoint |
+| `stopped` | 本轮因用户暂停而挂起(`resumable=true` 表示可点「继续运行」恢复) |
 | `error` / `done` | 错误提示 / 本轮结束 |
 
-停止/恢复基于 LangGraph checkpointer(`storage.py` 中的 `SqliteSaver`):
-`POST /api/stop` 中断流式迭代(已完成步骤保留在 checkpoint),
-`POST /api/resume` 以 `input=None` 从最后一个 checkpoint 继续运行;
-session_id 即 LangGraph thread_id。
+停止/恢复基于 LangGraph checkpointer(`storage.py` 中的 `SqliteSaver`)与 `interrupt()`:
+- `POST /api/stop` 暂停当前运行:正在执行的工具(如 bash 进程组)会被真正中止;通过 `interrupt()` 把当前挂起点写入 checkpoint,被中止的工具不产生结果,等待恢复后重新执行(若工具在暂停信号到达前已经跑完,则照常提交其真实结果,恢复时不会重复执行)。
+- `POST /api/resume` 以 `input=None` 从最后一个挂起点继续运行:继续执行未完成的工具调用或重新生成被暂停的模型回复。没有挂起任务时返回错误「没有可恢复的中断点」,不修改会话状态。
+- 多工具批次逐个执行并逐个提交结果,暂停在后续工具时,前面已完成的工具不会在恢复时重复执行。
+- 进程被杀/重启后,挂起 checkpoint 仍在 SQLite 中,可以继续恢复;正常暂停也会留下可恢复的 `stopped` 状态。
+- session_id 即 LangGraph thread_id。
 
 ## 持久化
 
@@ -45,7 +47,7 @@ session_id 即 LangGraph thread_id。
 | `sessions` | 会话列表:`session_id / title / created_at / updated_at / status` |
 
 - 标题自动取首条用户消息(截断到 60 字符)
-- `status` 为 `idle`(已回复完)或 `stopped`(被停止,可从 checkpoint 继续)
+- `status` 为 `idle`(空闲)、`running`(后台运行中)或 `stopped`(已暂停,存在可恢复的挂起 checkpoint;侧栏显示「待恢复」)
 - 重启 uvicorn 后历史、会话列表、待恢复的中断点都还在
 
 会话相关接口:
@@ -54,7 +56,7 @@ session_id 即 LangGraph thread_id。
 |---|---|
 | `GET /api/sessions` | 会话列表,按最近活动时间倒序 |
 | `GET /api/sessions/{id}` | 会话元数据 + 由 checkpoint 还原的完整对话历史 |
-| `DELETE /api/sessions/{id}` | 删除会话,同时清掉其 checkpoint 状态 |
+| `DELETE /api/sessions/{id}` | 删除会话,同时清掉其 checkpoint 状态(运行中会先取消并等待 worker 收尾,避免记录复活) |
 
 ## 快速启动
 
@@ -99,7 +101,7 @@ uv run python agent.py
 - Token 级流式展示模型回复
 - 工具调用卡片:命令/参数、运行状态、可折叠输出
 - 6 个编码工具:执行命令、读/写/编辑文件、正则搜索、glob 匹配
-- 停止/恢复:中断点存在 SQLite,重启服务后仍可继续
+- 暂停/续跑:停止会真正中止当前工具并保留挂起点,点「继续运行」从断点继续;挂起状态随 SQLite 持久化,重启服务后也可恢复
 - 步数预算:超过 `agent.MAX_LLM_CALLS`(默认 40 次 LLM 调用)时优雅收尾并提示,不抛 `GraphRecursionError`
 
 ## 开发

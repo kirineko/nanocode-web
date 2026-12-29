@@ -16,8 +16,9 @@
 持久化: 基于 SQLite(storage.py 中的 SqliteSaver),数据文件默认 .data/nanocode.db。
   - checkpoint 保存每个 session(即 thread_id)的消息历史与中断点,进程重启后可续聊/续跑
   - sessions 表保存会话列表(标题、时间、状态)
-停止/恢复: /api/stop 中断流式迭代后,已完成步骤的状态仍在 checkpoint 中;
-/api/resume 以 input=None 从最后一个 checkpoint 继续运行。
+停止/恢复: /api/stop 暂停当前运行(通过 LangGraph interrupt 保存挂起点,正在执行的工具进程会被中止,
+未完成的 tool_call 不会写入结果);/api/resume 以 input=None 从挂起任务继续执行,
+无挂起任务时返回错误「没有可恢复的中断点」。
 
 会话列表接口:
   GET    /api/sessions              -> {"sessions":[{session_id,title,created_at,updated_at,status}]}
@@ -35,7 +36,7 @@ from dataclasses import dataclass, field
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from langchain.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.messages import BaseMessage
@@ -49,8 +50,8 @@ import storage
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DIST_DIR = os.path.join(BASE_DIR, "frontend", "dist")
 # 兜底保护,不是主控制手段:main loop 由 agent.MAX_LLM_CALLS 在 limit_node 处收尾。
-# 一次 llm_call + 一次 tool_node 算 2 步,40 次 LLM 调用最坏约 81 步,这里给足余量。
-RECURSION_LIMIT = 200
+# 每个工具调用单独占一步,40 次 LLM 调用 × 最多 6 个工具 ≈ 280 步,这里给足余量。
+RECURSION_LIMIT = 500
 
 app = FastAPI(title="coding-agent Web")
 
@@ -70,6 +71,7 @@ class Session:
     session_id: str
     lock: threading.Lock = field(default_factory=threading.Lock)
     stop_event: threading.Event = field(default_factory=threading.Event)
+    deleted: bool = False
 
 
 # 仅在当前进程内有效;重启后按 session_id 重新创建,历史由 checkpoint 提供
@@ -99,21 +101,44 @@ def chunk_text(content) -> str:
     return ""
 
 
+def _config_for(session_id: str) -> RunnableConfig:
+    return {
+        "configurable": {"thread_id": session_id},
+        "recursion_limit": RECURSION_LIMIT,
+    }
+
+
+def get_snapshot(session_id: str):
+    if not storage.has_thread(session_id):
+        return None
+    return agent.agent.get_state(_config_for(session_id))
+
+
+def has_pending_work(session_id: str) -> bool:
+    """checkpoint 里是否还有未完成的挂起任务(可被 /api/resume 继续)。"""
+    snapshot = get_snapshot(session_id)
+    if snapshot is None:
+        return False
+    tasks = tuple(getattr(snapshot, "tasks", ()) or ())
+    return bool(snapshot.next or snapshot.interrupts or tasks)
+
+
 def load_messages(session_id: str) -> list[BaseMessage]:
     """从 checkpoint 读取该会话的消息历史(重启后依然可用)。"""
-    if not storage.has_thread(session_id):
-        return []
-    snapshot = agent.agent.get_state(
-        {"configurable": {"thread_id": session_id}}
-    )
-    return list(snapshot.values.get("messages", [])) if snapshot.values else []
+    snapshot = get_snapshot(session_id)
+    return list(snapshot.values.get("messages", [])) if snapshot and snapshot.values else []
 
 
-def messages_to_turns(messages: list[BaseMessage]) -> list[dict]:
+def messages_to_turns(
+    messages: list[BaseMessage],
+    mark_running: bool = False,
+    mark_paused: bool = False,
+) -> list[dict]:
     """把 checkpoint 里的消息还原成前端渲染用的 turns/parts 结构。
 
     HumanMessage -> 用户回合;AIMessage -> 助手回合(文本 + tool 卡片);
     ToolMessage -> 回填到对应 tool 卡片的 result 字段。
+    mark_running=True 时未完成工具保持运行中;mark_paused=True 时标为已暂停(可续跑)。
     """
     turns: list[dict] = []
     # tool_call_id -> 已放入 turns 的 tool part,便于回填结果
@@ -148,22 +173,44 @@ def messages_to_turns(messages: list[BaseMessage]) -> list[dict]:
         elif isinstance(msg, ToolMessage):
             part = tool_parts.get(msg.tool_call_id)
             if part is not None:
-                part["result"] = str(msg.content)
+                result = str(msg.content)
+                part["result"] = result
+                if result == agent.CANCELLED_TOOL_RESULT:
+                    part["cancelled"] = True
+    for part in tool_parts.values():
+        if "result" in part:
+            continue
+        if mark_running:
+            part["running"] = True
+        elif mark_paused:
+            part["paused"] = True
+        else:
+            # 会话已空闲但没有结果(例如暂停后放弃任务直接发新消息)
+            part["cancelled"] = True
+            part["result"] = agent.INTERRUPTED_TOOL_RESULT
     return turns
 
 
 def agent_worker(session: Session, events: queue.Queue, user_message: str | None):
     """在后台线程运行 LangGraph agent,把流式事件推入队列。
 
+    取消语义:stop_event 由工具执行期间轮询(bash 会杀进程组),节点观察到后
+    返回 cancelled 的 ToolMessage 并自然收尾;本循环不再中途 break/close stream,
+    这样取消结果、完整 token 输出都会写入 checkpoint 且不会丢失。
     user_message 为 None 时是"恢复"运行:input 传 None,从最后一个 checkpoint 继续。
     """
     stopped = False
+    interrupted = False
+    token = agent.set_stop_event(session.stop_event)
     try:
-        session.stop_event.clear()
-        config: RunnableConfig = {
-            "configurable": {"thread_id": session.session_id},
-            "recursion_limit": RECURSION_LIMIT,
+        # 恢复时重放已完成节点会再次产出旧 AI 消息的 token/tool_start,
+        # 这些内容前端已经从 checkpoint 历史里拿到了,按消息 id 跳过避免重复。
+        replay_ai_ids = {
+            msg.id
+            for msg in load_messages(session.session_id)
+            if isinstance(msg, AIMessage) and getattr(msg, "id", None)
         }
+        config = _config_for(session.session_id)
         input_state = (
             {"messages": [HumanMessage(content=user_message)]}
             if user_message is not None
@@ -174,29 +221,30 @@ def agent_worker(session: Session, events: queue.Queue, user_message: str | None
         )
         try:
             for mode, payload in stream:
-                if session.stop_event.is_set():
-                    # 中断迭代即停止运行,已完成步骤的状态已在 checkpoint 中
-                    stopped = True
-                    storage.touch_session(
-                        session.session_id, status=storage.STATUS_STOPPED
-                    )
-                    events.put({"type": "stopped"})
-                    break
                 if mode == "messages":
                     # ty 对 LangGraph 多模式 stream 的联合类型识别不全,手动收窄
                     msg, metadata = cast("tuple[Any, dict]", payload)
                     # llm_call 节点的文本增量 -> token 事件
                     if metadata.get("langgraph_node") == "llm_call":
+                        if getattr(msg, "id", None) in replay_ai_ids:
+                            continue
                         text = chunk_text(msg.content)
                         if text:
                             events.put({"type": "token", "content": text})
                 elif mode == "updates":
-                    for node_name, update in cast("dict[str, dict]", payload).items():
+                    for node_name, update in cast("dict[str, Any]", payload).items():
+                        if node_name == "__interrupt__":
+                            interrupted = True
+                            continue
+                        if node_name.startswith("__") or not isinstance(update, dict):
+                            continue
                         new_messages = update.get("messages", [])
                         if node_name == "llm_call":
                             # LLM 决定调用工具时,先广播 tool_start(参数已完整)
                             for msg in new_messages:
                                 if isinstance(msg, AIMessage):
+                                    if getattr(msg, "id", None) in replay_ai_ids:
+                                        continue
                                     for call in msg.tool_calls:
                                         events.put(
                                             {
@@ -206,28 +254,23 @@ def agent_worker(session: Session, events: queue.Queue, user_message: str | None
                                                 "args": call["args"],
                                             }
                                         )
-                        elif node_name == "tool_node":
+                        elif node_name in ("tool_node", "limit_node"):
                             for msg in new_messages:
                                 if isinstance(msg, ToolMessage):
+                                    result = str(msg.content)
                                     events.put(
                                         {
                                             "type": "tool_end",
                                             "id": msg.tool_call_id,
-                                            "result": str(msg.content),
+                                            "result": result,
+                                            "cancelled": result
+                                            == agent.CANCELLED_TOOL_RESULT,
                                         }
                                     )
-                        elif node_name == "limit_node":
-                            # 步数用尽:把未执行的工具标为结束,并回显说明文字
-                            for msg in new_messages:
-                                if isinstance(msg, ToolMessage):
-                                    events.put(
-                                        {
-                                            "type": "tool_end",
-                                            "id": msg.tool_call_id,
-                                            "result": str(msg.content),
-                                        }
-                                    )
-                                elif isinstance(msg, AIMessage):
+                                elif node_name == "limit_node" and isinstance(
+                                    msg, AIMessage
+                                ):
+                                    # 步数用尽:回显说明文字
                                     text = chunk_text(msg.content)
                                     if text:
                                         events.put({"type": "token", "content": text})
@@ -250,9 +293,30 @@ def agent_worker(session: Session, events: queue.Queue, user_message: str | None
     except Exception as err:
         events.put({"type": "error", "content": f"{type(err).__name__}: {err}"})
     finally:
-        if not stopped:
-            # 正常跑完(或报错):会话回到空闲态,列表里不再显示"继续运行"
-            storage.touch_session(session.session_id, status=storage.STATUS_IDLE)
+        agent.reset_stop_event(token)
+        stopped = session.stop_event.is_set()
+        pending = False
+        deleted = session.deleted
+        try:
+            if deleted:
+                # 会话已被删除:绝不能 touch_session 把记录写回来;
+                # 运行中的图可能刚把 checkpoint 写回,收尾时再清一次
+                storage.delete_session(session.session_id)
+            else:
+                pending = has_pending_work(session.session_id)
+                status = storage.STATUS_STOPPED if pending else storage.STATUS_IDLE
+                storage.touch_session(session.session_id, status=status)
+        except Exception:
+            pass
+        finally:
+            if deleted:
+                with SESSIONS_LOCK:
+                    if SESSIONS.get(session.session_id) is session:
+                        SESSIONS.pop(session.session_id, None)
+            # 先释放锁再发终止事件,避免前端收到 done 后立刻点恢复时撞上 409
+            session.lock.release()
+        if stopped or interrupted:
+            events.put({"type": "stopped", "resumable": pending})
         events.put({"type": "done"})
         events.put(None)
 
@@ -288,31 +352,74 @@ def session_detail(session_id: str):
     meta = storage.get_session(session_id)
     if meta is None:
         return {"error": "会话不存在"}
+    can_resume = (
+        meta["status"] != storage.STATUS_RUNNING and has_pending_work(session_id)
+    )
     messages = load_messages(session_id)
-    return {**meta, "turns": messages_to_turns(messages)}
+    running = meta["status"] == storage.STATUS_RUNNING
+    paused = can_resume and not running
+    return {
+        **meta,
+        "can_resume": can_resume,
+        "turns": messages_to_turns(messages, mark_running=running, mark_paused=paused),
+    }
+
+
+def _delete_session_safely(session_id: str) -> bool:
+    """删除会话记录与 checkpoint,避免运行中的 worker 收尾时把记录写回来。
+
+    worker 持有 session.lock 直到收尾完成。正在运行时先标记 deleted 并请求停止,
+    等待它退出后由本函数统一清理;若等待超时则先删库,worker 的 finally 会再清一次。
+    """
+    existed = storage.get_session(session_id) is not None
+    with SESSIONS_LOCK:
+        session = SESSIONS.get(session_id)
+
+    if session is not None and session.lock.locked():
+        session.deleted = True
+        session.stop_event.set()
+        acquired = session.lock.acquire(timeout=5.0)
+        if acquired:
+            try:
+                should_cleanup = False
+                with SESSIONS_LOCK:
+                    # 若 worker 已清理并移除了自己,这里可能已是新会话或不存在,
+                    # 不能再删一次,否则会误删同 id 的新会话。
+                    if SESSIONS.get(session_id) is session:
+                        SESSIONS.pop(session_id, None)
+                        should_cleanup = True
+                if should_cleanup:
+                    storage.delete_session(session_id)
+            finally:
+                session.lock.release()
+            return existed
+        # 等待超时:先删库保证列表立刻消失;worker 退出时 finally 会再清 checkpoint
+        storage.delete_session(session_id)
+        return existed
+
+    with SESSIONS_LOCK:
+        if SESSIONS.get(session_id) is session:
+            SESSIONS.pop(session_id, None)
+    return storage.delete_session(session_id)
 
 
 @app.delete("/api/sessions/{session_id}")
 def delete_session(session_id: str):
-    """删除会话:清掉 sessions 记录与其 checkpoint 状态"""
-    with SESSIONS_LOCK:
-        SESSIONS.pop(session_id, None)
-    return {"ok": True, "existed": storage.delete_session(session_id)}
+    """删除会话:先通知正在运行的 worker 停止,再清掉记录与 checkpoint 状态"""
+    return {"ok": True, "existed": _delete_session_safely(session_id)}
 
 
 @app.post("/api/reset")
 def reset(req: SessionRequest):
     """等价于删除会话(旧前端按钮仍走这个接口)"""
     session_id = req.session_id.strip()
-    with SESSIONS_LOCK:
-        SESSIONS.pop(session_id, None)
-    storage.delete_session(session_id)
+    _delete_session_safely(session_id)
     return {"ok": True}
 
 
 @app.post("/api/stop")
 def stop(req: SessionRequest):
-    """停止当前运行:置位 stop_event,工作线程在下一个事件处退出并保留 checkpoint"""
+    """停止当前运行:置位 stop_event,工具会尽快中止并由 worker 收尾"""
     with SESSIONS_LOCK:
         session = SESSIONS.get(req.session_id.strip())
     if session:
@@ -338,24 +445,63 @@ def _stream_response(session_id: str, events: queue.Queue) -> StreamingResponse:
     return StreamingResponse(stream(), media_type="application/x-ndjson")
 
 
+def _error_stream(message: str) -> StreamingResponse:
+    return StreamingResponse(
+        iter(
+            [
+                json.dumps({"type": "error", "content": message}, ensure_ascii=False)
+                + "\n",
+                '{"type":"done"}\n',
+            ]
+        ),
+        media_type="application/x-ndjson",
+    )
+
+
+def _conflict_response() -> JSONResponse:
+    return JSONResponse(
+        status_code=409,
+        content={"error": "该会话正在后台运行，请先停止或等待完成"},
+    )
+
+
+def _spawn_worker_locked(
+    session: Session,
+    events: queue.Queue,
+    user_message: str | None,
+    message: str | None = None,
+) -> None:
+    """在已持有 session.lock 的前提下启动 worker;启动失败会释放锁。"""
+    session.stop_event.clear()
+    storage.touch_session(
+        session.session_id, message=message, status=storage.STATUS_RUNNING
+    )
+    thread = threading.Thread(
+        target=agent_worker, args=(session, events, user_message), daemon=True
+    )
+    try:
+        thread.start()
+    except Exception:
+        storage.touch_session(session.session_id, status=storage.STATUS_IDLE)
+        session.lock.release()
+        raise
+
+
 @app.post("/api/chat")
 def chat(req: ChatRequest):
     session_id, session = get_session(req.session_id.strip())
     message = req.message.strip()
     if not message:
-        return StreamingResponse(
-            iter(['{"type":"error","content":"消息不能为空"}\n', '{"type":"done"}\n']),
-            media_type="application/x-ndjson",
-        )
+        return _error_stream("消息不能为空")
 
-    # 落库:不存在则新建(标题取首条消息),存在则刷新 updated_at
-    storage.touch_session(session_id, message=message)
-
+    if not session.lock.acquire(blocking=False):
+        return _conflict_response()
     events: queue.Queue = queue.Queue()
-    thread = threading.Thread(
-        target=agent_worker, args=(session, events, message), daemon=True
-    )
-    thread.start()
+    try:
+        # 落库:不存在则新建(标题取首条消息),存在则刷新 updated_at
+        _spawn_worker_locked(session, events, message, message=message)
+    except Exception as err:
+        return _error_stream(f"{type(err).__name__}: {err}")
     return _stream_response(session_id, events)
 
 
@@ -364,18 +510,21 @@ def resume(req: SessionRequest):
     """从最后一个 checkpoint 继续被停止的运行(进程重启后仍可用)"""
     session_id = req.session_id.strip()
     if not session_id or not storage.has_thread(session_id):
-        return StreamingResponse(
-            iter(['{"type":"error","content":"会话不存在"}\n', '{"type":"done"}\n']),
-            media_type="application/x-ndjson",
-        )
+        return _error_stream("会话不存在")
     session_id, session = get_session(session_id)
-    storage.touch_session(session_id, status=storage.STATUS_STOPPED)
 
-    events: queue.Queue = queue.Queue()
-    thread = threading.Thread(
-        target=agent_worker, args=(session, events, None), daemon=True
-    )
-    thread.start()
+    if not session.lock.acquire(blocking=False):
+        return _conflict_response()
+    try:
+        if not has_pending_work(session_id):
+            session.lock.release()
+            return _error_stream("没有可恢复的中断点")
+        events: queue.Queue = queue.Queue()
+        _spawn_worker_locked(session, events, None)
+    except Exception as err:
+        if session.lock.locked():
+            session.lock.release()
+        return _error_stream(f"{type(err).__name__}: {err}")
     return _stream_response(session_id, events)
 
 

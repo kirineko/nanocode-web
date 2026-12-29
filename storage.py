@@ -24,9 +24,10 @@ os.makedirs(os.path.dirname(DB_PATH) or ".", exist_ok=True)
 
 TITLE_MAX = 60  # 列表里标题的最大字符数
 
-# 会话状态: idle=空闲(已回复完) / stopped=被停止(可从 checkpoint 继续)
+# 会话状态: idle=空闲(已回复完) / running=后台运行中 / stopped=有挂起任务可恢复
 STATUS_IDLE = "idle"
 STATUS_STOPPED = "stopped"
+STATUS_RUNNING = "running"
 
 
 def _connect(row_factory=None) -> sqlite3.Connection:
@@ -62,6 +63,12 @@ _conn.execute(
 )
 _conn.execute(
     "CREATE INDEX IF NOT EXISTS idx_sessions_updated_at ON sessions (updated_at DESC)"
+)
+# 进程启动时不存在任何运行中的 worker;上次异常退出遗留的 running 标记改为 stopped,
+# 由 checkpoint 的挂起任务状态决定是否真正可恢复。
+_conn.execute(
+    "UPDATE sessions SET status = ? WHERE status = ?",
+    (STATUS_STOPPED, STATUS_RUNNING),
 )
 _conn.commit()
 

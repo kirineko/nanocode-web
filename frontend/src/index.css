@@ -116,6 +116,10 @@ body {
   color: var(--red);
 }
 
+.session-meta .tag.running {
+  color: var(--accent);
+}
+
 .session-del {
   margin-left: auto;
   background: none;
@@ -374,6 +378,16 @@ body {
   border-color: var(--accent);
 }
 
+.tool-card.paused {
+  border-color: var(--amber, #d29922);
+}
+
+.tool-card.paused .tool-status,
+.tool-card.cancelled .tool-status {
+  color: var(--muted);
+  font-size: 11px;
+}
+
 .tool-header {
   display: flex;
   align-items: center;
@@ -529,4 +543,9 @@ body {
 
 .stop-btn:hover {
   filter: brightness(1.1);
+}
+
+.stop-btn:disabled {
+  opacity: 0.7;
+  cursor: wait;
 }

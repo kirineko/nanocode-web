@@ -7,6 +7,8 @@ export type ToolPart = {
   args: Record<string, unknown>;
   result?: string;
   running: boolean;
+  paused?: boolean;
+  cancelled?: boolean;
 };
 
 export type Part = TextPart | ToolPart;
@@ -31,9 +33,12 @@ export type SessionMeta = {
   created_at: number;
   /** Unix 秒 */
   updated_at: number;
-  /** idle=空闲, stopped=被停止(可从 checkpoint 继续) */
-  status: "idle" | "stopped";
+  /** idle=空闲, running=后台运行中, stopped=有挂起任务可恢复 */
+  status: "idle" | "running" | "stopped";
 };
 
 /** 单个会话详情:元数据 + 由 checkpoint 还原出的对话历史 */
-export type SessionDetail = SessionMeta & { turns: Turn[] };
+export type SessionDetail = SessionMeta & {
+  turns: Turn[];
+  can_resume: boolean;
+};

@@ -4,8 +4,13 @@ export type AgentEvent =
   | { type: "meta"; session_id: string; model: string; cwd: string }
   | { type: "token"; content: string }
   | { type: "tool_start"; id: string; name: string; args: Record<string, unknown> }
-  | { type: "tool_end"; id: string; result: string }
-  | { type: "stopped" }
+  | {
+      type: "tool_end";
+      id: string;
+      result: string;
+      cancelled?: boolean;
+    }
+  | { type: "stopped"; resumable?: boolean }
   | { type: "error"; content: string }
   | { type: "done" };
 
@@ -22,7 +27,16 @@ async function streamNdjson(
     body: JSON.stringify(body),
     signal,
   });
-  if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`);
+  if (!res.ok || !res.body) {
+    let message = `HTTP ${res.status}`;
+    try {
+      const data = (await res.json()) as { error?: string; detail?: string };
+      message = data.error || data.detail || message;
+    } catch {
+      // 忽略非 JSON 错误体
+    }
+    throw new Error(message);
+  }
 
   const reader = res.body.getReader();
   const decoder = new TextDecoder();

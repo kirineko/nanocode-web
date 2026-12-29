@@ -13,6 +13,8 @@ import { Markdown } from "./Markdown";
 import { ToolCard } from "./ToolCard";
 import type { Health, Part, SessionMeta, TextPart, ToolPart, Turn } from "./types";
 
+const CANCELLED_RESULT = "error: cancelled by user";
+
 /** 会话列表里的时间显示:今天只显示时分,更早显示月日 */
 function formatTime(seconds: number): string {
   const date = new Date(seconds * 1000);
@@ -22,11 +24,83 @@ function formatTime(seconds: number): string {
     : date.toLocaleDateString("zh-CN", { month: "2-digit", day: "2-digit" });
 }
 
+/** 把仍是 running / paused 的工具卡片标记为已取消(用于放弃暂停任务/发送新消息前清理) */
+function cancelRunningTurns(turns: Turn[]): Turn[] {
+  return turns.map((turn) => ({
+    ...turn,
+    parts: turn.parts.map((part) =>
+      part.kind === "tool" && (part.running || part.paused)
+        ? {
+            ...part,
+            running: false,
+            paused: false,
+            cancelled: true,
+            result: part.result ?? CANCELLED_RESULT,
+          }
+        : part,
+    ),
+  }));
+}
+
+function cancelRunningParts(parts: Part[]) {
+  for (const part of parts) {
+    if (part.kind === "tool" && (part.running || part.paused)) {
+      part.running = false;
+      part.paused = false;
+      part.cancelled = true;
+      if (part.result === undefined) part.result = CANCELLED_RESULT;
+    }
+  }
+}
+
+function pauseRunningParts(parts: Part[]) {
+  for (const part of parts) {
+    if (part.kind === "tool" && part.running) {
+      part.running = false;
+      part.paused = true;
+    }
+  }
+}
+
+function pauseRunningTurns(turns: Turn[]): Turn[] {
+  return turns.map((turn) => ({
+    ...turn,
+    parts: turn.parts.map((part) =>
+      part.kind === "tool" && part.running
+        ? { ...part, running: false, paused: true }
+        : part,
+    ),
+  }));
+}
+
+/** 恢复运行前把已暂停的卡片切回运行中,等待 tool_end 回填真实结果 */
+function resumePausedTurns(turns: Turn[]): Turn[] {
+  return turns.map((turn) => ({
+    ...turn,
+    parts: turn.parts.map((part) =>
+      part.kind === "tool" && part.paused
+        ? { ...part, running: true, paused: false }
+        : part,
+    ),
+  }));
+}
+
+function findToolPart(turns: Turn[], id: string): ToolPart | undefined {
+  for (const turn of turns) {
+    for (const part of turn.parts) {
+      if (part.kind === "tool" && part.id === id) return part;
+    }
+  }
+  return undefined;
+}
+
 export default function App() {
   const [turns, setTurns] = useState<Turn[]>([]);
   const [input, setInput] = useState("");
   const [streaming, setStreaming] = useState(false);
+  const [stopping, setStopping] = useState(false);
   const [canResume, setCanResume] = useState(false);
+  const [remoteRunning, setRemoteRunning] = useState(false);
   const [health, setHealth] = useState<Health | null>(null);
   const [banner, setBanner] = useState<string | null>(null);
   const [sessions, setSessions] = useState<SessionMeta[]>([]);
@@ -40,6 +114,17 @@ export default function App() {
   turnsRef.current = turns;
   sessionIdRef.current = sessionId;
 
+  const applyTurns = (next: Turn[]) => {
+    turnsRef.current = next;
+    setTurns(next);
+  };
+
+  const refreshSessions = async () => {
+    await fetchSessions()
+      .then(setSessions)
+      .catch(() => {});
+  };
+
   useEffect(() => {
     fetchHealth()
       .then(setHealth)
@@ -51,17 +136,57 @@ export default function App() {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [turns]);
 
-  const refreshSessions = async () => {
-    await fetchSessions()
-      .then(setSessions)
-      .catch(() => {});
+  // 打开的历史会话仍在后台运行时,轮询同步进度,结束后自动对齐完整历史
+  useEffect(() => {
+    if (!remoteRunning || !sessionId) return;
+    const timer = window.setInterval(() => {
+      const id = sessionIdRef.current;
+      if (!id) return;
+      fetchSession(id)
+        .then((detail) => {
+          if (sessionIdRef.current !== id) return;
+          applyTurns(detail.turns);
+          if (detail.status !== "running") {
+            setRemoteRunning(false);
+            setCanResume(detail.can_resume);
+            setBanner(null);
+            void refreshSessions();
+          }
+        })
+        .catch(() => {});
+    }, 1500);
+    return () => window.clearInterval(timer);
+  }, [remoteRunning, sessionId]);
+
+  // 侧栏里有后台运行的会话时,定时刷新列表状态
+  useEffect(() => {
+    if (streaming || !sessions.some((s) => s.status === "running")) return;
+    const timer = window.setInterval(() => void refreshSessions(), 2500);
+    return () => window.clearInterval(timer);
+  }, [sessions, streaming]);
+
+  /** 流结束后从 checkpoint 对齐真实历史与可恢复状态 */
+  const syncActiveSession = async (expectedId: string) => {
+    if (!expectedId || sessionIdRef.current !== expectedId) return;
+    try {
+      const detail = await fetchSession(expectedId);
+      if (sessionIdRef.current !== expectedId) return;
+      applyTurns(detail.turns);
+      setCanResume(detail.can_resume);
+      setRemoteRunning(detail.status === "running");
+    } catch {
+      // 会话可能已被删除或网络异常,保留当前界面内容
+    }
   };
 
   /** 事件流 -> 助手回合 parts 的增量应用 */
   const eventHandler = (parts: Part[]) => {
     const commit = () => {
       const prev = turnsRef.current;
-      setTurns([...prev.slice(0, -1), { role: "assistant", parts: [...parts] }]);
+      applyTurns([
+        ...prev.slice(0, -1),
+        { role: "assistant", parts: [...parts] },
+      ]);
     };
     return (event: AgentEvent) => {
       switch (event.type) {
@@ -78,30 +203,67 @@ export default function App() {
           commit();
           break;
         }
-        case "tool_start":
-          parts.push({
-            kind: "tool",
-            id: event.id,
-            name: event.name,
-            args: event.args,
-            running: true,
-          });
-          commit();
-          break;
-        case "tool_end": {
-          const tool = parts.find(
+        case "tool_start": {
+          let tool = parts.find(
             (p): p is ToolPart => p.kind === "tool" && p.id === event.id,
           );
+          // resume 可能重放已有工具调用:按 id 去重,更新原卡片而不是新建
+          if (!tool) tool = findToolPart(turnsRef.current, event.id);
+          if (tool) {
+            tool.name = event.name;
+            tool.args = event.args;
+            tool.running = true;
+            tool.paused = false;
+            tool.cancelled = false;
+            delete tool.result;
+          } else {
+            tool = {
+              kind: "tool",
+              id: event.id,
+              name: event.name,
+              args: event.args,
+              running: true,
+            };
+            parts.push(tool);
+          }
+          commit();
+          break;
+        }
+        case "tool_end": {
+          let tool = parts.find(
+            (p): p is ToolPart => p.kind === "tool" && p.id === event.id,
+          );
+          if (!tool) tool = findToolPart(turnsRef.current, event.id);
           if (tool) {
             tool.result = event.result;
             tool.running = false;
+            tool.paused = false;
+            tool.cancelled = Boolean(
+              event.cancelled || event.result === CANCELLED_RESULT,
+            );
             commit();
           }
           break;
         }
-        case "stopped":
-          setCanResume(true);
+        case "stopped": {
+          if (event.resumable) {
+            pauseRunningParts(parts);
+            const prev = pauseRunningTurns(turnsRef.current);
+            applyTurns([
+              ...prev.slice(0, -1),
+              { role: "assistant", parts: [...parts] },
+            ]);
+          } else {
+            cancelRunningParts(parts);
+            const prev = cancelRunningTurns(turnsRef.current);
+            applyTurns([
+              ...prev.slice(0, -1),
+              { role: "assistant", parts: [...parts] },
+            ]);
+          }
+          if (event.resumable !== undefined) setCanResume(event.resumable);
           break;
+        }
         case "error":
           setBanner(event.content);
           break;
@@ -113,15 +275,24 @@ export default function App() {
 
   const send = async () => {
     const message = input.trim();
-    if (!message || streaming) return;
+    if (!message || streaming || remoteRunning) return;
+    if (
+      canResume &&
+      !window.confirm("仍有未完成的中断点，放弃它并发送新消息？")
+    ) {
+      return;
+    }
     setInput("");
     setBanner(null);
     setCanResume(false);
+    setStopping(false);
     setStreaming(true);
 
-    // 追加用户消息 + 空的助手回合
-    setTurns([
-      ...turnsRef.current,
+    // 清理上一轮可能残留的 running 卡片,追加用户消息 + 空的助手回合
+    const before = turnsRef.current;
+    const cleaned = cancelRunningTurns(turnsRef.current);
+    applyTurns([
+      ...cleaned,
       { role: "user", parts: [{ kind: "text", text: message }] },
       { role: "assistant", parts: [] },
     ]);
@@ -130,63 +301,119 @@ export default function App() {
     const abort = new AbortController();
     abortRef.current = abort;
 
+    // 一个事件都没收到 = 请求根本没被受理(如 409 该会话正在后台运行)
+    let gotEvent = false;
+    const handle = eventHandler(parts);
     try {
       await chatStream(
         message,
         sessionIdRef.current,
-        eventHandler(parts),
+        (event) => {
+          gotEvent = true;
+          handle(event);
+        },
         abort.signal,
       );
     } catch (err) {
       if ((err as Error).name !== "AbortError") {
         setBanner(`请求失败: ${(err as Error).message}`);
+        if (!gotEvent) {
+          // 回滚乐观追加的回合,并把输入还给用户,避免白打一遍字
+          applyTurns(before);
+          setInput((cur) => cur || message);
+        }
       }
     } finally {
-      abortRef.current = null;
-      setStreaming(false);
-      // 新会话落库 / updated_at 变化 / status 变化,刷新列表
-      void refreshSessions();
+      // 若用户已切到新会话并发了新请求,不要覆盖新请求的状态
+      if (abortRef.current === abort) {
+        abortRef.current = null;
+        setStreaming(false);
+        setStopping(false);
+        // 新会话落库 / updated_at 变化 / 完整历史与可恢复状态对齐
+        await syncActiveSession(sessionIdRef.current);
+        void refreshSessions();
+      }
     }
   };
 
   /** 从 checkpoint 恢复被停止的运行 */
   const resume = async () => {
-    if (streaming || !canResume) return;
+    if (streaming || remoteRunning || !canResume) return;
+    const id = sessionIdRef.current;
+    if (!id) return;
     setBanner(null);
     setCanResume(false);
+    setStopping(false);
     setStreaming(true);
-    setTurns([...turnsRef.current, { role: "assistant", parts: [] }]);
+
+    try {
+      // 继续前先用 checkpoint 的真实历史对齐(补齐半截回答、避免重复卡片)
+      const detail = await fetchSession(id);
+      if (sessionIdRef.current !== id) return;
+      if (!detail.can_resume) {
+        applyTurns(detail.turns);
+        setCanResume(false);
+        setStreaming(false);
+        setBanner("没有可恢复的中断点");
+        return;
+      }
+      applyTurns([
+        ...resumePausedTurns(detail.turns),
+        { role: "assistant", parts: [] },
+      ]);
+    } catch (err) {
+      setStreaming(false);
+      setBanner(`恢复失败: ${(err as Error).message}`);
+      return;
+    }
 
     const parts: Part[] = [];
     const abort = new AbortController();
     abortRef.current = abort;
 
     try {
-      await resumeStream(sessionIdRef.current, eventHandler(parts), abort.signal);
+      await resumeStream(id, eventHandler(parts), abort.signal);
     } catch (err) {
       if ((err as Error).name !== "AbortError") {
         setBanner(`恢复失败: ${(err as Error).message}`);
       }
     } finally {
-      abortRef.current = null;
-      setStreaming(false);
-      void refreshSessions();
+      if (abortRef.current === abort) {
+        abortRef.current = null;
+        setStreaming(false);
+        setStopping(false);
+        await syncActiveSession(id);
+        void refreshSessions();
+      }
     }
   };
 
   const stop = async () => {
-    // 不中断前端 fetch:等后端发出 stopped/done 事件自然收尾
-    await stopRun(sessionIdRef.current).catch(() => {});
+    if (stopping) return;
+    setStopping(true);
+    try {
+      await stopRun(sessionIdRef.current);
+    } catch (err) {
+      setStopping(false);
+      setBanner(`停止失败: ${(err as Error).message}`);
+    }
   };
 
-  /** 开启全新会话(首次发消息时才在 SQLite 里建记录) */
-  const newSession = () => {
+  /** 开启全新会话:先让后台停止,再断开前端流 */
+  const newSession = async () => {
+    const id = sessionIdRef.current;
+    if (id) {
+      await stopRun(id).catch(() => {});
+    }
     abortRef.current?.abort();
     setSessionId("");
     sessionIdRef.current = "";
-    setTurns([]);
+    applyTurns([]);
     setBanner(null);
     setCanResume(false);
+    setStopping(false);
+    setStreaming(false);
+    setRemoteRunning(false);
   };
 
   /** 从 SQLite 加载历史会话 */
@@ -197,8 +424,13 @@ export default function App() {
       const detail = await fetchSession(id);
       setSessionId(detail.session_id);
       sessionIdRef.current = detail.session_id;
-      setTurns(detail.turns);
-      setCanResume(detail.status === "stopped");
+      applyTurns(detail.turns);
+      setCanResume(detail.can_resume);
+      setStopping(false);
+      setRemoteRunning(detail.status === "running");
+      if (detail.status === "running") {
+        setBanner("该会话正在后台运行，完成后会自动刷新历史。");
+      }
     } catch (err) {
       setBanner(`加载会话失败: ${(err as Error).message}`);
       void refreshSessions();
@@ -208,14 +440,14 @@ export default function App() {
   const removeSession = async (id: string) => {
     if (streaming) return;
     await deleteSession(id).catch(() => {});
-    if (id === sessionIdRef.current) newSession();
+    if (id === sessionIdRef.current) void newSession();
     void refreshSessions();
   };
 
   return (
     <div className="app">
       <aside className="sidebar">
-        <button className="new-chat-btn" onClick={newSession} disabled={streaming}>
+        <button className="new-chat-btn" onClick={() => void newSession()}>
           ＋ 新会话
         </button>
         <div className="session-list">
@@ -229,7 +461,10 @@ export default function App() {
               <div className="session-title">{s.title || "新会话"}</div>
               <div className="session-meta">
                 <span>{formatTime(s.updated_at)}</span>
-                {s.status === "stopped" && <span className="tag">已停止</span>}
+                {s.status === "running" && (
+                  <span className="tag running">运行中</span>
+                )}
+                {s.status === "stopped" && <span className="tag">待恢复</span>}
                 <button
                   className="session-del"
                   title="删除会话"
@@ -290,9 +525,9 @@ export default function App() {
               )}
             </div>
           ))}
-          {canResume && !streaming && (
+          {canResume && !streaming && !remoteRunning && (
             <div className="resume-hint">
-              运行已停止,状态已保存。
+              检测到上次运行有未完成的步骤,可从检查点继续。
               <button className="resume-btn" onClick={() => void resume()}>
                 ▶ 继续运行
               </button>
@@ -312,19 +547,27 @@ export default function App() {
                 void send();
               }
             }}
-            placeholder="输入消息,Enter 发送,Shift+Enter 换行"
+            placeholder={
+              remoteRunning
+                ? "该会话正在后台运行…"
+                : "输入消息,Enter 发送,Shift+Enter 换行"
+            }
             rows={2}
-            disabled={streaming}
+            disabled={streaming || remoteRunning}
           />
           {streaming ? (
-            <button className="stop-btn" onClick={() => void stop()}>
-              ■ 停止
+            <button
+              className="stop-btn"
+              onClick={() => void stop()}
+              disabled={stopping}
+            >
+              {stopping ? "正在停止…" : "■ 停止"}
             </button>
           ) : (
             <button
               className="send-btn"
               onClick={() => void send()}
-              disabled={!input.trim()}
+              disabled={!input.trim() || remoteRunning}
             >
               发送
             </button>
