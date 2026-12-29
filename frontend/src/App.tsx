@@ -5,6 +5,7 @@ import {
   chatStream,
   compactStream,
   deleteSession,
+  fetchConfig,
   fetchHealth,
   fetchSession,
   fetchSessions,
@@ -17,6 +18,7 @@ import {
 import type { AgentEvent } from "./api";
 import { ApprovalModal } from "./ApprovalModal";
 import { ApprovalToggle } from "./ApprovalToggle";
+import { ConfigPanel } from "./ConfigPanel";
 import { ContextBar } from "./ContextBar";
 import { JobsDrawer } from "./JobsDrawer";
 import { Logo } from "./Logo";
@@ -27,6 +29,7 @@ import { WorkspacePicker } from "./WorkspacePicker";
 import type {
   ApprovalRequest,
   CompactionInfo,
+  ConfigView,
   ContextUsage,
   Health,
   Part,
@@ -298,6 +301,9 @@ export default function App() {
   // 后台任务(服务)抽屉:开关 + 角标计数(总数/运行中)
   const [showJobs, setShowJobs] = useState(false);
   const [jobCounts, setJobCounts] = useState({ total: 0, running: 0 });
+  // 运行配置(API Key 是否就绪 / 来源):侧栏「配置」面板维护
+  const [config, setConfig] = useState<ConfigView | null>(null);
+  const [showConfig, setShowConfig] = useState(false);
 
   const sessionIdRef = useRef("");
   const turnsRef = useRef<Turn[]>([]);
@@ -352,6 +358,9 @@ export default function App() {
         setWorkspacePath((cur) => cur || value.cwd);
       })
       .catch(() => setBanner("无法连接后端服务"));
+    fetchConfig()
+      .then(setConfig)
+      .catch(() => {});
     void refreshSessions();
   }, []);
 
@@ -1148,6 +1157,13 @@ export default function App() {
               );
             })}
         </div>
+
+        <ConfigPanel
+          config={config}
+          open={showConfig}
+          onToggle={() => setShowConfig((v) => !v)}
+          onChange={setConfig}
+        />
       </aside>
 
       <div className="main">
@@ -1155,13 +1171,16 @@ export default function App() {
           <div className="header-title">
             <span className="brand">
               <Logo size={22} />
-              <span className="brand-name">graph code</span>
+              <span className="brand-name">graphcode</span>
             </span>
-            {health && (
-              <span className="badge" title={health.model}>
-                {health.model}
-                {!health.has_api_key && <em className="warn"> · 缺少 API Key</em>}
-              </span>
+            {config && !config.api_key_set && (
+              <button
+                className="key-missing"
+                onClick={() => setShowConfig(true)}
+                title="在左侧「配置」面板填写 DeepSeek API Key,或设置环境变量 DEEPSEEK_API_KEY"
+              >
+                ⚠ 缺少 API Key
+              </button>
             )}
           </div>
           <div className="header-right">

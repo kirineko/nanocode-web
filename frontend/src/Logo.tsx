@@ -1,5 +1,5 @@
 /**
- * graph code 的品牌标识:一个圆角方块里的三节点循环图
+ * graphcode 的品牌标识:一个圆角方块里的三节点循环图
  * (两条实线 + 一条虚线),对应项目本身的 LangGraph 结构 llm_call ⇄ tool_node。
  * 与 frontend/public/favicon.svg 是同一套图形,只是尺寸可调。
  */
@@ -11,7 +11,7 @@ export function Logo({ size = 22 }: { size?: number }) {
       height={size}
       viewBox="0 0 32 32"
       role="img"
-      aria-label="graph code"
+      aria-label="graphcode"
     >
       <defs>
         <linearGradient

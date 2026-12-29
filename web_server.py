@@ -18,7 +18,8 @@
   error      {"type":"error","content"}
   done       {"type":"done"}
 
-持久化: 基于 SQLite(storage.py 中的 SqliteSaver),数据文件默认 .data/nanocode.db。
+持久化: 基于 SQLite(storage.py 中的 SqliteSaver),数据文件默认 ~/.graphcode/graphcode.db
+(可用 GRAPHCODE_DB 覆盖;旧位置的库会在启动时自动搬过去)。
   - checkpoint 保存每个 session(即 thread_id)的消息历史与中断点,进程重启后可续聊/续跑
   - sessions 表保存会话列表(标题、时间、状态)
 停止/恢复: /api/stop 暂停当前运行(通过 LangGraph interrupt 保存挂起点,正在执行的工具进程会被中止,
@@ -47,6 +48,12 @@ worker 启动时把它设进 agent 的 ContextVar,bash/read/write/edit/grep/glob
   GET    /api/jobs/{id}/logs?lines=   -> {"ok","job","logs"}       # 最近输出
   DELETE /api/jobs/{id}               -> {"ok"}                    # 移除(在跑的会先停)
 前端顶栏「▶ 服务」按钮打开右侧抽屉管理;删除会话时会一并停掉该会话的 job。
+配置(API Key): config.py 持久化在 ~/.graphcode/config.json(权限 600),优先级 本地保存 >
+环境变量 DEEPSEEK_API_KEY。
+  GET    /api/config                  -> 配置概览(是否就绪、来源 saved/env/none、脱敏提示)
+  POST   /api/config/api-key          -> {"api_key"} 先用 GET /models 校验再保存
+  DELETE /api/config/api-key          -> 清除本地保存的 key(回退到环境变量)
+  POST   /api/config/detect           -> 检测环境变量 DEEPSEEK_API_KEY 是否存在
 
 会话列表接口:
   GET    /api/sessions              -> {"sessions":[{session_id,title,created_at,updated_at,status}]}
@@ -82,6 +89,7 @@ from langgraph.types import Command
 from pydantic import BaseModel, Field
 
 import agent
+import config
 import jobs
 import storage
 
@@ -115,7 +123,7 @@ def validate_images(images: list[str]) -> str | None:
     return None
 
 
-app = FastAPI(title="graph code Web")
+app = FastAPI(title="graphcode Web")
 
 # vite dev server (5173) 等本地前端跨域调试用;生产走同域/代理
 app.add_middleware(
@@ -547,6 +555,8 @@ def agent_worker(
         events.put({"type": "error", "content": f"{type(err).__name__}: {err}"})
     finally:
         agent.reset_stop_event(token)
+        # 每轮结束清掉该会话较早的 checkpoint(每步都存整份状态,留着会涨到几 GB)
+        storage.prune_checkpoints(session.session_id)
         agent.reset_approval_switch(switch_token)
         agent.reset_reasoning_effort(effort_token)
         agent.reset_workspace(workspace_token)
@@ -630,13 +640,82 @@ class JobStartRequest(BaseModel):
     name: str = Field(default="", max_length=100)
 
 
+class ApiKeyRequest(BaseModel):
+    api_key: str = Field(min_length=1, max_length=400)
+
+
 @app.get("/api/health")
 def health():
     return {
         "ok": True,
         "model": agent.MODEL,
         "cwd": agent.DEFAULT_CWD,
-        "has_api_key": bool(os.environ.get("DEEPSEEK_API_KEY")),
+        # 网页端配置面板保存的 key 优先,其次环境变量 DEEPSEEK_API_KEY
+        "has_api_key": bool(config.effective_api_key()),
+        "api_key_source": config.api_key_source(),
+    }
+
+
+def config_view() -> dict:
+    """配置概览:key 是否就绪、来自哪里、脱敏后的样子(绝不返回明文)"""
+    key = config.effective_api_key()
+    return {
+        "model": agent.MODEL,
+        "api_base": config.api_base(),
+        "api_key_set": bool(key),
+        "api_key_source": config.api_key_source(),  # saved / env / none
+        "api_key_hint": config.mask_api_key(key),
+        "env_key_set": bool(config.env_api_key()),
+        "env_key_hint": config.mask_api_key(config.env_api_key()),
+        "saved_key_set": bool(config.saved_api_key()),
+        "saved_key_hint": config.mask_api_key(config.saved_api_key()),
+        "config_path": config.CONFIG_PATH,
+    }
+
+
+@app.get("/api/config")
+def get_config():
+    """读取当前配置(API Key 是否就绪 / 来源 / 脱敏提示)"""
+    return config_view()
+
+
+@app.post("/api/config/api-key")
+def set_api_key(req: ApiKeyRequest):
+    """保存用户输入的 API Key:先调 DeepSeek /models 校验,无效则拒绝保存。
+
+    校验时网络不通(无法判断)则照样保存,但返回 warning 提示用户。
+    """
+    key = req.api_key.strip()
+    if not key:
+        return {"ok": False, "error": "API Key 不能为空"}
+    verdict, message = config.verify_api_key(key)
+    if verdict is False:
+        return {"ok": False, "error": message}
+    config.set_api_key(key)
+    return {
+        "ok": True,
+        "config": config_view(),
+        "warning": "" if verdict else message,
+    }
+
+
+@app.delete("/api/config/api-key")
+def delete_api_key():
+    """清除网页端保存的 API Key(环境变量里的仍然生效)"""
+    config.clear_api_key()
+    return {"ok": True, "config": config_view()}
+
+
+@app.post("/api/config/detect")
+def detect_env_key():
+    """检测环境变量 DEEPSEEK_API_KEY(返回是否检测到、脱敏提示、当前生效来源)"""
+    env_key = config.env_api_key()
+    return {
+        "ok": True,
+        "detected": bool(env_key),
+        "hint": config.mask_api_key(env_key),
+        "env_key_name": config.ENV_KEY,
+        "config": config_view(),
     }
 
 

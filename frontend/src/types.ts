@@ -42,6 +42,22 @@ export type Health = {
   model: string;
   cwd: string;
   has_api_key: boolean;
+  /** API Key 来自: saved(本地保存) / env(环境变量) / none */
+  api_key_source?: "saved" | "env" | "none";
+};
+
+/** 配置概览(/api/config):只给脱敏后的提示,不含明文 key */
+export type ConfigView = {
+  model: string;
+  api_base: string;
+  api_key_set: boolean;
+  api_key_source: "saved" | "env" | "none";
+  api_key_hint: string;
+  env_key_set: boolean;
+  env_key_hint: string;
+  saved_key_set: boolean;
+  saved_key_hint: string;
+  config_path: string;
 };
 
 /** 会话列表项(来自 SQLite sessions 表) */

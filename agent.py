@@ -26,11 +26,44 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import REMOVE_ALL_MESSAGES, add_messages
 from langgraph.types import Command, interrupt
 
+import config
 import jobs
+import storage
 from storage import checkpointer
 
 MODEL = "deepseek-flash"
-model = init_chat_model(MODEL)
+
+# 模型客户端按「当前生效的 API Key」延迟构造并缓存:key 来自 config.effective_api_key()
+# (网页端配置面板保存的值优先,其次环境变量 DEEPSEEK_API_KEY)。这样在网页端换 key
+# 立刻生效,不用重启服务;同一个 key 仍然复用同一个客户端实例。
+_models: dict[tuple[str, str, int | None], Any] = {}
+_models_lock = threading.Lock()
+
+
+def chat_model(max_tokens: int | None = None):
+    """按当前生效的 API Key 取聊天模型(同 key/base 复用缓存)"""
+    key = config.effective_api_key()
+    if not key:
+        raise RuntimeError(
+            "未配置 DeepSeek API Key:请在左侧「配置」面板填写,"
+            f"或设置环境变量 {config.ENV_KEY}"
+        )
+    cache_key = (key, config.api_base(), max_tokens)
+    with _models_lock:
+        cached = _models.get(cache_key)
+        if cached is None:
+            kwargs: dict[str, Any] = {
+                "api_key": key,
+                "api_base": f"{config.api_base()}/v1",
+            }
+            if max_tokens is not None:
+                kwargs["max_tokens"] = max_tokens
+            cached = init_chat_model(MODEL, **kwargs)
+            # key 变了以后旧实例不会被命中,这里顺手清掉,免得缓存无限增长
+            for stale in [k for k in _models if k[0] != key]:
+                _models.pop(stale, None)
+            _models[cache_key] = cached
+        return cached
 
 # 思考强度(DeepSeek reasoning_effort):none 关闭思考,low/high/max 打开思考并控制力度
 REASONING_EFFORTS = ("none", "low", "high", "max")
@@ -61,7 +94,7 @@ WEB_RETRY_BACKOFF = 1.5  # 重试退避基数(秒),第 n 次重试等 WEB_RETRY_
 # 当前 worker 的停止信号。ContextVar 按线程隔离,web 端每次运行设置,
 # 工具执行期间轮询它,从而实现真正的取消;CLI 不设置(始终为 None)。
 _stop_event: contextvars.ContextVar[threading.Event | None] = contextvars.ContextVar(
-    "nanocode_stop_event", default=None
+    "graphcode_stop_event", default=None
 )
 CANCELLED_TOOL_RESULT = "error: cancelled by user"
 
@@ -87,7 +120,7 @@ class ApprovalSwitch:
 
 # None = 没有显式设置开关(CLI 场景),此时默认需要审批
 _approval_switch: contextvars.ContextVar[ApprovalSwitch | None] = (
-    contextvars.ContextVar("nanocode_approval_switch", default=None)
+    contextvars.ContextVar("graphcode_approval_switch", default=None)
 )
 
 
@@ -106,7 +139,7 @@ def is_cancelled() -> bool:
 
 # 本次运行的思考强度,按 worker 线程隔离(CLI 不设置,用默认值)
 _reasoning_effort: contextvars.ContextVar[str] = contextvars.ContextVar(
-    "nanocode_reasoning_effort", default=DEFAULT_REASONING_EFFORT
+    "graphcode_reasoning_effort", default=DEFAULT_REASONING_EFFORT
 )
 
 
@@ -141,7 +174,7 @@ def is_approval_required() -> bool:
 
 # 当前工作区:按 worker 线程隔离,web 端每次运行按会话设置;CLI 不设置,用默认工作区
 _workspace: contextvars.ContextVar[str] = contextvars.ContextVar(
-    "nanocode_workspace", default=""
+    "graphcode_workspace", default=""
 )
 
 
@@ -537,11 +570,8 @@ def glob(pattern: str, path: str = ".") -> str:
 
 # 联网工具(web_search / web_fetch):走 DeepSeek 工具 API
 def _api_base() -> str:
-    """DeepSeek API 根地址。复用模型客户端的 DEEPSEEK_API_BASE(默认带 /v1,这里去掉)。"""
-    base = (os.environ.get("DEEPSEEK_API_BASE") or "https://api.deepseek.com").rstrip("/")
-    if base.endswith("/v1"):
-        base = base[: -len("/v1")]
-    return base
+    """DeepSeek API 根地址(与模型客户端同源,见 config.api_base)"""
+    return config.api_base()
 
 
 def _sleep_interruptible(seconds: float) -> bool:
@@ -576,9 +606,9 @@ def _tool_api_post(path: str, payload: dict[str, Any]) -> tuple[dict[str, Any] |
     请求放在后台线程里执行,主线程轮询停止信号,这样用户点停止时能立刻返回,
     不用等整次 HTTP 请求超时;408/429/5xx 按文档建议退避重试(接口只读,重试安全)。
     """
-    api_key = os.environ.get("DEEPSEEK_API_KEY")
+    api_key = config.effective_api_key()
     if not api_key:
-        return None, "error: DEEPSEEK_API_KEY is not set"
+        return None, "error: DeepSeek API Key is not configured"
     url = f"{_api_base()}{path}"
     headers = {
         "Authorization": f"Bearer {api_key}",
@@ -842,7 +872,11 @@ tools = [
     job_stop,
 ]
 tools_by_name = {tool.name: tool for tool in tools}
-model_with_tools = model.bind_tools(tools)
+
+
+def model_with_tools():
+    """当前生效 key 对应的、已绑定工具集的模型(每次运行取一次,换 key 即可生效)"""
+    return chat_model().bind_tools(tools)
 
 
 def model_for_effort(effort: str):
@@ -851,9 +885,10 @@ def model_for_effort(effort: str):
     默认强度直接用 model_with_tools(不传 reasoning_effort 就是 DeepSeek 的默认
     行为,和显式传 high 等价);其余强度临时绑定 reasoning_effort 参数。
     """
+    bound = model_with_tools()
     if effort in REASONING_EFFORTS and effort != DEFAULT_REASONING_EFFORT:
-        return model_with_tools.bind(reasoning_effort=effort)
-    return model_with_tools
+        return bound.bind(reasoning_effort=effort)
+    return bound
 
 
 # 2. State定义
@@ -1058,7 +1093,9 @@ Concrete remaining steps to finish the task.
 
 Output only the summary, with no preamble or closing remarks."""
 
-summary_model = init_chat_model(MODEL, max_tokens=SUMMARY_MAX_TOKENS)
+def summary_model():
+    """摘要用的模型(独立 max_tokens;同样跟随当前生效的 API Key)"""
+    return chat_model(max_tokens=SUMMARY_MAX_TOKENS)
 
 
 def render_for_summary(messages: list[AnyMessage]) -> str:
@@ -1116,7 +1153,7 @@ def summarize(
     prompt = [SystemMessage(content=SUMMARY_PROMPT), HumanMessage(content="\n\n".join(parts))]
 
     # 摘要是一次较长的模型调用:自己消费流式 chunk 以便随时响应停止
-    stream = summary_model.stream(prompt)
+    stream = summary_model().stream(prompt)
     full: Any = None
     try:
         for chunk in stream:
@@ -1243,11 +1280,26 @@ def ensure_tool_results(messages: list[AnyMessage]) -> list[AnyMessage]:
     return repaired
 
 
-def llm_call(state: dict):
+def prune_own_checkpoints(config: RunnableConfig | None) -> None:
+    """顺手清掉本会话较早的 checkpoint(每步都存整份状态,一轮 200 步能写出几百 MB)。
+
+    放在 llm_call 里做:一轮里每一步都会经过这里,所以运行中途也不会堆起来。
+    只保留最近若干个,当前正在用的那个是最新的,不会被删掉。
+    """
+    try:
+        thread_id = ((config or {}).get("configurable") or {}).get("thread_id")
+        if thread_id:
+            storage.prune_checkpoints(str(thread_id))
+    except Exception:
+        pass  # 清理只是省空间,失败不影响对话
+
+
+def llm_call(state: dict, config: RunnableConfig | None = None):
     """LLM decides whether to call a tool or not"""
 
     last = state["messages"][-1]
     llm_calls = 1 if isinstance(last, HumanMessage) else state.get("llm_calls", 0) + 1
+    prune_own_checkpoints(config)
 
     # 已请求暂停:在此 interrupt,当前节点不产生结果;resume 时从这里重新调用模型
     if is_cancelled():
@@ -1463,7 +1515,7 @@ agent_builder.add_edge("limit_node", END)
 
 # Compile the agent
 # checkpointer 来自 storage.checkpointer: SqliteSaver,按 thread_id 把每步状态写入
-# SQLite(.data/nanocode.db),进程重启后历史与中断点仍在,支持中断后续跑
+# SQLite(~/.graphcode/graphcode.db),进程重启后历史与中断点仍在,支持中断后续跑
 agent = agent_builder.compile(checkpointer=checkpointer)
 
 
@@ -1524,7 +1576,7 @@ def ask_approval(request: dict) -> str:
 
 
 def main():
-    print(f"graph code | {MODEL} | {workspace()}")
+    print(f"graphcode | {MODEL} | {workspace()}")
     # 历史由 checkpointer 管理,每轮只传新增的用户消息;
     # /c 通过切换 thread_id 开启全新会话
     thread_no = 0

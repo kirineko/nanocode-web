@@ -1,5 +1,5 @@
 [project]
-name = "nanocode"
+name = "graphcode"
 version = "0.1.0"
 description = "Minimal coding agent (LangGraph + LangChain) with a FastAPI web UI"
 requires-python = ">=3.11"

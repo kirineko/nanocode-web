@@ -1,4 +1,4 @@
-# graph code
+# graphcode
 
 极简编码 Agent:LangGraph Agent Loop(`agent.py`)+ FastAPI 流式服务(`web_server.py`)+ Vite/React 前端(`frontend/`),会话与历史由 SQLite 持久化(`storage.py`)。
 
@@ -85,7 +85,26 @@ storage.py (SQLite)
 
 ## 持久化
 
-单个 SQLite 文件,默认 `.data/nanocode.db`(可用 `NANOCODE_DB` 环境变量指定):
+单个 SQLite 文件,默认 `~/.graphcode/graphcode.db`(`GRAPHCODE_DB` 环境变量可指定别的路径)。
+用户数据统一放在 `~/.graphcode/` 下,跟项目目录解耦:
+
+```
+~/.graphcode/
+├─ config.json      # DeepSeek API Key(权限 600;见「配置」章节)
+├─ graphcode.db     # LangGraph checkpoint + 会话列表
+├─ graphcode.db-wal # SQLite WAL 附属文件
+└─ graphcode.db-shm
+```
+
+这样重新 clone 仓库、切换工作区、清理项目目录都不会丢会话历史;`git status` 里也不会
+冒出数据文件。目录权限 700、库文件 600。
+
+老版本的库会在启动时自动搬过来(连 `-wal` / `-shm` 一起;同盘 rename 是瞬间的,几 GB
+也不用等):`~/.graph_code/nanocode.db`(品牌统一前的旧数据目录)、更早的
+`.data/nanocode.db`(项目目录里)。搬完后旧位置就空了,**空的旧目录会被删掉**
+(`~/.graph_code/`、项目里的 `.data/`),不会新旧两套路径都留着;旧目录里如果还有别的文件
+(比如手工放的 `config.json`),目录保留不动,只迁移数据库本身。如果旧版服务还在运行,
+请重启它以切换到新位置。
 
 | 表 | 用途 |
 |---|---|
@@ -98,6 +117,25 @@ storage.py (SQLite)
 - `reasoning_effort` 为会话级思考强度(`none` / `low` / `high` / `max`,默认 `high`,同样自动补列)
 - `workspace` 为会话级工作区(绝对路径,空串 = 默认工作区;同样自动补列)
 - 重启 uvicorn 后历史、会话列表、待恢复的中断点都还在
+
+### checkpoint 清理(为什么库不会涨到几 GB)
+
+LangGraph 的 `SqliteSaver` 每走一步(superstep)就把**整份状态**(全部消息)写成一个新的
+`checkpoints` 行。所以历史越长、步数越多,占用是平方级增长:一个 1600 条消息、跑了两千
+多步的会话留了两千多份快照,光它自己就占了 3GB —— 而这些老快照永远不会被读(我们只用
+「最新状态」和「最新挂起点」)。
+
+`storage.prune_checkpoints(keep=KEEP_CHECKPOINTS=10)` 每个会话只保留最近 10 个
+checkpoint(连同它们的 `writes` 记录),删掉的都是不会再被读的旧快照:
+
+- 每轮对话结束(`web_server.agent_worker` 的 finally)对本会话做一次;
+- 进程启动时对所有会话做一次,顺手 `VACUUM` 把腾出来的页还给文件系统
+  (`storage.reclaim_space`,只在空闲页超过 32MB 时才做);
+- 新建库会设 `auto_vacuum=INCREMENTAL`,以后删数据能直接回收空间。
+
+效果:一次实测把 4.2GB 的库缩到 ~50MB(4.2GB → 删掉 3106 份旧快照 → `VACUUM` 0.2 秒)。
+长会话仍在增长的部分是**当前状态本身**(消息越多每份快照越大),这部分由上下文压缩
+(`agent.AUTO_COMPACT_RATIO`)控制。
 
 会话相关接口:
 
@@ -120,10 +158,10 @@ storage.py (SQLite)
 侧栏顶部是一块「项目区」,从上到下:
 
 ```
-📁 nanocode        ▾      ← 当前工作区(只显示名字,完整路径在悬停提示里)
+📁 graphcode       ▾      ← 当前工作区(只显示名字,完整路径在悬停提示里)
 ＋ 新会话                  ← 轻量行,就在项目下方
 ───────────────────────
-▾ nanocode            2   ← 分组:名字 + 会话数(当前工作区的名字高亮)
+▾ graphcode           2   ← 分组:名字 + 会话数(当前工作区的名字高亮)
     你好呀
     看看当前项目
 ▾ alpha               1
@@ -228,13 +266,47 @@ storage.py (SQLite)
 - 步数预算改用 `state.llm_calls` 计数(`should_continue`),不再数消息条数——否则压缩删掉消息会把本轮的步数预算清零。
 - 压缩后 checkpoint 里只剩「摘要 + 最近若干条」,所以界面上的历史也会相应变短;被压掉的旧消息可通过顶栏「📝 摘要」查看。
 
+## 配置(API Key)
+
+DeepSeek API Key 有两种来源,**本地保存的优先,其次环境变量**:
+
+1. **网页端「配置」面板**(左侧边栏底部 ⚙):粘贴 key →「保存」,后端先调 `GET /models`
+   验证(401 直接拒绝保存,402 余额不足会提示但仍可保存),通过后写入
+   `~/.graphcode/config.json`(目录 700、文件 600,`GRAPHCODE_CONFIG` 可改路径;跟项目目录
+   无关,同一台机器的多个工作区共用一份 Key;旧位置 `~/.graph_code/config.json`、
+   `.data/config.json` 里的值仍会被读到,下次保存即写进新位置并删掉旧文件)。
+   保存后**立即生效**,不需要重启服务——`agent.chat_model()`
+   按当前生效的 key 懒加载并缓存模型客户端,换 key 后下一轮 LLM 调用就用新客户端。
+2. **环境变量 `DEEPSEEK_API_KEY`**:面板里的「检测环境变量」按钮会显示是否检测到
+   以及脱敏后的提示(`sk-…abcd`);环境变量存在但没有保存值时直接用它。「清除」按钮
+   只删本地保存的值,环境变量里的不受影响。
+
+面板本身只有一行(⚙ 配置 · 状态圆点 · 已配置/环境变量/未配置),展开后是一个密码输入框 +
+「保存」和一个文字链接「检测环境变量」,不再铺开接口地址、完整文件路径等说明(路径放在按钮
+的悬停提示里)。
+
+未配置 key 时:顶栏会显示红色「⚠ 缺少 API Key」按钮(点它展开配置面板),发消息时
+后端返回明确错误「未配置 DeepSeek API Key」;`web_search`/`web_fetch` 也复用同一个 key。
+
+接口:
+
+| 接口 | 说明 |
+|---|---|
+| `GET /api/config` | 配置概览:`api_key_set` / `api_key_source`(`saved`/`env`/`none`) / 脱敏提示,不含明文 |
+| `POST /api/config/api-key` | `{"api_key"}`:校验后保存,返回新的配置概览 |
+| `DELETE /api/config/api-key` | 清除本地保存的 key(回退到环境变量) |
+| `POST /api/config/detect` | 检测环境变量 `DEEPSEEK_API_KEY` 是否已设置 |
+
+顶栏不再显示模型名(原来那个 `deepseek-flash` 徽标),只在缺 key 时显示上述警告按钮;
+模型名仍可通过 `GET /api/health` 取到。
+
 ## 快速启动
 
 需要 [uv](https://docs.astral.sh/uv/)(Python ≥3.11)、Node.js ≥18 和 DeepSeek API Key。
 
 ```bash
 uv sync                                   # 安装 Python 依赖
-export DEEPSEEK_API_KEY="你的 DeepSeek API Key"
+export DEEPSEEK_API_KEY="你的 DeepSeek API Key"   # 也可以启动后在网页端「配置」里填写
 ```
 
 **开发模式**(前后端分离,前端热更新):
@@ -337,10 +409,12 @@ Web 端(顶栏「▶ 服务」按钮 + 右侧抽屉):
 ## 开发
 
 ```bash
-uv run ty check agent.py web_server.py storage.py   # Python 静态检查
+uv run ty check agent.py web_server.py storage.py jobs.py config.py   # Python 静态检查
 cd frontend && npm run build                        # 前端类型检查 + 构建
 ```
 
 ## 安全提示
 
-该应用允许模型执行 Shell 命令,且 API Key 通过环境变量读取。请仅在本地受信任环境运行,不要将服务直接暴露到公网,也不要将真实密钥提交到仓库。
+该应用允许模型执行 Shell 命令;API Key 可来自环境变量或被保存到 `~/.graphcode/config.json`
+(目录 700、文件 600,且不在项目仓库里)。请仅在本地受信任环境运行,不要将服务直接暴露到
+公网,也不要将真实密钥提交到仓库。

@@ -1,4 +1,5 @@
 import type {
+  ConfigView,
   ContextUsage,
   Health,
   JobInfo,
@@ -239,6 +240,46 @@ export async function stopRun(sessionId: string): Promise<void> {
 
 export async function fetchHealth(): Promise<Health> {
   const res = await fetch("/api/health");
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+
+/** 读取配置概览(API Key 是否就绪、来源、脱敏提示) */
+export async function fetchConfig(): Promise<ConfigView> {
+  const res = await fetch("/api/config");
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+
+/** 保存用户输入的 API Key(后端会先校验,无效则返回 error) */
+export async function saveApiKey(
+  apiKey: string,
+): Promise<{ ok: boolean; config?: ConfigView; error?: string; warning?: string }> {
+  const res = await fetch("/api/config/api-key", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ api_key: apiKey }),
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+
+/** 清除网页端保存的 API Key(环境变量里的仍然生效) */
+export async function clearApiKey(): Promise<{ ok: boolean; config?: ConfigView }> {
+  const res = await fetch("/api/config/api-key", { method: "DELETE" });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+
+/** 检测环境变量 DEEPSEEK_API_KEY 是否可用 */
+export async function detectEnvKey(): Promise<{
+  ok: boolean;
+  detected: boolean;
+  hint: string;
+  env_key_name: string;
+  config?: ConfigView;
+}> {
+  const res = await fetch("/api/config/detect", { method: "POST" });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return res.json();
 }
