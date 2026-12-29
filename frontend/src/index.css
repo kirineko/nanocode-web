@@ -434,6 +434,11 @@ body {
   display: flex;
   flex-direction: column;
   gap: 14px;
+  /* 滚动条一出现/消失(内容刚超过一屏时)不要改变可用宽度,否则整段文本会重新折行,
+     看起来就是一次跳动。stable 会始终预留滚动条的位置 */
+  scrollbar-gutter: stable;
+  /* 关掉浏览器的滚动锚定:自动跟随到底部由 JS 负责,两者同时生效会互相打架 */
+  overflow-anchor: none;
 }
 
 .empty {
@@ -467,7 +472,12 @@ body {
   padding: 4px 2px;
 }
 
-.cursor {
+/* 生成中的光标:挂在最后一段正文内部的末尾(行内),不额外占一行。
+   以前它是 .assistant-parts 里的独立块(gap + 行高 ≈ 40px),
+   流式一结束整块消失,整段内容就会往上跳一截 */
+.assistant-text.streaming .markdown > *:last-child::after {
+  content: "▍";
+  margin-left: 2px;
   color: var(--accent);
   animation: blink 1s step-start infinite;
 }

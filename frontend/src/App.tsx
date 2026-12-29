@@ -32,6 +32,11 @@ import type {
 
 const CANCELLED_RESULT = "error: cancelled by user";
 
+/** token 事件的合并间隔(毫秒):模型每秒会推几十个 token,逐个 setState 会把渲染打满 */
+const TOKEN_FLUSH_MS = 80;
+/** 距底部多少像素以内算"贴底"(超过就不自动跟随滚动) */
+const BOTTOM_THRESHOLD = 60;
+
 /** 路径只保留最后两段(顶栏空间有限),完整路径放在 title 里 */
 function shortenPath(path: string, keep = 2): string {
   const parts = path.split("/").filter(Boolean);
@@ -167,7 +172,8 @@ export default function App() {
 
   const sessionIdRef = useRef("");
   const turnsRef = useRef<Turn[]>([]);
-  const bottomRef = useRef<HTMLDivElement>(null);
+  const chatRef = useRef<HTMLElement>(null);
+  const atBottomRef = useRef(true);
   const abortRef = useRef<AbortController | null>(null);
 
   turnsRef.current = turns;
@@ -199,8 +205,22 @@ export default function App() {
     void refreshSessions();
   }, []);
 
+  /** 记录用户是否停在底部:上翻看历史时不要被强行拉回底部 */
+  const onChatScroll = () => {
+    const el = chatRef.current;
+    if (!el) return;
+    atBottomRef.current =
+      el.scrollHeight - el.scrollTop - el.clientHeight < BOTTOM_THRESHOLD;
+  };
+
+  // 内容增长时自动跟随到底部。
+  // 这里用瞬时滚动(scrollTop)而不是 scrollIntoView({behavior:"smooth"}):
+  // 流式期间内容每几十毫秒就增长一次,平滑滚动动画会被反复打断、重新发起,
+  // 视口一直处于"追不上又被打断"的状态,看起来就是抖动。
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
+    const el = chatRef.current;
+    if (!el || !atBottomRef.current) return;
+    el.scrollTop = el.scrollHeight;
   }, [turns]);
 
   // 打开的历史会话仍在后台运行时,轮询同步进度,结束后自动对齐完整历史
@@ -259,7 +279,28 @@ export default function App() {
         { role: "assistant", parts: [...parts] },
       ]);
     };
+
+    // token 节流:模型每秒会推几十个 token 事件(平均每个只有 2 个字符),
+    // 每个都 setState 会让整段 Markdown 重新解析几十次、滚动也重启几十次。
+    // 这里先累加到 pendingText,最多每 TOKEN_FLUSH_MS 提交一次。
+    let pendingText = "";
+    let flushTimer: number | null = null;
+    const flushTokens = () => {
+      if (flushTimer !== null) {
+        window.clearTimeout(flushTimer);
+        flushTimer = null;
+      }
+      if (!pendingText) return;
+      const last = parts[parts.length - 1];
+      if (last?.kind === "text") last.text += pendingText;
+      else parts.push({ kind: "text", text: pendingText });
+      pendingText = "";
+      commit();
+    };
+
     return (event: AgentEvent) => {
+      // 其他事件(token 之外)先落地待提交的文本,保证显示顺序不打乱
+      if (event.type !== "token") flushTokens();
       switch (event.type) {
         case "meta":
           sessionIdRef.current = event.session_id;
@@ -268,10 +309,13 @@ export default function App() {
           void refreshSessions();
           break;
         case "token": {
-          const last = parts[parts.length - 1];
-          if (last?.kind === "text") last.text += event.content;
-          else parts.push({ kind: "text", text: event.content });
-          commit();
+          pendingText += event.content;
+          if (flushTimer === null) {
+            flushTimer = window.setTimeout(() => {
+              flushTimer = null;
+              flushTokens();
+            }, TOKEN_FLUSH_MS);
+          }
           break;
         }
         case "tool_start": {
@@ -407,6 +451,8 @@ export default function App() {
     setCanResume(false);
     setStopping(false);
     setStreaming(true);
+    // 用户主动发消息:即使刚才翻过历史,也重新跟随到底部
+    atBottomRef.current = true;
 
     // 清理上一轮可能残留的 running 卡片,追加用户消息 + 空的助手回合
     const before = turnsRef.current;
@@ -467,6 +513,7 @@ export default function App() {
     setCanResume(false);
     setStopping(false);
     setStreaming(true);
+    atBottomRef.current = true; // 用户主动操作:重新跟随到底部
 
     // 审批通过后工具才真正执行,后端会继续这一轮的后续步骤(新的助手回合)。
     // 待审批的卡片不清理:tool_end 会回来更新它的结果
@@ -508,6 +555,7 @@ export default function App() {
     setCanResume(false);
     setStopping(false);
     setStreaming(true);
+    atBottomRef.current = true; // 用户主动操作:重新跟随到底部
 
     try {
       // 继续前先用 checkpoint 的真实历史对齐(补齐半截回答、避免重复卡片)
@@ -679,6 +727,7 @@ export default function App() {
     setCompaction(null);
     setCompacting(false);
     setShowSummary(false);
+    atBottomRef.current = true;
   };
 
   /** 从 SQLite 加载历史会话 */
@@ -697,6 +746,8 @@ export default function App() {
       setShowSummary(false);
       setStopping(false);
       setRemoteRunning(detail.status === "running");
+      // 切到另一个会话:重新跟随到底部
+      atBottomRef.current = true;
       if (detail.status === "running") {
         setBanner("该会话正在后台运行，完成后会自动刷新历史。");
       }
@@ -793,7 +844,7 @@ export default function App() {
           </div>
         </header>
 
-        <main className="chat">
+        <main className="chat" ref={chatRef} onScroll={onChatScroll}>
           {turns.length === 0 && (
             <div className="empty">
               向 Agent 提问,它可以读写文件、执行命令来帮你完成编码任务。
@@ -808,16 +859,22 @@ export default function App() {
                   {turn.parts.map((part, j) =>
                     part.kind === "text" ? (
                       part.text ? (
-                        <div key={j} className="assistant-text">
+                        <div
+                          key={j}
+                          className={`assistant-text ${
+                            streaming &&
+                            i === turns.length - 1 &&
+                            j === turn.parts.length - 1
+                              ? "streaming"
+                              : ""
+                          }`}
+                        >
                           <Markdown text={part.text} />
                         </div>
                       ) : null
                     ) : (
                       <ToolCard key={part.id || j} part={part} />
                     ),
-                  )}
-                  {streaming && i === turns.length - 1 && (
-                    <div className="assistant-text cursor">▍</div>
                   )}
                 </div>
               )}
@@ -832,7 +889,6 @@ export default function App() {
             </div>
           )}
           {banner && <div className="banner">{banner}</div>}
-          <div ref={bottomRef} />
         </main>
 
         <footer className="composer">
