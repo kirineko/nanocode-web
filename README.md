@@ -155,7 +155,7 @@ uv run python agent.py
 - 2 个联网工具:`web_search` 搜索、`web_fetch` 抓取网页正文(Markdown),见下文「联网工具」
 - 暂停/续跑:停止会真正中止当前工具并保留挂起点,点「继续运行」从断点继续;挂起状态随 SQLite 持久化,重启服务后也可恢复
 - 上下文显示与压缩:顶栏占用条实时显示 token 用量;用量超过窗口 40% 时自动压缩历史,也可点「压缩上下文」主动压缩(见下文「上下文管理」)
-- 步数预算:超过 `agent.MAX_LLM_CALLS`(默认 40 次 LLM 调用)时优雅收尾并提示,不抛 `GraphRecursionError`
+- 步数预算:超过 `agent.MAX_LLM_CALLS`(默认 200 次 LLM 调用)时优雅收尾并提示,不抛 `GraphRecursionError`
 
 ## 联网工具
 

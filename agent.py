@@ -603,7 +603,7 @@ INTERRUPTED_TOOL_RESULT = "error: tool call was interrupted before returning a r
 
 # 工具循环步数上限(按 LLM 调用次数计)。不用 LangGraph 的 recursion_limit 兜底:
 # 后者按节点计步,llm_call ⇄ tool_node 一来一回消耗 2 步,数值直观性差且报错难以解释。
-MAX_LLM_CALLS = 40
+MAX_LLM_CALLS = 200
 SKIPPED_TOOL_RESULT = "error: tool call skipped (step limit reached)"
 STEP_LIMIT_NOTICE = (
     f"已达到工具调用步数上限({MAX_LLM_CALLS} 次),本轮自动执行已停止。"
@@ -1163,11 +1163,14 @@ agent = agent_builder.compile(checkpointer=checkpointer)
 
 
 # 3. 命令行交互入口
+# 与 web_server.RECURSION_LIMIT 同源的兜底上限:主控制是 MAX_LLM_CALLS,这里只是保险
+RECURSION_LIMIT = MAX_LLM_CALLS * (len(tools) + 2) + 100
+
+
 def cli_config(thread_no: int) -> RunnableConfig:
     return {
         "configurable": {"thread_id": f"cli-{thread_no}"},
-        # 与 web_server.RECURSION_LIMIT 一致:主控制是 MAX_LLM_CALLS,这里只是兜底
-        "recursion_limit": 500,
+        "recursion_limit": RECURSION_LIMIT,
     }
 
 

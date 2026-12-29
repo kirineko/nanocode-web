@@ -27,6 +27,13 @@ import type {
 
 const CANCELLED_RESULT = "error: cancelled by user";
 
+/** 路径只保留最后两段(顶栏空间有限),完整路径放在 title 里 */
+function shortenPath(path: string, keep = 2): string {
+  const parts = path.split("/").filter(Boolean);
+  if (parts.length <= keep) return path;
+  return `…/${parts.slice(-keep).join("/")}`;
+}
+
 /** 后端尚未返回 context 事件时的占位(字段会被事件里的实际值覆盖) */
 const DEFAULT_CONTEXT: ContextUsage = {
   tokens: 0,
@@ -630,8 +637,11 @@ export default function App() {
           <div className="header-title">
             <span className="logo">⏺</span> coding-agent
             {health && (
-              <span className="badge">
-                {health.model} · {health.cwd}
+              <span
+                className="badge"
+                title={`${health.model} · ${health.cwd}`}
+              >
+                {health.model} · {shortenPath(health.cwd)}
                 {!health.has_api_key && <em className="warn"> · 缺少 API Key</em>}
               </span>
             )}

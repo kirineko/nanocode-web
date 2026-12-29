@@ -57,8 +57,9 @@ import storage
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DIST_DIR = os.path.join(BASE_DIR, "frontend", "dist")
 # 兜底保护,不是主控制手段:main loop 由 agent.MAX_LLM_CALLS 在 limit_node 处收尾。
-# 每个工具调用单独占一步,40 次 LLM 调用 × 最多 6 个工具 ≈ 280 步,这里给足余量。
-RECURSION_LIMIT = 500
+# 该值跟着 MAX_LLM_CALLS 一起放大(见 agent.RECURSION_LIMIT),不至于主控制还没到
+# 就先撞上 LangGraph 的递归上限。
+RECURSION_LIMIT = agent.RECURSION_LIMIT
 
 app = FastAPI(title="coding-agent Web")
 
