@@ -31,7 +31,11 @@ DB_PATH = (os.environ.get("GRAPHCODE_DB") or "").strip() or os.path.join(
 )
 
 TITLE_MAX = 60  # 列表里标题的最大字符数
-KEEP_CHECKPOINTS = 10  # 每个会话保留多少个 checkpoint(见 prune_checkpoints)
+# 每个会话保留多少个 checkpoint(见 prune_checkpoints)。为什么是 3 而不是 10:
+# 我们只用「最新状态」和「最新挂起点」(两者都在最新的那几个里),再留一份回溯余量就够。
+# 实测 4 个会话的库 82.7MB 里 checkpoints 占 69MB(85%),每个会话 10 份、单份 2.35MB
+# —— 从 10 降到 3 直接省掉约 70% 的快照占用,而功能上没有任何依赖更早快照的地方。
+KEEP_CHECKPOINTS = 3
 
 # 会话状态: idle=空闲(已回复完) / running=后台运行中 / stopped=有挂起任务可恢复
 STATUS_IDLE = "idle"
