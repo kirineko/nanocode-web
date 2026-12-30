@@ -30,9 +30,17 @@ export function hasOlderHistory(history: HistoryWindow): boolean {
 /** 一条消息最多带几张图 */
 export const MAX_ATTACHMENTS = 6;
 
-/** 精简模式折叠块的标题:运行中显示「生成中…」,结束后显示「生成过程」 */
-export const PROCESS_LABEL_RUNNING = "生成中…";
+/** 精简模式折叠块的标题:运行中按阶段显示,结束后显示「生成过程」 */
+export const PHASE_LABELS = {
+  thinking: "思考中",
+  tool: "工具调用中",
+  replying: "回复中",
+} as const;
 export const PROCESS_LABEL_DONE = "生成过程";
+
+/** 运行中实时预览最多取最近几段过程 / 每段最多取末尾多少字 */
+export const PREVIEW_ROWS = 4;
+export const PREVIEW_CHARS = 400;
 
 // 选项文案尽量短:原生 select 的宽度由最长选项决定,写「关闭思考」会把整个胶囊撑宽
 export const EFFORT_LABELS: Record<ReasoningEffort, string> = {

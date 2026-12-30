@@ -7,9 +7,12 @@
  */
 
 import type { Part, TextPart, ToolPart, Turn } from "../types";
-import { PROCESS_LABEL_DONE, PROCESS_LABEL_RUNNING } from "../constants";
+import { PHASE_LABELS, PREVIEW_CHARS, PREVIEW_ROWS, PROCESS_LABEL_DONE } from "../constants";
 
 export type ExchangeStatus = "running" | "awaiting" | "paused" | "cancelled" | "done";
+
+/** 运行中处在哪个阶段(决定标题文案与呼吸灯颜色) */
+export type ExchangePhase = keyof typeof PHASE_LABELS;
 
 export type Exchange = {
   /** React key:用户回合的 seq,或前导过程(窗口从中间开始)用的前缀 */
@@ -27,6 +30,7 @@ export type Exchange = {
   /** 正在执行的工具名;没有在跑的工具时为 null */
   runningTool: string | null;
   status: ExchangeStatus;
+  phase: ExchangePhase;
 };
 
 /** 把 turns 分组:每个用户回合带着它后面所有 assistant 回合成为一组。
@@ -105,15 +109,25 @@ function buildExchange(
   else if (paused) status = "paused";
   else if (cancelled) status = "cancelled";
 
+  const runningTools = tools.filter((tool) => tool.running);
+  const lastKind = slots[slots.length - 1]?.part.kind;
+  // 没有输出、或工具刚返回在等模型的下一段,都算「思考中」
+  const phase: ExchangePhase = running ? "tool" : lastKind === "text" ? "replying" : "thinking";
+
   return {
-    key: user?.seq !== undefined ? `u-${user.seq}` : `lead-${index}`,
+    // 乐观追加的提问还没有 seq,用单独的前缀,结束后同步时由 reuseExchanges 沿用这个 key
+    key: user?.seq !== undefined ? `u-${user.seq}` : user ? `new-${index}` : `lead-${index}`,
     user,
     process,
     answer,
     answerLive: isLive && answerIsTail,
     steps: tools.length,
-    runningTool: tools.find((tool) => tool.running)?.name ?? null,
+    runningTool:
+      runningTools.length > 1
+        ? `${runningTools[0].name} 等 ${runningTools.length} 个`
+        : (runningTools[0]?.name ?? null),
     status,
+    phase,
   };
 }
 
@@ -125,14 +139,32 @@ function buildExchange(
 export function reuseExchanges(prev: Exchange[], next: Exchange[]): Exchange[] {
   if (prev.length === 0) return next;
   const byKey = new Map(prev.map((exchange) => [exchange.key, exchange]));
+  const bySeq = new Map(prev.map((exchange) => [exchange.user?.seq, exchange]));
+  const pending = prev[prev.length - 1];
   let reused = true;
-  const merged = next.map((exchange) => {
-    const old = byKey.get(exchange.key);
+  const merged = next.map((exchange, i) => {
+    const seq = exchange.user?.seq;
+    let old = byKey.get(exchange.key) ?? (seq === undefined ? undefined : bySeq.get(seq));
+    // 运行结束同步历史后,刚发的提问才拿到 seq:沿用旧 key,否则组件重挂载、展开状态丢失
+    if (
+      !old &&
+      i === next.length - 1 &&
+      seq !== undefined &&
+      pending.key.startsWith("new-") &&
+      userText(pending.user) === userText(exchange.user)
+    ) {
+      old = pending;
+    }
+    if (old && old.key !== exchange.key) exchange = { ...exchange, key: old.key };
     if (old && sameExchange(old, exchange)) return old;
     reused = false;
     return exchange;
   });
   return reused && merged.length === prev.length ? prev : merged;
+}
+
+function userText(turn: Turn | null): string {
+  return turn?.parts.map((part) => (part.kind === "text" ? part.text : "")).join("") ?? "";
 }
 
 function sameExchange(a: Exchange, b: Exchange): boolean {
@@ -144,6 +176,7 @@ function sameExchange(a: Exchange, b: Exchange): boolean {
     a.steps !== b.steps ||
     a.status !== b.status ||
     a.runningTool !== b.runningTool ||
+    a.phase !== b.phase ||
     a.process.length !== b.process.length
   ) {
     return false;
@@ -152,17 +185,16 @@ function sameExchange(a: Exchange, b: Exchange): boolean {
   return a.process.every((turn, i) => turn === b.process[i]);
 }
 
-/** 折叠块标题:运行中「生成中…」,其余(完成/暂停/取消)「生成过程」 */
+/** 折叠块标题:运行中按阶段「思考中 / 工具调用中 / 回复中」,其余「生成过程」 */
 export function processTitle(exchange: Exchange): string {
-  return exchange.status === "running" ? PROCESS_LABEL_RUNNING : PROCESS_LABEL_DONE;
+  return exchange.status === "running" ? PHASE_LABELS[exchange.phase] : PROCESS_LABEL_DONE;
 }
 
-/** 折叠块右侧的状态文案(空串 = 不显示,例如正常跑完,或刚在等模型输出、标题已经是「生成中…」) */
+/** 折叠块标题旁的补充状态(空串 = 不显示) */
 export function processStateText(exchange: Exchange): string {
   switch (exchange.status) {
     case "running":
-      // 标题已经写了「生成中…」,这里只补上具体在跑哪个工具
-      return exchange.runningTool ? `正在执行 ${exchange.runningTool}` : "";
+      return exchange.runningTool ?? "";
     case "awaiting":
       return "等待人工审批";
     case "paused":
@@ -172,4 +204,32 @@ export function processStateText(exchange: Exchange): string {
     default:
       return "";
   }
+}
+
+export type PreviewRow =
+  | { kind: "reasoning" | "text"; text: string }
+  | { kind: "tool"; part: ToolPart };
+
+/** 运行中实时预览的内容:过程里最近的几段,长文本只留末尾 */
+export function previewRows(process: Turn[]): PreviewRow[] {
+  const parts = process.flatMap((turn) => turn.parts).slice(-PREVIEW_ROWS);
+  return parts.flatMap((part): PreviewRow[] => {
+    if (part.kind === "tool") return [{ kind: "tool", part }];
+    if (part.kind === "image") return [];
+    const text = part.text.slice(-PREVIEW_CHARS).replace(/\s+/g, " ").trim();
+    return text ? [{ kind: part.kind, text }] : [];
+  });
+}
+
+/** 结束后的一行小结:各工具调用次数 + 思考字数 */
+export function processSummary(process: Turn[]): string {
+  const tools = new Map<string, number>();
+  let reasoning = 0;
+  for (const part of process.flatMap((turn) => turn.parts)) {
+    if (part.kind === "tool") tools.set(part.name, (tools.get(part.name) ?? 0) + 1);
+    else if (part.kind === "reasoning") reasoning += part.text.length;
+  }
+  const items = [...tools].map(([name, count]) => (count > 1 ? `${name} ×${count}` : name));
+  if (reasoning > 0) items.push(`思考 ${reasoning} 字`);
+  return items.join(" · ") || "中间说明";
 }
