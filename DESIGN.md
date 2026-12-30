@@ -1,0 +1,1064 @@
+# graphcode 设计说明
+
+> 这份文档讲**每个设计「为什么这么做」**：架构、数据结构、机制取舍、踩过的坑（都带实测数字）。
+> 想安装、想知道界面怎么用，看 [README.md](README.md)。
+
+极简编码 Agent:LangGraph Agent Loop(`graphcode/agent/`)+ FastAPI 流式服务(`graphcode/api/`)+ Vite/React 前端(`frontend/`),会话与历史由 SQLite 持久化(`graphcode/storage/`)。
+
+界面上的品牌标识是一枚「三节点循环图」(两条实线 + 一条虚线),对应项目自身的 LangGraph 结构 `llm_call ⇄ tool_node`:
+- 顶栏 logo 是 `frontend/src/components/HeaderBar.tsx` 里的 `Logo` 组件(内联 SVG,尺寸可调);
+- 站点图标是 `frontend/public/favicon.svg`,构建时由 vite 复制到 `dist/`,生产模式下由 `graphcode/api/app.py` 的 `/favicon.svg` 路由提供。
+
+## 代码结构
+
+```
+graphcode/
+├─ settings.py      全局常量(模型名、上限与阈值)
+├─ config.py        API Key 配置(~/.graphcode/config.json)
+├─ launch.py        `graphcode` 命令入口:起 Web 服务(随机端口 + 自动开浏览器)/ `chat` 走终端
+├─ cli.py           终端交互(REPL:对话、/c、/compact)
+├─ common/          通用:runtime.py(按线程隔离的停止信号/审批/思考强度/工作区)、paths.py(工具与审批共用的路径解析)、
+│                   text.py(截断、content 解析、token 估算)、artifacts.py(超大工具输出落盘)、
+│                   instructions.py(AGENTS.md 项目说明书注入)
+├─ storage/         db.py(连接/表结构/checkpoint 清理)、sessions.py(会话表读写)、
+│                   history.py(界面历史流水:只追加、分页、增量)
+├─ jobs/            job.py(Job 模型/端口探测/杀进程组)、manager.py(JobManager + 单例 JOBS + 会话归属)
+├─ agent/           graph.py(状态/节点/路由/组图)、llm.py(模型客户端 + 系统提示词 + llm_call)、
+│                   history.py(历史切分与修复)、permissions.py(审批的两条规则:工具名级开关 + 路径级守卫)、
+│                   usage.py(上下文计量)、compact.py(压缩 + 摘要)、
+│                   tools/{files,shell,web,background}.py
+└─ api/             app.py(装配)、schemas.py、runtime.py(Session 表)、snapshot.py(读快照 + 流水转 turns)、
+                    stream.py(NDJSON 响应)、worker.py(跑图 + 事件翻译 + 写流水 + 收尾)、
+                    routes_{chat,sessions,config,jobs}.py
+
+frontend/src/
+├─ App.tsx          页面装配(只连线)
+├─ api.ts           后端接口调用
+├─ constants.ts / types.ts
+├─ hooks/           useChatStore(状态容器)、useChatRun(发消息 + 事件流)、useRunControl(审批/继续/停止/压缩)、
+│                   useSessions(会话切换/工作区/开关)、useAttachments(图片)、useAppShell(启动加载 + 滚动 + 轮询)
+├─ components/      Sidebar、HeaderBar(含 Logo/审批开关/界面模式)、ChatArea(含 Markdown/思考块/工具卡/
+│                   精简模式的过程折叠块)、Composer、ConfigPanel、WorkspacePicker、ApprovalModal、
+│                   ContextBar、JobsDrawer
+└─ utils/           turns.ts(工具卡片状态变换)、exchanges.ts(精简模式分组)、workspace.ts(工作区归拢/时间格式)
+
+web_server.py / agent.py 只是向后兼容的入口(转发到 graphcode.api.app / graphcode.cli);
+`graphcode` 命令(`graphcode/launch.py`)默认起 Web 服务。
+```
+
+## 架构
+
+```
+frontend/ (Vite + React + TS)  ← 侧栏会话列表
+   │  /api/chat (NDJSON 流式事件)
+   ▼
+graphcode/api/ (FastAPI)
+   │  agent.agent.stream(stream_mode=["messages","updates"])
+   ▼
+graphcode/agent/graph.py (LangGraph StateGraph: llm_call ⇄ tool_node)
+   本地工具: bash / ls / read / write / edit / delete / grep / glob
+   联网工具: web_search / web_fetch (DeepSeek 工具 API)
+   后台服务: job_start / job_list / job_logs / job_stop  → jobs.JOBS
+
+graphcode/jobs/ (后台任务登记表,进程级单例 JOBS)
+   └─ 每个 job 独立进程组 + 有界日志缓冲;Web 端 /api/jobs 与 Agent 工具共用同一份
+
+graphcode/storage/ (SQLite)
+   ├─ checkpointer (SqliteSaver) → 模型的上下文(每步状态 / 中断点;压缩会改它)
+   ├─ messages 表                → 界面历史流水(只追加,压缩不影响;分页/增量都读它)
+   └─ sessions 表                → 会话列表(标题、时间、状态)
+```
+
+流式事件协议(NDJSON,每行一个):
+
+| 事件 | 说明 |
+|---|---|
+| `meta` | session_id、模型、cwd(该会话实际使用的工作区) |
+| `reasoning` | 思考模式的思维链增量(前端展示成可折叠的「思考过程」) |
+| `token` | 助手文本增量 |
+| `tool_start` | 工具调用开始(name + args) |
+| `tool_end` | 工具返回(result) |
+| `context` | 上下文占用(tokens / 百分比 / 消息条数),每次模型调用与压缩后推送 |
+| `compacting` | 开始压缩历史(`manual` 表示是主动压缩) |
+| `compaction` | 压缩完成(压缩/保留条数、前后 token) |
+| `approval_request` | `bash`/`write`/`edit` 等待人工审批(`id` = tool_call_id、`name`、`args`) |
+| `stopped` | 本轮因用户暂停而挂起(`resumable=true` 表示可点「继续运行」恢复) |
+| `title` | 模型给这个会话起好标题了(`session_id`、`title`),前端直接改侧栏那一行 |
+| `error` / `done` | 错误提示 / 本轮结束 |
+
+`tool_start` 的去重(`api/worker.py: emit_tool_starts`):
+
+- 一次模型调用可能一口气给多个 tool_call,`llm_call` 节点结束时**全部**广播 `tool_start`;
+- 同一个 `id` 只广播一次:本次运行已广播过的、以及运行开始时 checkpoint 里已有的消息(重放)都跳过
+  —— 用 `announced_ai_ids`(从 `replay_ai_ids` 打底)记录;
+- 为什么必须记:`llm_call` 的 update 里**不只是**新回复 —— 旧工具参数截短 / 工具结果替身会把被改过的
+  **旧消息**一起写回状态(同 id 原位替换)。那些旧消息的 `tool_start` 早就发过了,再发一遍会让前端
+  把已经跑完的卡片重新标成 `running`(而且永远等不到 `tool_end`),折叠块标题就一直显示那个旧工具
+  (实测症状:标题卡在「工具调用中 `write`」,而预览行全是后来的 `bash`)。
+
+停止/恢复基于 LangGraph checkpointer(`graphcode/storage/db.py` 中的 `SqliteSaver`)与 `interrupt()`:
+- `POST /api/stop` 暂停当前运行:正在执行的工具(如 bash 进程组)会被真正中止;通过 `interrupt()` 把当前挂起点写入 checkpoint,被中止的工具不产生结果,等待恢复后重新执行(若工具在暂停信号到达前已经跑完,则照常提交其真实结果,恢复时不会重复执行)。
+- `POST /api/resume` 以 `input=None` 从最后一个挂起点继续运行:继续执行未完成的工具调用或重新生成被暂停的模型回复。没有挂起任务时返回错误「没有可恢复的中断点」,不修改会话状态。
+- 多工具批次逐个执行并逐个提交结果,暂停在后续工具时,前面已完成的工具不会在恢复时重复执行。
+- 进程被杀/重启后,挂起 checkpoint 仍在 SQLite 中,可以继续恢复;正常暂停也会留下可恢复的 `stopped` 状态。
+- session_id 即 LangGraph thread_id。
+
+### 多会话并行(为什么切走不会停掉上一个会话)
+
+LangGraph 这边本来就支持并发:**session_id 就是 thread_id**,不同 thread_id 的事件流、state、
+checkpoint 互不相干,同一个进程里可以同时跑。实测 3 个会话并发、每次模型调用睡 0.3s → 总耗时
+0.32s(串行会是 0.9s)。把会话「锁住」的是我们自己的两处:
+
+- 后端 `Session.lock`(`api/runtime.py`)只在**同一个**会话重复启动时返回 409 —— 不同会话各拿
+  自己的锁,互不阻塞(实测:一个会话的流断掉后立刻发另一条消息,两个会话都在跑,都跑完);
+- 前端以前干脆不让切:`useSessions.openSession` 开头 `if (store.streaming) return`,而
+  `newSession` 会先 `POST /api/stop` 把后台那轮停掉。
+
+现在改成「**同屏多路流**:切走只是把界面切到另一个会话,连接、事件、状态全都不动」(见下一节)。
+
+### 同屏多路流(前端按会话分桶)
+
+「切走不断流」要成立,前端就不能只有一份全局 state —— 不然后台那个会话的 token 往哪写?
+所以 `hooks/useChatStore.ts` 改成了**按会话 id 分桶**:turns / 历史窗口 / streaming / 审批请求 /
+上下文与用量 / 输入框草稿 / 会话级开关……每个会话一份 `SessionState`,互不干扰。
+
+两种取法:
+
+| 写法 | 拿到什么 | 谁在用 |
+|---|---|---|
+| `store.xxx` | **当前激活**那个桶的值/方法 | 界面组件(消息区、输入区、顶栏) |
+| `store.slice(key)` / `store.slice()` | 指定会话 / 当前激活会话的**固定句柄** | 流式事件处理函数(绑死发起那一轮) |
+
+- `createEventHandler(store, slice, parts)` 里所有读写都走 `slice`(只有全局的
+  `refreshSessions` 走 store):事件永远写回发起那一轮的会话,用户中途切走也不会串台;
+- 所以 `useChatRun.send` / `useRunControl` 的 `decide` / `resume` / `compact` / `stop` 都是开头
+  `const slice = store.slice()` 把这一轮钉住;`useSessions` 里改开关、切工作区同理;
+- **草稿会话**(还没发过消息、后端还没给 id)用 `draft#N` 当 key,`sessionId` 对外仍报空串
+  (接口层靠它判断"新会话")。为什么不用空串:上一个草稿的流还没收到 `meta` 就点「新会话」,
+  两个桶会撞在同一个 key 上。`meta` 回来时 `slice.rebind(真实 id)` 把桶搬过去,句柄跟着改用
+  新 key,激活的会话也跟着走;
+- 状态存在 ref 上的普通对象里,改完 `force()` 触发重渲染 —— 桶的数量是动态的,没法用固定
+  数量的 `useState`(桶的 setter 都是「现取 key 再写」的闭包,所以 `store.setX` 转发即可);
+- `openSession` 只在**本地还活着一条流**(`streaming`)时跳过重新拉取 —— 重新拉会覆盖掉正在
+  流式接收的内容;其余情况(第一次打开、只靠后端在跑、上次已经跑完)都 `GET /api/sessions/{id}`
+  一次,把历史与状态对齐;
+- 后端在跑、本地没有流的情况(刚刷新过页面、或从别的端续上)仍然走 `remoteRunning` +
+  `/status?after_seq=<窗口末条>` 的 1.5s 增量轮询,两种路互不冲突;
+- 侧栏的运行圆点靠 2.5s 一次 `refreshSessions`,以前 `store.streaming` 为真时不做,现在不挡
+  (不然「前台在跑的那个」会把「后台在跑的另一个」的状态刷新一起憋住);
+- `remoteRunning` 的会话输入区也显示「■ 停止」:并行之后用户随时可能站在一个后台运行的会话上,
+  不给停止就只能干等;
+- 后台会话卡在人工审批上时,侧栏那张卡片会显示「待审批」(它的 `approval` 在自己的桶里,只有
+  切过去才会弹窗 —— 不标出来它就无声地一直等着);
+- 删除会话的拦截放宽成「不许删正在流式接收的那个」,后台运行中的可以删(后端先置 `deleted`
+  再请求停止,收尾时不会把记录写回来)。
+
+顺带修掉一个只在并行下才暴露的浪费:前端断开后 worker 还在跑,而 `events` 是无界队列 —— 没人读
+的 token 事件会一直堆(一次长回答约 3 万个事件)。`api/runtime.py: EventQueue` 在流式生成器被
+关闭时置 `abandoned`,之后 `put` 全部丢弃;前端再连上是靠 `/status` 轮询,不依赖这些事件。
+实测:读到 `meta` 就断开连接 → 1.6s 后队列 `qsize()==0`、worker 正常跑完、历史照常落库、
+会话锁也释放了。
+
+验证(临时脚本,已删):用 vitest + jsdom 起了真的 React 渲染,8 条断言全过 —— 切走之后往旧
+会话写不会污染新会话、草稿跟着会话走、会话级设置分桶、新会话是空桶且不动上一个会话、
+`meta` 触发的 `rebind` 把桶搬过去且激活会话跟着走、两个草稿不撞 key、事件处理函数写的永远是
+自己绑定的那个桶、草稿不进「待审批」列表;另外用无头 Chrome 点侧栏第二项,确认切换后标题和
+消息区都换过来了(App 没崩、没有 vite 报错层)。
+
+### 会话锁的归属(`spawn_worker_locked` 的契约)
+
+`Session.lock` 在「起 worker」这一刻**交接**:拿锁的是请求线程,线程起来之后锁归 worker,
+由它的收尾 `finish_session` 释放。所以 `spawn_worker_locked` 的契约必须写死:
+
+- 正常返回 = 锁已交给 worker(之后只有 worker 能释放);
+- 抛异常 = 线程没起来,锁仍在调用方手里,由调用方释放;
+- 函数自己**绝不** `release()`,调用方也只在「还没交出去」时释放(`handed_off` 标志)。
+
+以前的写法是两边各自 `if session.lock.locked(): session.lock.release()`,而 `locked()` 判不出
+「锁是不是我拿着的」。实测(假 worker + 让 `storage.set_*` 抛 `RuntimeError`):`/api/chat` 里
+`spawn` 之后那三行落库一抛错,`except` 就把**正在跑的 worker** 的锁放掉了 → 同一会话第二次
+`/api/chat` 不再返回 409、又起一个 worker(两个 worker 写同一份 checkpoint / 流水),原 worker
+收尾在 `release()` 上抛 `release unlocked lock`,连 `done` 事件都发不出去(前端那条 NDJSON 流
+只能挂到进程退出)。现在:
+
+- 落库(`touch_session` + `set_*`)挪到起线程**之前** —— 起线程之后不能再有会抛的操作;
+- `finish_session` 的 `release()` 包一层 `except RuntimeError`,即使锁状态异常也不能让收尾
+  抛错把 `done` 一起带走;
+- worker 的 `finally` 里 `prune_checkpoints` 也包了 `try`(清理只是省空间);
+
+## 人工审计(工具审批)
+
+`bash` / `write` / `edit` / `delete` 会改动文件或执行任意命令,可以要求**先由用户批准才能执行**;只读工具
+(`ls` / `read` / `grep` / `glob` / `web_search` / `web_fetch`)永远不审批,避免打扰。要审批的工具由
+`settings.APPROVAL_TOOLS` 定义。
+
+### 两条规则(工具名级 + 路径级)
+
+闸门只有**一个** `interrupt()` 调用点(`agent/graph.py` 的 `tool_node`),「弹不弹」由
+`agent/permissions.py: approval_request(name, args)` **一次判定完**并返回 `{rule: ...}`:
+
+| 规则 | `rule` | 触发条件 | 看开关吗 |
+|---|---|---|---|
+| 工具名级 | `"tool"` | 开关打开 + 工具在 `APPROVAL_TOOLS` 里 | 看 |
+| 路径级 | `"path"` | `write` / `edit` / `delete` 的 `path` 解析后落在**允许的根之外** | **不看**(它守的就是开关关着的时候) |
+
+为什么只能有一个 interrupt 调用点:LangGraph 按调用顺序把 `Command(resume=...)` 的值配给
+`interrupt()`,分两处写就会出现「判定变了 → resume 的值没人消费 → 用户的「拒绝」被悄悄丢弃」。
+所以判定必须是纯函数(只看工具名、`path` 参数、会话开关、工作区),恢复时重算得到同一结果;
+相应地有两条纪律:**有待审批时不许改工作区**(`/api/workspace` 会拒绝)、**不许关开关**
+(`/api/approval-mode` 会拒绝)。
+
+路径级的细节(`agent/permissions.py`):
+
+- **允许的根**:工作区 + 系统临时目录(`/tmp`、`$TMPDIR`)+ 本应用的输出落盘目录
+  `~/.graphcode/artifacts`,再加 `settings.PATH_GUARD_EXTRA_ROOTS`;
+  - 为什么必须豁免临时目录:真实 4 个会话里 356 次越界有 **355 次是模型往 `/tmp` 写临时分析脚本**,
+    不豁免就等于天天弹窗;豁免之后 4 个会话只会弹 1 次(`/opt/homebrew/...`);
+- **比较前必须 `resolve()`**:否则 `../x` 和「工作区里指向外面的符号链接」都能绕过
+  (`ws/link/new.txt`,link→外部目录);工作区自己也可能是符号链接,所以两侧都 resolve;
+- **工具与审批用同一套解析**(`common/paths.py: target_path`):绝对路径直接用、相对路径拼工作区,
+  `~` 先展开(踩过的坑:`Path(ws, "~/.zshrc").expanduser()` 不展开,文件被写进 `ws/~/` 目录);
+- 只在**写**操作上做:读/搜索的越界在真实数据里几乎没有(豁免 /tmp 后 1 次),而它们要判定
+  「搜索范围可能碰到规则子树」—— 实测 `glob(pattern="/etc/*")` 直接无视工作区列出 `/etc`,
+  得为它单独做一套锚点/重叠判定,等真需要再说;
+- **挡不住 `bash`**:`bash` 没有 `path` 参数,可以 `cat`/`rm` 任何文件。这条守卫的目标是
+  「模型用 `write`/`edit`/`delete` 悄悄改工作区外的文件」,不构成沙箱;
+- 整条守卫可以关:`settings.PATH_GUARD = False`(没有 UI,只在代码里改)。
+- 弹窗里 `rule === "path"` 时顶部显示一行警告 + 外面的那个绝对路径
+  (`target`),终端模式的 `describe_approval` 也打印它 —— 说不清为什么被拦,用户只能盲点。
+
+### 开关
+
+- 输入区工具条(输入框下方)的「人工审批」开关是**会话级**的,状态存在 `sessions.approval_required`;
+- **默认关闭**(`storage.DEFAULT_APPROVAL = False`),新会话直接执行,不弹窗;
+- 打开后**立即生效且本轮生效**:开关对象被正在运行的 worker 共享,翻转后下一个工具调用就走新策略;
+- 持久化在 SQLite,重开会话 / 重启服务后保持;
+- 有待审批的工具调用时不允许关闭(前端置灰、后端也会拒绝),先把那个调用批准或拒绝掉;
+- 命令行模式不受该开关影响,始终逐个 `[y/N]` 询问。
+
+### 闸门
+
+- 判定为要批准时,`tool_node` 在执行前调用
+  `interrupt({reason:"approval", tool_call_id, name, args, rule, target?})`,
+  **未批准前工具不会执行**,也不产生任何副作用;
+- 前端收到 `approval_request` 事件后弹出审批窗口(命令原文 / 写入内容 / old→new diff),
+  点「批准执行」或「拒绝」;
+  - 弹窗内容只由「工具名 + args」决定,所以有两个坑要防:`APPROVAL_TOOLS` 里有 5 个工具
+    (`bash` / `write` / `edit` / `delete` / **`job_start`**),以前只写了前三个分支,`job_start`
+    掉进 edit 的模板里 → 空路径 + 空 diff,一整个空白弹窗;
+  - args 的键名也不一定对得上工具签名:实测本库 1244 次 `bash` 调用里有 **549 次(44%)**
+    传的是 `command` 而不是 `cmd`(模型把工具描述里的 "shell command" 当成了键名)。
+    现在按别名认(`command`→`cmd`、`file_path`→`path`…),认不出就在弹窗顶部明说
+    「参数对不上工具要求:缺少 cmd(模型给的是 shell),批准后工具会直接报错」;
+  - 未知工具(`job_start` 及以后新增的)一律把 args **原样列出来**(键一行、值一块),
+    空值显示「（空）」——宁可难看,也不能让人对着空白弹窗点批准;
+- `POST /api/approve`(`{"session_id","decision":"approve"|"reject","tool_call_id"}`)以
+  `Command(resume=...)` 恢复图:批准则真正执行该工具;拒绝则回一条
+  `error: tool call rejected by user (未通过人工审批)` 的 `ToolMessage`,让模型换个做法继续;
+- 审批挂起点同样存在 SQLite 的 checkpoint 里:刷新页面、重启服务后仍能看到并处理待审批,
+  `GET /api/sessions/{id}` 的 `pending_approval` 字段就是它;
+- 一批里有多个审批工具时逐个询问;每次新的 `bash`/`write`/`edit`/`delete` 都会重新询问(审批结论不会被记住);
+- 待审批时也可以直接发新消息(前端会确认),等于放弃这次审批,挂起的工具调用不会执行;
+- **安全约束**:checkpoint 里已有待审批挂起时,`/api/approve` 与 `/api/resume` 的这次运行
+  一定强制开启闸门,保证已经记录的决定被消费——否则关掉开关后点「拒绝」会被悄悄丢弃
+  (实测过:那样命令会被执行);同理,待审批期间 `/api/workspace` 会拒绝切换工作区
+  (路径级的判定依赖工作区,换了以后重新判定的结果会不一样);
+
+## 持久化
+
+单个 SQLite 文件,默认 `~/.graphcode/graphcode.db`(`GRAPHCODE_DB` 环境变量可指定别的路径)。
+用户数据统一放在 `~/.graphcode/` 下,跟项目目录解耦:
+
+```
+~/.graphcode/
+├─ config.json      # DeepSeek API Key(权限 600;见「配置」章节)
+├─ graphcode.db     # LangGraph checkpoint + 会话列表 + 界面历史流水
+├─ graphcode.db-wal # SQLite WAL 附属文件
+└─ graphcode.db-shm
+```
+
+这样重新 clone 仓库、切换工作区、清理项目目录都不会丢会话历史;`git status` 里也不会
+冒出数据文件。目录权限 700、库文件 600。
+
+| 表 | 用途 |
+|---|---|
+| `checkpoints` / `writes` / `blobs` | `SqliteSaver` 管理,保存每步 Agent 状态与中断点 |
+| `sessions` | 会话列表:`session_id / title / created_at / updated_at / status / approval_required / reasoning_effort / workspace` |
+| `messages` | **界面历史流水**:`session_id / seq / key / kind / payload / created_at`,只追加不删除(见下节) |
+| `session_usage` | **会话级用量累计**:`session_id / calls / input_tokens / cache_hit_tokens / output_tokens / updated_at`,一行一个会话,给界面的缓存命中率用(见「DeepSeek 前缀缓存」) |
+
+- 标题自动取首条用户消息(截断到 60 字符)
+- `status` 为 `idle`(空闲)、`running`(运行中)或 `stopped`(已暂停,存在可恢复的挂起 checkpoint;侧栏在会话卡片上用**小圆点**标出来:蓝色脉动 = 运行中,黄色 = 待恢复)
+- `approval_required` 为会话级人工审批开关(0=关闭,1=开启;老库启动时自动 `ALTER TABLE` 补列,默认 0)
+- `reasoning_effort` 为会话级思考强度(`none` / `low` / `high` / `max`,默认 `high`,同样自动补列)
+- `workspace` 为会话级工作区(绝对路径,空串 = 默认工作区;同样自动补列)
+- 重启 uvicorn 后历史、会话列表、待恢复的中断点都还在
+
+### 界面历史流水(为什么聊天记录不会越聊越短)
+
+原来界面历史直接读 checkpoint 的 `messages`:但上下文压缩会把旧消息**换成摘要**
+(`compact.py` 里用 `RemoveMessage(REMOVE_ALL_MESSAGES)` 整体替换),那些消息就真的没了 ——
+聊久了往回翻会发现前面的对话不见了。所以界面历史单独记一份只追加的流水
+(`storage/history.py` 的 `messages` 表):
+
+| 列 | 说明 |
+|---|---|
+| `session_id` | 会话 id |
+| `seq` | 会话内从 1 开始连续自增的序号,前端按它分页/增量拉取 |
+| `key` | 去重键:用户消息按 id、AI 消息按消息 id(没有 id 才退回内容哈希)、工具结果按 `tool_call_id` |
+| `kind` | `human` / `ai` / `tool` |
+| `payload` | JSON(进库前 zlib 压缩,存成 BLOB):`human` 是 `{text, images}`,`ai` 是 `{text, reasoning, tool_calls}`,`tool` 是 `{tool_call_id, name, result}` |
+
+- 写入在 `api/worker.py`:用户消息一发出就记,AI 消息与工具结果在 `updates` 流里记
+  (`llm_call` / `tool_node` / `limit_node` 的产物);`compact_node` 不碰流水;
+- 恢复运行时同一个节点会被重放,重放出来的消息按 `key` 去重(`INSERT OR IGNORE`),
+  所以界面历史里不会有重复条目;
+- 每行都是一个小 JSON,不是 LangChain 消息对象,所以按页读很便宜(不必反序列化 checkpoint);
+- 升级前就存在的会话只有 checkpoint:`ensure_history()` 会在第一次被读写时把 checkpoint
+  里的消息补进流水(如果那时已经压缩过,补出来的就是压缩后剩下的那些)。
+
+### payload 的 zlib 压缩(为什么流水不会把库撑大)
+
+checkpoint 有 `KEEP_CHECKPOINTS` + 上下文压缩封顶,是**有界**的;流水只追加,是**线性增长**的。
+所以每条记录都尽量存小(`history.py` 的 `_compress` / `_decompress`,zlib level 6):
+
+- **文本能压到约一半**:实测真实会话 payload 1.07MB → 0.52MB(48%);
+  中文、代码、重复的工具输出这类内容压缩比高(单条 AI 消息 / 代码输出分别能压到 11% / 5%);
+- **图片(data URL)只能压掉 base64 的膨胀**:base64 把二进制放大约 33%,zlib 能还回来一部分
+  (实测一个 PNG 转成 data URL 后 55.4KB → 41.4KB),对已经压缩的 JPEG/PNG 本身无能为力 ——
+  带图会话要省空间得另想办法(把图挪出 SQLite、按 hash 去重);
+- 读的时候按存储类型区分:`typeof(payload)='blob'` 是压缩过的(解压后 `json.loads`),
+  `'text'` 是早期版本写的明文行(直接 `json.loads`)—— 所以**不需要迁移也能混着读**;
+- `history.compress_legacy()` 在 `storage/__init__.py` 导入时跑一次,把老明文行分批压成 BLOB
+  (幂等:压过的行 `typeof` 变成 `blob`,不再被选中);没有老数据时只是一次空查询;
+- 代价:读一页 80 条要解压几十 KB(实测 1MB 全量解压 3.9ms),可忽略;
+- 压缩省下的空间在 SQLite 里先变成空闲页(文件不会立刻变小),空闲页超过 32MB 时
+  启动的 `reclaim_space()` 会 `VACUUM` 还回去;不 VACUUM 的话这些页会被后续写入复用。
+
+### 历史分页与增量
+
+打开会话时只读**最新一页**,不是整个历史;`GET /api/sessions/{id}` 与 `/history` 都支持:
+
+| 参数 | 说明 |
+|---|---|
+| `turns` | 按**提问**分页:一次取最近 N 个用户提问连同它们的全部内容(精简模式用,默认 `HISTORY_PAGE_TURNS=3`) |
+| `limit` | 按**记录条数**分页(详细模式用,默认 `HISTORY_PAGE_MESSAGES=80`);`turns` 模式下它变成条数上限兜底(默认 `HISTORY_MAX_MESSAGES=500`) |
+| `before_seq=N` | `seq < N` 里最新的一页(「↑ 加载更早的消息」按钮用它往前翻) |
+| `from_seq=N` | `seq >= N` 到末尾的全部(流结束后对齐已加载窗口用) |
+
+**为什么精简模式按提问分页**:精简模式的显示单位是一问一答,而一个提问平均上百条记录
+(思考 / 工具调用循环,实测 3 个会话里中位 74~110 条、最多 396 条)。按 80 条记录分页时,
+`你好呀`(1611 条 / 15 个提问)要翻 20 页,其中 **8 页一个提问都没多出来**——点了按钮界面
+没有任何变化。改成按提问分页后:
+
+| | 按记录条数(80) | 按提问(3) |
+|---|---|---|
+| `你好呀`(1611 条 / 15 提问) | 20 页(8 页无变化) | **5 页** |
+| `看看当前项目`(1104 条 / 10 提问) | 13 页(7 页无变化) | **4 页** |
+| `hi`(1239 条 / 15 提问) | 15 页(3 页无变化) | **5 页** |
+
+两种分页翻到底后拿到的 turns 完全一致(实测 622 / 552 / 809 turns,seq 连续无重复)。
+
+规则细节:
+
+- 按提问分页:页首一定是某个提问的 `human` 记录(不会把提问从中间劈开);
+  一个提问可能几百条记录,所以先用 `limit` 兜底 —— 超了就从最老的提问开始丢,但**至少保留
+  一个完整提问**(否则那个提问的用户消息会不见);
+- 按记录条数分页:不会把「带 tool_calls 的 AI 消息 + 它的全部工具结果」这组切开
+  (页首若是工具结果,会往回把它的 AI 消息一起带上),否则前端会出现「有调用没结果」的卡片;
+- 响应里带 `history: {total, first_seq, last_seq, earlier_turns}`:`first_seq > 1` 就说明窗口
+  前面还有更早的消息,`earlier_turns` 是窗口前面还剩多少个提问(按钮文案用);
+- 增量接口 `GET /api/sessions/{id}/status?after_seq=N` 只返回 `seq > N` 的新记录 + 会话状态
+  (status / 上下文 / 摘要 / 压缩记录 / 待审批),不再每次重传整个历史;`tool_results` 是这批
+  增量里找不到调用方的工具结果(调用在窗口里已有的卡片上,前端按 id 回填)。
+
+前端(`ChatArea` / `useSessions` / `useAppShell`):
+
+- 打开会话只挂载一页,往上翻一页是 `before_seq` 请求,滚动位置保持在原来的消息上
+  (记录的是「离底部多远」,插入后挪回同一距离);
+- 精简模式传 `turns=3`,详细模式传 `limit=80`(`useSessions` 里的 `pageQuery(compact)`);
+- 「↑ 加载更早的消息」按钮只在 `first_seq > 1` 时显示,文案带剩余提问数
+  (`↑ 加载更早的消息（还有 7 个提问）`);
+- 打开的后台运行会话改为轮询 `/status`(1.5s,只拉增量),结束时再用 `from_seq=<窗口首条>`
+  对齐一次;每 1.5 秒拉 11MB 全量历史的情况不会再出现。
+
+### checkpoint 清理(为什么库不会涨到几 GB)
+
+LangGraph 的 `SqliteSaver` 每走一步(superstep)就把**整份状态**(全部消息)写成一个新的
+`checkpoints` 行。所以历史越长、步数越多,占用是平方级增长:一个 1600 条消息、跑了两千
+多步的会话留了两千多份快照,光它自己就占了 3GB —— 而这些老快照永远不会被读(我们只用
+「最新状态」和「最新挂起点」)。
+
+`storage.prune_checkpoints(keep=KEEP_CHECKPOINTS=10)` 每个会话只保留最近 10 个
+checkpoint(连同它们的 `writes` 记录),删掉的都是不会再被读的旧快照:
+
+- 每轮对话结束(`api/worker.py` 的 `agent_worker` 的 finally)对本会话做一次;
+- 进程启动时对所有会话做一次,顺手 `VACUUM` 把腾出来的页还给文件系统
+  (`storage.reclaim_space`,只在空闲页超过 32MB 时才做);
+- 新建库会设 `auto_vacuum=INCREMENTAL`,以后删数据能直接回收空间。
+
+效果:一次实测把 4.2GB 的库缩到 ~50MB(4.2GB → 删掉 3106 份旧快照 → `VACUUM` 0.2 秒)。
+长会话仍在增长的部分是**当前状态本身**(消息越多每份快照越大),这部分由上下文压缩
+(`settings.AUTO_COMPACT_RATIO`)控制。
+
+### 写 checkpoint 前剥掉思考内容(`reasoning_content`)
+
+DeepSeek 的思考内容只给界面看,**从不发给模型**(实测 `_get_request_payload` 里没有它),
+却跟着 `additional_kwargs` 一起存在每份快照里。实测 45 行 checkpoint 有 43 行带着它,
+占消息内容的 26%(582KB 里 204KB、1.15MB 里 351KB)≈ 14MB 白占 × 10 份快照。
+
+`storage/db.py` 的 `ReasoningFreeSqliteSaver` 在 `put()` 之前把 `messages` 通道里的
+`reasoning_content` 剥掉(用 `model_copy` 而不是原地删:同一个对象还在图里跑,
+worker 还要从它读出 reasoning 写进**界面历史流水**)。为什么放在 checkpointer 这一层:
+消息产出时不能删(流水要它),真正落盘的那一刻才是合适的时机。
+
+会话相关接口:
+
+| 接口 | 说明 |
+|---|---|
+| `GET /api/sessions` | 会话列表,按最近活动时间倒序 |
+| `GET /api/sessions/{id}` | 会话元数据 + **一页**对话历史(`turns` / `history`,支持 `limit` / `before_seq` / `from_seq`) + `context`(占用)/`summary`(摘要)/`compaction`(最近一次压缩)/`pending_approval`(待审批的工具调用)/`approval_required`(人工审批开关)/`reasoning_effort`(思考强度) |
+| `GET /api/sessions/{id}/history` | 历史分页(「加载更早的消息」),只查流水不读 checkpoint |
+| `GET /api/sessions/{id}/status?after_seq=N` | 轻量轮询:会话状态 + `seq > N` 的新消息(增量),不重传整个历史 |
+| `POST /api/approval-mode` | 切换会话的人工审批开关(`{"session_id","enabled"}`),立即生效(本轮也生效) |
+| `POST /api/reasoning-effort` | 切换会话的思考强度(`{"session_id","effort"}`,取值 `none`/`low`/`high`/`max`),下一轮生效 |
+| `POST /api/workspace` | 切换会话的工作区(`{"session_id","workspace"}`,空串 = 默认工作区),下一轮生效 |
+| `GET /api/fs/dirs?path=` | 列出某目录下的子目录(给前端的「选择工作区」用),返回 `path` / `parent` / `dirs` |
+| `DELETE /api/sessions/{id}` | 删除会话,同时清掉其 checkpoint 状态与界面历史流水(运行中会先取消并等待 worker 收尾,避免记录复活) |
+| `POST /api/suggest` | 输入框的幽灵补全(`{"session_id","draft"}` → `{"suggestion"}`;失败/超时/太短一律返回空串) |
+
+## 工作区
+
+默认工作区是 uvicorn 的启动目录(`settings.DEFAULT_CWD`),**每个会话可以有自己的工作区**。
+
+### 界面
+
+侧栏分三层:顶部「项目区」(工作区 + 新会话)、中间可滚动的会话列表、底部配置面板。
+
+```
+┌ 工作区
+│ graphcode          ▾     ← 两行:上面一行 10px 灰字说明,下面是加粗的目录名
+└ ＋ 新会话                 ← 虚线边框的主操作,悬停变实线 + 主色
+───────────────────────
+▾ graphcode           2    ← 分组:名字 + 会话数(当前工作区的名字是主色)
+▌ 你好呀                   ← 当前会话:左侧 2px 竖线 + 白底
+  刚刚
+  看看当前项目             ← 悬停才露出 × 删除
+  ● 3 分钟前               ← 小圆点:蓝=运行中(脉动)、黄=待恢复
+▾ alpha               1
+    …
+```
+
+- 点工作区那行打开选择器:逐级浏览目录、输入路径回车跳转、`↑` 上一级、或「用默认」;
+- 会话列表**按工作区归拢**:点分组头收起/展开,顺序是「当前工作区最前,其余按最近活动时间」,
+  分组之间有细分隔线;
+- 当前工作区即使还没有会话也会列出一个空分组,提示「这个工作区还没有会话」;
+- 「＋ 新会话」在新会话时沿用当前工作区(不重置回默认);打开某个会话时它的分组会自动展开;
+- 选择器背后的接口是 `GET /api/fs/dirs?path=`,只看目录、隐藏 `.` 开头的和 `IGNORE_DIRS` 里的;
+- 选定后 `POST /api/workspace` 保存(没有会话时先记在前端,随首条消息以 `workspace` 字段带给
+  `/api/chat`),**下一轮生效**;
+- 切换工作区时如果正在流式运行会被禁用(本轮不受影响)。
+
+几个视觉上的取舍(`Sidebar.tsx` / `index.css`):
+
+- **状态用圆点不用文字**:列表是为了扫得快,「运行中 / 待恢复」做成 6px 小圆点(运行中的那个
+  带脉动动画,`prefers-reduced-motion` 下不动);文字标签会把 260px 宽的窄栏撑乱;
+- **当前会话用左侧 2px 竖线**,不用整块描边 + 灰底:长列表里更好扫,也不多占一行高度;
+- **标题溢出时靠 `title` 悬停看全**:260px 放不下长标题,截断是必然的;
+- **时间是渐进式的**(`utils/workspace.ts: formatTime`):刚刚 / N 分钟前 / 今天 HH:mm / 昨天 /
+  MM-DD —— 原来统一显示 HH:mm,根本看不出哪个是刚聊过的;
+- 删除按钮平时隐藏,悬停 / 当前会话 / 键盘聚焦才出现(悬停时浅红底),平时不占视觉;
+- 会话列表的滚动条改成 6px 细条(`scrollbar-width: thin`),默认宽滚动条在窄栏里太占地方。
+
+### 实现
+
+- 存储:agent 用 ContextVar 保存"当前运行的工作区",worker 每次运行开始时按
+  `session.workspace` 设置;`bash` 的 `cwd`、`read`/`write`/`edit`/`grep`/`glob` 的相对路径解析、
+  系统提示词里的 `Working directory:` 都读它——所以模型"看到"的就是这个目录;
+- 路径校验在 `common.runtime.resolve_workspace()`:展开 `~`、转成绝对路径(跟随符号链接),不存在
+  或不是目录时直接报错,不会把会话改坏;
+- `workspace` 存在 `sessions` 表,重开会话/重启服务后保持;`GET /api/sessions` 的每条会话都带
+  `workspace`(侧栏据此分组),`GET /api/sessions/{id}` 与流式 `meta` 事件的 `cwd` 返回该会话
+  实际使用的工作区;
+- `grep`/`glob` 的结果路径仍相对工作区显示;模型若给了工作区之外的绝对路径,会原样显示(不再报错);
+- 命令行模式始终用启动目录(`settings.DEFAULT_CWD`),不参与会话级设置。
+
+## 项目说明书(AGENTS.md)
+
+工作区根目录放一个 `AGENTS.md`,内容会被注入 **system 提示词**(每轮都带),模型不用自己去翻:
+
+```markdown
+# 这个项目的几条约定
+
+- 跑测试:`uv run pytest -q`
+- 代码风格:单引号、行宽 100
+- 目录:`graphcode/` 后端、`frontend/` 前端
+```
+
+- 两份文件:全局 `~/.graphcode/AGENTS.md`(所有工作区共用,写在前面)+ 工作区的
+  `<workspace>/AGENTS.md`(更具体,写在后面);都有就都注入,每份带一行来源路径;
+- 注入在 system 提示词的 `## Project instructions (AGENTS.md)` 段里,位置是**基础说明之后、
+  压缩摘要之前**:说明书是稳定的一段,放在会变的摘要前面,前缀缓存才不会被白白改掉;
+- **HTML 注释 `<!-- ... -->` 会被剥掉** —— 写给自己看的备注不该占模型的上下文;围栏代码块与
+  行内代码里的 `<!--` 保留原样(那多半是文档在讲 HTML);
+- 整段最多 `settings.AGENTS_MAX_CHARS`(8000 字符),超了截断并在末尾说明(别悄悄少半截);
+- 按 `(路径, mtime, size)` 缓存:改完立刻生效,不用重启服务;文件不存在时**一个字都不加**
+  (不然会白改前缀、让整个会话的缓存冷掉);
+- 它属于缓存前缀的一部分(跟摘要段、`Working directory` 一样):改了内容 = 这个会话的
+  DeepSeek 前缀缓存冷一次;
+- 实现在 `common/instructions.py`,`build_system_prompt()` 调用 `load_instructions()` ——
+  `llm_call`、分叉摘要(`compact.summarize`)、上下文估量(`usage.context_usage`)都走同一个
+  函数,所以三处的提示词永远一致;
+- 读不了(权限/当成目录)就当没有,不会让对话失败。
+
+仓库根目录就有本项目自己的 `AGENTS.md`(开发命令、中文注释与「为什么」的要求、验证与
+清理临时文件的硬规矩、提交格式),在本仓库里跑 graphcode 时它会自动注入。
+
+## 图片输入与思考强度
+
+`deepseek-flash` 支持**图片输入**和**思考模式**(可调思考强度),两者都已接入。
+
+### 图片输入
+
+- 前端输入区点 📎 选图、直接 **Ctrl/Cmd+V 粘贴**、或把图片**拖进输入区**;最多 6 张;
+- 图片在前端先转成 data URL,超过 1.5MB 的会用 canvas 压到最长边 1600px 再以 JPEG 重编码,
+  免得把几十 MB 的原图塞进请求体和 checkpoint;
+- `POST /api/chat` 的 `images` 字段是 data URL 列表(JPEG/PNG/GIF/WebP),后端以 OpenAI 兼容的
+  `{"type":"image_url","image_url":{"url":...}}` content-block 挂进 `HumanMessage`;
+- 只发图片不打字也可以(`message` 可以为空串);
+- 图片和文本一起存在 checkpoint 里,历史回放(`GET /api/sessions/{id}`)会还原成
+  `{"kind":"image","url":...}`;压缩历史时图片不会进摘要文本,只留一个 `[N 张图片]` 占位;
+- 上下文占用按每张图一个粗略常数估算,真正的值由模型返回的 usage 给出(那才是锚点)。
+
+### 思考强度
+
+- 取值与 DeepSeek 的 `reasoning_effort` 一一对应:`none`(关闭思考)/ `low` / `high` / `max`,
+  默认 `high`(与 DeepSeek 的默认一致);
+- 输入区工具条的「思考」下拉是**会话级**的,存在 `sessions.reasoning_effort`,重启后保持,**下一轮生效**;
+- 实现:`agent` 用 ContextVar 存本次运行的强度,`llm_call` 通过 `model_for_effort()` 取模型——
+  默认强度直接用 `model_with_tools`(不传参数与传 `high` 等价),其他强度临时
+  `bind(reasoning_effort=...)`;
+- 思考模式下模型的思维链通过 `reasoning` 事件流式推给前端,展示成可折叠的「思考过程」块;
+  历史里的思维链存在 `AIMessage.additional_kwargs.reasoning_content`,
+  `GET /api/sessions/{id}` 会还原成 `{"kind":"reasoning","text":...}`;
+- 思考模式不支持 `temperature` 等采样参数(DeepSeek 侧会忽略,不会报错)。
+
+## AI 辅助(自动命名标题 + 输入框幽灵补全)
+
+两个都用**非思考的小模型调用**(`agent/llm.py: aux_model`)—— 不绑 tools、关思考、独立
+`max_tokens` + `timeout`。为什么另起一个函数而不是复用主模型的三样差异:
+
+- **不绑 tools**:工具 schema 占 1668 token,标题和补全这种几十字的活儿用不上;
+- **关思考**(`settings.AUX_REASONING_EFFORT = "none"`):实测同一句「17*23=?」,思考开着
+  `prompt_tokens=43 / completion_tokens=20`(其中 `reasoning_tokens=18`),关掉后是 `17 / 1`
+  —— 连请求都变短了(思考模式会额外塞一段格式要求)。顺便确认了输入区那个「思考:关」
+  选项是真的有效(`reasoning_effort="none"` 与文档里的 `{"thinking":{"type":"disabled"}}`
+  实测等价,都是 `reasoning_tokens=0`);
+- **独立上限**:补全绝不能长篇,也不能拖住输入框。
+
+两者都**不计入 `session_usage`** 的缓存命中率统计:它们的前缀和主请求完全不同(没绑 tools、
+system 也不一样),记进去只会把界面上那个 99% 拉下来,那不是缓存失效。
+
+配置面板(侧栏底部 ⚙)里各有一个开关,存在 localStorage,默认都开。
+
+### 自动命名会话标题
+
+建会话时 `touch_session` 就把标题设成首条用户消息的截断版(`derive_title`,`TITLE_MAX=60`),
+列表里立刻有字;第一轮跑起来后再用模型压成短标题(`AUTO_TITLE_MAX_CHARS=20`)替换:
+
+- **触发在 `api/worker.py: start_title_task`**:只在 `title == derive_title(user_message)` 时做
+  —— 用户手动改过名、已经命名过、或者这根本不是首轮(`/api/resume` 的 `user_message=None`)
+  都不动;
+- **另起线程,和本轮生成并行**:命名要发一次模型请求(实测 0.4~0.9s),同步做会给首屏回答
+  凭空加近一秒;并行跑的话答案还没吐完标题就已经回来了。收尾
+  `join(timeout=AUTO_TITLE_JOIN_TIMEOUT=2.0)`,超时就先发 `done`(标题下次刷新列表时出现);
+- 标题写好立刻广播 `{"type":"title","session_id","title"}`,前端 `useChatRun` 收到就直接改
+  `store.sessions` 里的那一行(不用等列表刷新);
+- `storage.set_title` **不动 `updated_at`**:那列是侧栏的排序键,改它会让列表在回答还没结束
+  时就跳一下;
+- 模型输出要洗(`naming.clean_title`):只取第一行、去引号、去「标题:/Title:」前缀、压空白、
+  超长截断 + `…`;命名失败/超时一律静默(保留截断标题,不弹 banner);
+- 开关:前端配置面板的勾选框 → `POST /api/chat` 的 `auto_title` → `Session.auto_title`
+  (不落库,每次请求都带)。
+
+### 输入框幽灵补全
+
+打字停顿后,把最近几轮对话 + 已经打的草稿发给模型,让它续写接下来该说的话,以灰字紧接在
+输入框内容后面(Tab / 光标在末尾按 `→` 接受,Esc 忽略)。
+
+**提示词的形状是刻意排的**(`agent/suggest.py`):**稳定前缀在前、每次变化的草稿在最后**
+
+```
+[SystemMessage: 固定指令 + 最近几轮对话]   ← 同一轮里每次都一样(命中前缀缓存,0.02 元/M)
+[HumanMessage: 用户已经打的字 + 「接着写」]  ← 每次都不一样(未命中价,1 元/M)
+```
+
+DeepSeek 的缓存按前缀匹配(见「DeepSeek 前缀缓存」),这样连打几个停顿只付「草稿那一小段」
+的未命中价:离线拿真实会话估过,上下文 ≈415 tokens、草稿 ≈10 tokens,命中后每次约 0.00013 元,
+最坏全未命中约 0.00055 元。上下文只送 human/ai 的**正文**(工具结果对「下一句想说什么」毫无
+帮助,而一个 grep 的结果就几千 token),用 `history.page(turns=SUGGEST_CONTEXT_TURNS=3)` 取
+最近 3 个提问,每条截 `SUGGEST_CONTEXT_CHARS=800`。
+
+- **`POST /api/suggest`**(`api/routes_aux.py`)刻意不拿 `session.lock`、不写任何东西:
+  这只是打字停顿时的一个建议,不能挡住正在跑的那一轮;失败/超时/草稿太短
+  (`SUGGEST_MIN_DRAFT=3`)/会话不存在一律返回空串,不报错;
+- 模型输出要洗(`suggest.clean_suggestion`):只取第一行、去引号、**剥掉模型复述的草稿前缀**、
+  截到 `SUGGEST_MAX_CHARS=60`(再长就是开始编答案了);
+- **前端(`hooks/useSuggestions.ts`)**:防抖 `SUGGEST_DEBOUNCE_MS=600`(一直打字时一个请求都
+  不发);切会话 / 发送 / 开始生成 / 草稿变了都立刻作废(响应回来时校验 `slice.input === draft`,
+  对不上就丢);`store.slice()` 钉住发起时的会话,响应写回它自己的桶(同屏多路流);
+  Esc 关掉的草稿记进 `dismissedRef`,同一个草稿不再问(接受之后也一样,等用户继续打字再问);
+  输入法组合中(`compositionstart/end`)跳过,免得拿拼音去问模型;
+- **显示(`components/Composer.tsx`)**:textarea 没法只给后半截上灰色,所以叠一个「镜像层」
+  `.composer-ghost` —— 已输入的文本透明(还是由 textarea 自己显示)、补全那段是灰字,字体 /
+  行高 / 内边距和 textarea 完全一致。踩过的坑:textarea 默认是 `inline-block`,底部有约 5px
+  的基线空隙,镜像层就比它高 5px(实测 26px vs 31px)—— 给它 `display: block` 之后两个盒子
+  四个边完全重合;文本超过 `MAX_TEXTAREA_HEIGHT` 后 textarea 内部滚动,镜像层要跟着同步
+  `scrollTop`;
+- 开关:配置面板的勾选框,关掉后前端根本不请求 `/api/suggest`。
+
+## 上下文管理
+
+### 显示
+
+顶栏右侧的占用条显示当前上下文用量(百分比 + tokens / 窗口),悬停可看到明细,竖线是自动压缩阈值。数值来自 `agent.usage.context_usage(messages, summary, compaction)`:
+
+- **以模型返回的 `usage` 为锚点(准)**:最近一次 `llm_call` 的 `usage_metadata.input_tokens` 就是当时的完整提示词大小(system + 工具 schema + 摘要 + 历史),加上它自己的输出,再补上之后新增消息(工具结果等)的估算。
+- **没有锚点时(估算)**:刚压缩完、或历史来自旧版本时,按字符类别加权估算。实测 `deepseek-flash` 每 1k 字符约:中文 523 / 英文 156 / 代码 253 / JSON 344 / 数字 454 tokens,估算按偏保守(偏高)的权重取,宁可早压缩也不贴着上限。
+- 同样的明细也会随流式 `context` 事件推给前端,所以运行中占用条实时更新。
+- 占用条旁边的**缓存灯**是 DeepSeek 前缀缓存的命中率(见下文「DeepSeek 前缀缓存」)。
+
+### 顶栏与输入区工具条(谁是状态,谁是操作)
+
+顶栏只放「看一眼就知道状态」的东西:`graphcode` 品牌、缺 Key 警告、上下文占用条 + 缓存灯、
+「▶ 服务」、界面模式(`精简 / 详细`)。**会话级设置搬到输入区工具条**了(输入框下方那一行,
+`frontend/src/components/SessionTools.tsx`):人工审批开关、思考强度下拉、`📝 摘要`、`🗜 压缩上下文`。
+
+为什么搬:这些控件原来都在顶栏右侧,窄窗口下整行放不下,`.header-title` 会被压成 0 宽而里面的
+品牌 logo 溢出、**压在按钮上**。搬走之后顶栏常驻只有 5 项,900px 宽也不重叠(`.header-title`
+另外加了 `overflow: hidden` 兜底)。摘要面板跟着挂在输入区,所以它向上弹(`.summary-panel.up`)。
+
+### 自动压缩
+
+图里新增 `compact_node`,在两个入口被路由到:
+
+- `START → route_entry`:手动请求或用量已达阈值时先压缩,再进 `llm_call`;
+- `tool_node → after_tool_node`:每批工具执行完也检查一次,因为一次 `bash`/`read` 的输出就可能顶掉几万 token。
+
+阈值由 `settings.CONTEXT_WINDOW`(1M,deepseek-flash 的官方窗口)与 `settings.AUTO_COMPACT_RATIO`(0.4,即约 400K)决定。压缩后继续本轮对话,不需要用户干预。
+
+### 主动压缩
+
+- 网页端输入区工具条的「🗜 压缩上下文」按钮(可填「压缩重点」,例如「只保留和登录相关的改动」);
+- `POST /api/compact`(`{"session_id","focus"}`),流式返回 `compacting` / `compaction` / `context` 事件;
+- 命令行 `/compact [重点提示]`。
+
+有未完成的挂起任务时拒绝压缩(先恢复或停止,避免与中断点交错)。
+
+### 压缩怎么做
+
+`compact_node`(`graphcode/agent/compact.py`):
+
+1. 把消息按「不可拆分单元」分组:带 `tool_calls` 的 `AIMessage` 与其全部 `ToolMessage` 必须在一起,切分只发生在组边界,否则会造出「有 tool_call 没有结果」的非法历史;
+2. 从后往前保留最近的若干组,直到同时满足 `KEEP_RECENT_MESSAGES`(10 条)和 `KEEP_RECENT_TOKENS`(40K)两个下限——都满足才算够,所以保留段取两者中较长的那段;并尽量让保留段从一条用户消息开始(不把某一轮劈开),但为此多留的 token 超过 `KEEP_RECENT_TURN_EXTRA_TOKENS`(20K) 就放弃对齐、从组边界切(长 agent loop 的一个用户回合可能有十几万 token,一路往前找用户消息会让保留段失控);手动压缩保留更少(`KEEP_RECENT_MANUAL_MESSAGES=4`)且不看 token 下限;
+3. 其余旧消息交给模型按固定 5 段结构生成摘要(会话意图 / 决策与发现 / 文件与产物 / 当前状态 / 下一步),摘要写入 `state.summary`;
+4. 状态里用 `RemoveMessage(REMOVE_ALL_MESSAGES)` + 保留段整体替换历史(所以 `messages` 的 reducer 从 `operator.add` 换成了支持删除的 `add_messages`);
+5. `llm_call` 把摘要拼进 system prompt 的 `## Summary of earlier conversation` 段,模型据此继续工作。
+
+多次压缩是增量的:已有摘要会一起送给模型,要求在**保留原有全部仍然相关信息**的前提下补充新内容(否则第二次压缩会把第一次的结论浓缩掉)。
+
+其他细节:
+
+- 摘要调用是独立的模型调用(`agent.llm.summary_model`,`max_tokens=settings.SUMMARY_MAX_TOKENS=4000`),不走 `llm_call`,因此不计入 `MAX_LLM_CALLS` 步数预算,也不会把摘要文本推给前端当 token;
+- **压缩掉的历史原文会落盘**:`_offload_history` 把这次被摘要替换的消息追加进
+  `~/.graphcode/artifacts/<session>/conversation_history.md`(每次压缩一段),`compaction.history_path`
+  记下路径,`llm_call` 把它拼进 system prompt 的 `## Compacted history (full text)` 段 —— 摘要是有损的,
+  有了路径模型可以自己用 `read`/`grep` 把被压掉的细节翻回来(以前压缩是**彻底丢弃**:界面流水还在,
+  但模型看不到)。落盘必须在 `summarize` **之后**:分叉摘要要求请求前缀与主请求一致,若提前写出来,
+  system 提示词里就会多一段路径说明,前缀对不上、缓存白费;落盘失败会返回空串,这时保留**上一次**
+  的路径(`_offload_history(...) or prev_history`)—— 不然 system 里那条「原文在这个文件」的指路
+  就没了,之前压掉的细节彻底失联;
+- 送进摘要的单条消息按 `SUMMARY_MSG_MAX_CHARS=8000`(保留头尾)截断,总量按 `SUMMARY_INPUT_MAX_CHARS=240K` 截断,避免摘要请求本身就超窗口;
+- 摘要调用自己消费流式 chunk 并轮询停止信号,压缩途中点停止同样能立刻中断;
+- 步数预算改用 `state.llm_calls` 计数(`should_continue`),不再数消息条数——否则压缩删掉消息会把本轮的步数预算清零。
+- 压缩只改 checkpoint(模型上下文),**不改界面历史流水**(`storage/history.py` 的 `messages` 表):
+  压缩后 checkpoint 里只剩「摘要 + 最近若干条」,但界面上往回翻仍能看到完整对话;
+  摘要文本可在输入区工具条的「📝 摘要」查看(面板向上弹出)。
+
+### 历史修复(为什么每次请求前都要补 ToolMessage)
+
+`agent/history.py: ensure_tool_results` 在 `llm_call` 组装 prompt 前跑一遍,修两类不合法历史
+——模型 API 对这两类都会直接返回 400(`An assistant message with 'tool_calls' must be followed
+by tool messages`):
+
+1. **工具调用没有结果**:运行在 `tool_node` 中途被停止/抛错时,checkpoint 里可能只剩
+   `AIMessage(tool_calls)`;补一条 `INTERRUPTED_TOOL_RESULT`。孤立的 `ToolMessage` 直接丢掉。
+2. **`invalid_tool_calls`(模型把 arguments 写成坏 JSON)**:`_convert_message_to_dict` 会把它们
+   **混在 `tool_calls` 里**发给模型,所以它们同样必须有配对的 `ToolMessage` —— 补一条
+   `MALFORMED_TOOL_RESULT`(文案与「被中断」分开,免得模型以为工具跑过一半)。
+   以前只遍历 `msg.tool_calls`,这类调用没人补结果,下一轮请求必然 400。两个补充:
+   - **已经有结果的必须原样保留**:以前那条分支对「id 已在 tool_results 里」写的是 `continue`,
+     而循环末尾 `i = j` 会把收集到的 ToolMessage 整段跳过 —— 等于把合法配对删掉(下次必然 400),
+     与上面 `tool_calls` 分支的写法也不一致;
+   - 没有 `id` 的 `invalid_tool_calls` 没法造配对的 `ToolMessage`(只有 `None` 可填),原样留着
+     —— langchain 解析流式 chunk 时通常会给 id,真没有属于上游丢信息,这里不编造。
+
+`group_messages`(压缩切分的最小单元)也跟着把 `invalid_tool_calls` 算进「带调用」的消息:它们
+同样要有配对结果,不能被切到另一组去。
+
+### 工具输出落盘与「旧结果替身」
+
+`MAX_OUTPUT`(30K 字符)原来是把中段**永久丢弃**:模型想看被丢掉的那段只能重跑命令(有副作用
+的命令还不能重跑)。现在分三层:
+
+1. **单次输出过大 → 落盘**(`common/text.py: truncate_output`):完整内容写进
+   `~/.graphcode/artifacts/<session>/<label>-<hash>.txt`(内容寻址,重复落盘幂等),工具结果里
+   只留头尾 + 路径 + 一句「用 `read(path, offset, limit)` 或 `grep` 看剩下的」。落盘失败(磁盘/权限)
+   退回中段截断,不让工具因此报错。删除会话时该目录一并清掉。
+2. **较早的超大工具「参数」→ 截短**(`agent/history.py: shrink_old_tool_args`):`write` 的
+   `content`、`edit` 的 `old_text`/`new_text` 都在 `AIMessage.tool_calls` 里,压缩前一直全量
+   留在上下文。实测三个真实会话的当前上下文:工具参数占 **21% / 44% / 26%**(最大头是
+   `write.content`,一个会话累计 12 万 token),比工具结果还猛。单个字符串参数截到
+   `EVICT_ARG_MAX_CHARS`(2000 字符)+ 一句说明;预算 `EVICT_TOOL_ARG_TOKENS`(60K)→
+   `EVICT_TOOL_ARG_KEEP_TOKENS`(20K),同样带滞后。
+   - **只截已经有 `ToolMessage` 结果的调用**:待执行的调用把参数截了,工具就会收到残缺参数。
+3. **较早的超大工具「结果」→ 替身**(`agent/history.py: evict_old_tool_results`):把较早的
+   `ToolMessage` 换成「头尾预览 + 落盘路径」。预算 `EVICT_TOOL_RESULT_TOKENS`(80K)→
+   `EVICT_TOOL_RESULT_KEEP_TOKENS`(40K)。
+
+两层的预算都**带滞后**:合计超过阈值才动手,一动就砍到 keep 以下 —— 一次替换一整批,不是每轮
+动一点。为什么带滞后:每改一次前缀,DeepSeek 的前缀缓存就整个冷掉(见下文),小步频改比整段
+摘要还亏。
+
+被改动的消息**保留原 id** 写回状态(`add_messages` 同 id 原位替换),所以模型看到的顺序不变。
+界面历史流水(`messages` 表)里记的是原文(`INSERT OR IGNORE`,同 key 不会覆盖)。
+这两层的目的是推迟整段摘要 —— 摘要要调模型、还要换掉整个前缀,比这里贵得多。
+
+### DeepSeek 前缀缓存(怎么提高命中率)
+
+DeepSeek 的**上下文硬盘缓存**对所有请求默认开启,规则和 Anthropic/OpenAI 的提示缓存不一样,值得单独说:
+(官方文档:<https://api-docs.deepseek.com/guides/kv_cache>)
+
+- **按前缀匹配,从第 0 个 token 起**:只有请求的**开头**和以前某次请求完全相同才算命中;
+  中间某一段重复不算(「只有当两个请求的前缀内容相同时才算重复」);
+- 缓存以「前缀单元」为单位落盘(请求的用户输入结束处、模型输出结束处、以及长输入按固定间隔),
+  后续请求必须**完整匹配**某个单元才命中;最小 64 token 一个单元;
+- 命中部分按 **0.02 元/百万 token** 计费,未命中按 **1 元/百万 token**(差 50 倍);
+- 「尽力而为」,不保证 100% 命中;长时间不用的缓存会被清掉(一般几小时到几天)。
+
+响应里的 `usage.prompt_cache_hit_tokens` / `prompt_cache_miss_tokens` 就是每次请求的实际命中/未命中,
+`langchain_deepseek` 把它们映射进 `usage_metadata.input_token_details.cache_read`。
+
+**顶栏占用条旁边的缓存灯显示的是「本会话缓存命中率」**(标签只写「缓存 99.4%」),不是最近一次请求:
+
+- 数据来自 `session_usage` 表(`graphcode/storage/usage.py`):每个会话一行,每次模型调用
+  (`llm_call` 和压缩摘要那次)把 `input_tokens / cache_hit_tokens / output_tokens` 累加上去。
+  为什么单独一张表:每次调用的 usage 挂在 checkpoint 的 AIMessage 上,而**上下文压缩会把旧消息
+  删掉**,那些调用的用量就查不到了。累计表不受压缩影响,也不随对话增长(一行一个会话)。
+- 命中率 = 累计命中 / 累计输入,直接对应成本(命中 0.02 元/M,未命中 1 元/M);
+- 指示灯分**四档**(`ContextBar.cacheTier`),颜色 + 圆点 + 百分比一起看:
+  `99% 以上` 绿 / `97%~99%` 黄绿 / `90%~97%` 琥珀 / `90% 以下` 红
+  (差 50 倍单价,99% 与 90% 的花费差了近 5 倍,所以值得分档);
+- 悬停可看明细(三行):命中率 + 调用次数、命中/未命中 tokens、当前档位说明;
+- 运行中实时更新:`context` 流式事件里带了这份累计(`{"type":"context","context":...,"usage":...}`),
+  每次 `llm_call` / 压缩后都会发一次;
+- 升级前就存在的会话没有累计记录:`session_state()` 首次读它时用 checkpoint 里**还在的**消息
+  usage 补一份(`usage.seed`,只在一行都没有时写)。已经压缩过的会话只能补回「保留下来的那段」
+  (更早的消息不在 checkpoint 里了),之后继续累加。
+
+**实测(用真实接口验证过的规则,`tests` 里没有,数字来自开发时的实验):**
+
+| 实验 | 结果 |
+|---|---|
+| 同一个请求连发两次 | 第二次命中 95.8% |
+| 「分叉」:上次的 messages 原样 + 末尾追加一条 | 命中 95.5%(只有追加的那条是未命中) |
+| 同样的 messages 但**不绑 tools** | **0%**(tools 的 schema 也算在前缀里,少了 1668 token,从第 0 个 token 起就对不上) |
+| 绑 tools,只改 `max_tokens` | 命中 95.8%(不影响前缀) |
+| 绑 tools,改 `reasoning_effort`(low/high/max) | 命中 95.8%;只有 `none` 会换掉前缀 |
+| 绑 tools + `tool_choice="none"` | **0%**(那样 tools 会被整个从请求里去掉) |
+
+**这个项目里未命中 token 都花在哪**(拿真实库的 usage 统计,4 个会话 / 2125 次模型调用):
+
+| 会话 | 累计输入 | 命中率 | 未命中 | 其中「压缩后第一次调用」(100% 未命中) |
+|---|---|---|---|---|
+| hi | 180.9M | 99.6% | 0.69M | 0.19M |
+| 你好呀 | 241.1M | 99.6% | 0.95M | 0.23M |
+| 看看当前项目 | 164.1M | 99.4% | 0.99M | 0.45M |
+| 你好呀(短) | 1.9K | 88.5% | — | — |
+
+- 稳态(agent 循环里一步步追加消息)本来就是 **99.4~99.6% 命中**——前缀只增不改,不用改;
+- 未命中的大头就三块:① **压缩之后第一次调用**(换掉了整个前缀,必然 100% 未命中,约等于「保留段」那么大);
+  ② **摘要调用本身**(以前用独立的 `SUMMARY_PROMPT` 当 system 提示词,和主对话前缀完全不同 → 100% 未命中重读);
+  ③ 零散的大块未命中;
+- 换句话说:压缩越频繁、保留段越大,未命中越多。
+
+**为此做的三件事:**
+
+1. **分叉摘要**(`compact.summarize(..., fork=True)`):摘要请求不再换 system 提示词,而是
+   **原样复用主请求的前缀**(`system(build_system_prompt(summary))` + 待压缩的那些原始消息)再在末尾
+   追加一条摘要指令。摘要的格式要求(`SUMMARY_PROMPT`)、旧摘要合并、用户重点全部塞进末尾那条指令。
+   实测端到端:热身一次之后,分叉摘要命中 **89.9%**(未命中的只有那条 ~500 token 的指令),
+   而旧的独立提示词是 100% 未命中(真实会话里 240K 字符 ≈ 十万 token 重读一遍)。
+   为此 `agent.llm.summary_model()` 也要**绑上同一套 tools / 思考强度**——前缀必须逐字节一样。
+   `fork` 只在「前缀还热」时用(`compact.cache_hit_ratio(messages) >= settings.CACHE_WARM_RATIO=0.5`,
+   看最近一次调用的 usage);冷缓存(新会话、隔天回来手动压缩)仍走旧的截断渲染,送的 token 少,更划算。
+   分叉那条路万一模型去调工具、没写正文(返回空),会自动退回截断渲染再要一次。
+2. **把保留段压小**:`KEEP_RECENT_TOKENS` 150K → **40K**,并给「往前找用户消息」加 20K 预算。
+   压缩后第一次调用的未命中大小 ≈ 保留段大小,实测从 161K/238K/195K 降到 **42K/59K/40K**
+   (压缩周期也变长:留着 40K + 摘要,要再攒 360K 才触发下一次,原来只攒 250K)。
+3. **让命中率看得见**:顶栏缓存灯「缓存 xx%」(四档配色) + 悬停明细(命中/未命中 tokens、调用次数),
+   这样调参数之后能立刻看到有没有用。
+
+要注意的边界:换模型 / 换 API Key / 改思考强度到 `none`、以及**压缩本身**,都会让前缀冷掉;
+压缩之后那一次调用无论如何都是全量未命中(上下文已经被换掉了),能做的只是让它尽量小。
+
+## 配置(API Key)
+
+DeepSeek API Key 有两种来源,**本地保存的优先,其次环境变量**:
+
+1. **网页端「配置」面板**(左侧边栏底部 ⚙):粘贴 key →「保存」,后端先调 `GET /models`
+   验证(401 直接拒绝保存,402 余额不足会提示但仍可保存),通过后写入
+   `~/.graphcode/config.json`(目录 700、文件 600,`GRAPHCODE_CONFIG` 可改路径;跟项目目录
+   无关,同一台机器的多个工作区共用一份 Key)。
+   保存后**立即生效**,不需要重启服务——`agent.llm.chat_model()`
+   按当前生效的 key 懒加载并缓存模型客户端,换 key 后下一轮 LLM 调用就用新客户端。
+2. **环境变量 `DEEPSEEK_API_KEY`**:面板里的「检测环境变量」按钮会显示是否检测到
+   以及脱敏后的提示(`sk-…abcd`);环境变量存在但没有保存值时直接用它。「清除」按钮
+   只删本地保存的值,环境变量里的不受影响。
+
+面板本身只有一行(⚙ 配置 · 状态圆点 · 已配置/环境变量/未配置),展开后是一个密码输入框 +
+「保存」和一个文字链接「检测环境变量」,不再铺开接口地址、完整文件路径等说明(路径放在按钮
+的悬停提示里)。展开后下面还有两个 **AI 辅助开关**(输入框补全 / 自动命名会话标题,默认都开,
+存在 localStorage,见「AI 辅助」一节)。
+
+未配置 key 时:顶栏会显示红色「⚠ 缺少 API Key」按钮(点它展开配置面板),发消息时
+后端返回明确错误「未配置 DeepSeek API Key」;`web_search`/`web_fetch` 也复用同一个 key。
+
+接口:
+
+| 接口 | 说明 |
+|---|---|
+| `GET /api/config` | 配置概览:`api_key_set` / `api_key_source`(`saved`/`env`/`none`) / 脱敏提示,不含明文 |
+| `POST /api/config/api-key` | `{"api_key"}`:校验后保存,返回新的配置概览 |
+| `DELETE /api/config/api-key` | 清除本地保存的 key(回退到环境变量) |
+| `POST /api/config/detect` | 检测环境变量 `DEEPSEEK_API_KEY` 是否已设置 |
+
+顶栏不再显示模型名(原来那个 `deepseek-flash` 徽标),只在缺 key 时显示上述警告按钮;
+模型名仍可通过 `GET /api/health` 取到。
+
+## 启动与分发(`launch.py` / `pyproject.toml`)
+
+- 端口默认 **0 = 系统随机分配空闲端口**(同时开几个也不会撞车;先自己 bind 再把 socket 交给
+  uvicorn,不存在「查完端口被抢走」的竞态),实际地址会打印出来;
+- 服务真正启动(`uvicorn` 报告 started)之后才 `webbrowser.open`,不会出现浏览器先打开看到
+  「无法连接」;没有图形环境(服务器/容器)时静默跳过,只打印 URL;
+- `--port 8001` 指定端口(被占用会报错退出并提示去掉 `--port`)、`--host 0.0.0.0` 对外监听
+  (`--host ::` 走 IPv6 双栈:`bind_socket` 按地址里有没有冒号选 `AF_INET6` 并关掉
+  `IPV6_V6ONLY`,不然 macOS 默认只收 IPv6,而 `serve()` 拼给浏览器的地址是 `127.0.0.1`)、
+  `--no-browser`(或环境变量 `GRAPHCODE_NO_BROWSER=1`)不自动开浏览器;
+- **Ctrl+C 能真正退出**:收到 SIGINT/SIGTERM 时先置位进程级 `SHUTDOWN`(`api/runtime.py`),
+  流式响应(`api/stream.py` 的 NDJSON 生成器)看到它以 0.2s 轮询粒度收尾返回;同时给 uvicorn
+  配了 `timeout_graceful_shutdown=3` 兜底。以前生成器死等 `events.get()`,只要浏览器还挂着
+  一条流连接,uvicorn 的优雅关闭就无限等它结束,表现是 Ctrl+C 没反应、只能 `kill -9`;
+- `graphcode chat` 走终端交互(与网页端功能对应:/q 退出、/c 清空会话、/compact 压缩);
+- `python -m graphcode` 等价于 `graphcode` 命令;`uvicorn graphcode.api.app:app` 与老的
+  `uvicorn web_server:app` 也仍然可用;
+- 数据在 `~/.graphcode/`(`graphcode.db` + `config.json`),与项目目录无关,换工作区/重装都不丢历史。
+
+分发名是 **`graphcode-cli`**(PyPI 上的 `graphcode` 已被别人占用),装完命令是 `graphcode`,
+入口点 `[project.scripts] graphcode = "graphcode.launch:main"`。前端产物(`frontend/dist`)
+在构建 wheel 时被放进包的 `graphcode/web/`(见 `pyproject.toml` 的
+`[tool.hatch.build.targets.wheel.force-include]`),所以发版前必须先构建前端;
+`frontend/dist` 在 `.gitignore` 里,靠 hatch 的 `artifacts` 配置才能进 sdist/wheel。
+运行时由 `api/app.py` 的 `find_dist()` 先找 wheel 里的 `graphcode/web/`、再找仓库的
+`frontend/dist/`;两处都没有时仍能起服务(只有 API),根路径会提示先构建前端。
+
+安装与常用命令见 [README.md](README.md)。
+
+## 界面模式(精简 / 详细)
+
+顶栏右侧的「精简 / 详细」按钮控制消息区怎么显示,**默认精简**;选择存在 `localStorage`
+(`graphcode.ui.compact`),刷新后保持:
+
+- **精简(默认)**:每条用户提问下只显示**最终答案**;思考链、工具调用、以及模型边干活边
+  说的「我先看一下」都收进一个折叠块里。折叠块标题行有:
+  - **标题**:运行中按阶段显示「**思考中** / **工具调用中** / **回复中**」(刚发出、或工具刚返回
+    在等模型时也算「思考中」),结束后显示「**生成过程**」(文案在 `frontend/src/constants.ts`
+    的 `PHASE_LABELS` / `PROCESS_LABEL_DONE`);
+  - **呼吸灯**:运行中是蓝色小点缓慢呼吸,等待审批时变黄、节奏放慢,结束后是灰色暗点;
+  - **步数指示器**:这一轮里工具调用的次数(如「3 步」);
+  - **状态文案**:正在跑的工具名(等宽 + 主题色)/ `等待人工审批` / `已暂停,可继续运行` / `已取消`;
+  - **实时预览**(运行中 / 待审批):固定 3 行高、左侧一条竖线,一次只放一类内容——
+    最近几次工具调用(图标 + 工具名 + 参数 + 状态),或当前**正文**的末尾;
+    **思考内容不出现在这里**,在思考阶段只显示「三个跳动的点 + 思考 N 字」;
+  - **小结**(结束后):每个工具一张小胶囊(`$ bash ×42`、`✄ edit ×13`…,按次数从多到少)
+    + `思考 N 字` + `说明 N 字`(都只是统计,不含内容);
+  - 点标题、预览或小结展开:里面是思考块(**默认折叠**,点开才看到思维链)与工具卡片
+  - 思考内容在 `groupExchanges` 之后仍然留在 `process` 里(点开能看),
+    但 `livePreview` / `processSummary` 都不会把它当正文输出——预览里最多只有字数
+- **详细**:原来的展示方式,思考块、每张工具卡、每段中间文字都平铺出来
+
+> 布局注意:`.chat` 是纵向 flex 滚动容器,`.process` 有 `overflow: hidden`,若不给它
+> `flex: 0 0 auto`,flex 收缩会把它压成只剩边框的 2px 细线(看起来像「完全没有这个样式」)。
+
+### 最终答案怎么判定
+
+一次提问后面可能跟着很多个 assistant 回合(每次模型调用一条,带思考 / 工具 / 文字)。
+精简模式把**整个提问里最后一段非空正文**当成最终答案,而且它必须出现在**最后一次工具调用
+之后**。运行中无法判断一段正文是不是最终答案(模型说完「我先看一下」才发起工具调用),所以
+**运行结束前所有正文都只在折叠块里显示**,结束后最终答案才出现在框外。代价是精简模式下
+最终答案不在框外逐字输出。
+
+- 分组的纯函数在 `frontend/src/utils/exchanges.ts`(`groupExchanges` / `livePreview` /
+  `processTitle` / `processStateText` / `processSummary`):输入 turns + 是否 live,输出
+  `Exchange { user, process, answer, steps, runningTool, status, phase }`;
+  `livePreview` 返回 `text` / `tools` / `thinking`(只有字数)三者之一,
+  `processSummary` 返回 `{ tools: [{name,count}], reasoningChars, narrationChars }`;
+- 窗口从中间开始时(分页只加载了后半段)前面的 assistant 回合归成一组(`user: null`);
+- 流式期间每次 token 提交都会重新分组,`reuseExchanges` 按内容比较复用没变的组对象,
+  只有正在变化的那一组重渲染(`ExchangeView` 是 `memo` 的);
+- 判断都是纯函数、不依赖 React:10 组用例覆盖纯问答 / 思考 / 多回合 / 流式中 / 暂停 /
+  待审批 / 取消 / 中间开头 / 并行工具 / 中断无答案。
+
+## 摘要面板
+
+`frontend/src/components/SummaryPanel.tsx` + `frontend/src/utils/summary.ts`。
+
+原来摘要直接 `<pre>{summary}</pre>` 摊原文:模型写的 `## SESSION INTENT`、`**粗体**`、
+`` `文件路径` `` 全都原样带出来,长摘要(几千字)读起来很累。现在做了两件事:
+
+- **排版**:解析 Markdown 子集(不引第三方库)——`##` / `###` 标题、`- ` / `1. ` 列表、
+  段落,行内 `` `code` `` 与 `**粗体**`。解析不出来的一律当普通文字显示,**绝不丢内容**。
+  - 标题:`##` 是蓝色大写小标题(左侧竖线),`###` 是深色小标题;
+  - 列表:无序用 `•`(`li::before`),有序保留**原文序号**(模型写 `5.` 就从 5 开始,
+    不重新从 1 数);
+  - `code` 用等宽小色块(`0.9em`,浅灰底 + 细边框),长路径 `word-break: break-all`;
+  - 粗体里**还能嵌一层代码**:模型确实会写 `` **`cmd`** ``、`` **…`DEEPSEEK_API_KEY`** ``,
+    所以行内解析是递归的(`bold` 节点里放 `parts`)—— 不递归的话那两个反引号会原样露出来。
+- **头部**:压缩信息做成小胶囊(`自动压缩` / `776 条 → 摘要` / `400K → 238K`)再加
+  「几节几行」,右侧「复制」把摘要原文(Markdown)写进剪贴板,「×」关闭。
+
+面板宽 `min(680px, 88vw)`、高 `min(60vh, 560px)`,超了内部滚动;右对齐到「摘要 / 压缩」
+按钮那一组(`.summary-panel.up { right: 0 }`),往左展开不会冲出窗口右边。
+(曾经写的是 `left: 0`,面板会从按钮位置往右伸出 680px 跑到窗口外面。)
+
+## 输入区与焦点
+
+`frontend/src/components/Composer.tsx`。
+
+- **卡片式**:`.composer-box` 包住文本框和底部那一行按钮,文本框自己无边框;聚焦时整张卡片
+  描蓝边 + 3px 微光(`:focus-within`),运行中(`.busy`)底色变灰提示现在不能输入;
+- **自动增高**:`rows={1}` + effect 里每次内容变化先 `height:auto` 再量 `scrollHeight`,
+  取 `min(scrollHeight, 220px)`(先归零才能跟着缩短回去),实测 1 行 26px → 5 行 112px → 清空 26px;
+- **底部一行**:左 `📎`(透明图标按钮,悬停才浮出来)、中间提示文字(`Enter 发送 · Shift+Enter 换行`,
+  生成中显示「生成中…」)、右「发送 / ■ 停止」(高 28px、圆角 8px,禁用时不会整块变淡而看不清字);
+- **焦点归还**:一轮回答结束时(`busy = streaming || remoteRunning` 由 true 变 false)自动
+  `textarea.focus()`,直接打下一句;页面首次打开也自动聚焦。
+  - 只在「当前没人拿着焦点(`document.activeElement` 是 body)」或「焦点本来就在输入框上」时才抢;
+    用户正在别处打字(比如侧栏配置输入框)就不打断他。
+  - 这样发消息 / 停止 / 审批 / 继续运行 / 后台运行结束(轮询到 status != running)全都统一覆盖,
+    不用在每个 action 里各写一遍 `focus()`。
+
+## 后台任务(服务)
+
+`bash` 工具要等命令结束且有 `BASH_TIMEOUT`(30s)超时,跑不了 `npm run dev` / `uv run uvicorn ...`
+这类常驻服务。`graphcode/jobs/` 提供了一套后台任务机制:
+
+| 工具 | 作用 |
+|---|---|
+| `job_start(cmd, name="")` | 在后台启动进程,立刻返回 job id / pid / 猜到的端口 / 首批日志(等约 1.2s 观察是否秒退) |
+| `job_list()` | 列出本会话的 job(状态、pid、端口、运行时长、命令) |
+| `job_logs(job_id, lines=50)` | 读最近输出 |
+| `job_stop(job_id)` | 停掉(杀整个进程组) |
+
+实现要点:
+
+- 每个 job 用 `start_new_session=True` 独立成进程组,所以 `npm run dev` 派生的 `node`/`vite` 子进程能一起收掉(SIGTERM → 等 `STOP_TIMEOUT`=3s → SIGKILL;以前注释里写 5s,实际代码里是 `min(timeout, 3.0)` 的硬编码,对不上);
+- `terminate_process` 判断的是**整个进程组**是否还活着(`killpg(pgid, 0)`),不是只看组长
+  `proc.poll()`:组长 shell 退出后,`&` 留下的后台子进程还在同组里占着 stdout/stderr 管道,
+  以前组长一退就直接 return,这些子孙永远收不掉(见下面 `bash` 的死锁);
+- stdout+stderr 合并后由读线程持续收进**有界环形缓冲**(`jobs.MAX_LOG_CHARS`,默认 200K 字符),
+  既不会把上下文塞爆,也不会因为没人读管道让子进程写阻塞;
+- 进程秒退(端口占用、命令写错)会在 `job_start` 的启动观察期内被抓到,直接把退出码和输出回给模型;
+- 端口是**启发式猜测**(`--port N`、`-p N`、`PORT=N`、`host:N`、`http.server N`),猜不到就不给链接;
+- 登记表只有内存一份,进程退出时 `atexit` 统一终止所有 job(不留孤儿);重启服务后列表是空的;
+- 删除会话会连带停掉该会话的 job;会话归属靠 `jobs` 的 ContextVar(worker 线程按会话设置),所以不同会话互相看不到对方的 job;
+- `job_start` 在 `settings.APPROVAL_TOOLS` 里:打开人工审批开关后,启动服务前也要用户点头(和 `bash` 一致)。
+
+Web 端(顶栏「▶ 服务」按钮 + 右侧抽屉):
+
+| 接口 | 说明 |
+|---|---|
+| `GET /api/jobs?session_id=` | 列表(空 `session_id` = 全部) |
+| `POST /api/jobs` | 手动启动 `{"session_id","cmd","name"}`,工作区取该会话的工作区 |
+| `POST /api/jobs/{id}/stop` / `restart` | 停止 / 按原 cmd+cwd 重启(`restarts` 计数) |
+| `GET /api/jobs/{id}/logs?lines=` | 最近输出 |
+| `DELETE /api/jobs/{id}` | 从列表移除(在跑的会先停掉) |
+
+抽屉里还能看到:运行状态圆点(运行中/已退出/已停止 + 退出码)、pid、运行时长、端口与可点的
+`http://127.0.0.1:<port> ↗` 链接、展开的日志(1s 轮询,新日志自动滚到底),以及自己手动启动
+服务的输入框。顶栏按钮上的角标显示「运行中/总数」。
+
+## 工具
+
+`graphcode/agent/tools/`:
+
+| 工具 | 作用 | 关键参数 |
+|---|---|---|
+| `bash(cmd, timeout=30)` | 执行 shell 命令 | `timeout` 默认 30s、上限 600s;输出超 `MAX_OUTPUT` 落盘 |
+| `ls(path=".")` | 列目录(目录名带 `/`) | |
+| `read(path, offset=1, limit=2000)` | 读文本文件 | 第一行是状态头 `@@ lines A-B of TOTAL \| next offset N @@`;一页还受 `MAX_OUTPUT` 字符预算限制 |
+| `write(path, content)` | 写/覆盖整份文件 | 不需要先读 |
+| `edit(path, old_text, new_text, replace_all=False)` | 精确替换 | `old_text` 必须是原文(别带行号/状态头) |
+| `delete(path)` | 删文件或目录(递归) | 不可恢复,在 `APPROVAL_TOOLS` 里 |
+| `grep(pattern, path=".", include="*", output_mode="content", max_count=200, ignore_case=False)` | 正则搜索 | 三种输出模式;`max_count` 默认 200 |
+| `glob(pattern, path=".")` | 按名字找文件(按 mtime 倒序) | 不含 `/` 的模式匹配**任意深度**;支持 `{a,b}` |
+| `web_search` / `web_fetch` | 见下文「联网工具」 | |
+| `job_start` / `job_list` / `job_logs` / `job_stop` | 见下文「后台任务(服务)」 | |
+
+几个刻意的设计(用真实会话的数据定下来的):
+
+- **read 的状态头**:给 `next offset` 模型不用自己算下一页从第几行开始;状态头之前的任何说明都
+  不属于文件内容 —— `edit` 的 `old_text` 不能带行号前缀也不能带状态头(docstring 写清楚了)。
+- **read 的一页受字符预算约束,而且状态头不能撒谎**(`read_window`):一页同时受 `limit`(行数)和
+  `MAX_OUTPUT`(字符数)限制,按行累加、放不下就在**完整行边界**停,头里报真实的 `end` 与
+  `next offset`,末尾补一句「stopped at line N … output size limit」。以前是先取 `limit` 行再交给
+  `truncate_output`,中段被挖掉后头里还写着「lines 1-1200」(假的),而且那份内容还白写一份
+  artifact(内容是带行号文本,再 `read` 回来会叠行号)。单行本身就超预算时只给它开头一段,
+  头里写 `truncated mid-line | N of M chars` —— 没有任何 offset 能取到剩下的部分。
+- **read 的边界反馈**:空文件 / `offset` 越界 / `limit < 1` 各给明确报错(以前一律 `(empty)`,
+  分不清是空文件还是越界)。
+- **grep 三种输出模式**:`content`(默认,`path:line: 文本`)、`files_with_matches`、`count`;
+  `max_count` 超了在末尾明说 `... stopped after N results`。实测无上限的 grep 一次能吃掉几万
+  token(还会把自动压缩提前触发)。
+- **glob 的深度语义**:`*.py` 匹配**任意深度** —— 模型写 glob 时想的是递归,pathlib 的
+  `root.glob("*.py")` 只匹配顶层,模型只好再补一次 `**/*.py` 白跑一轮。含 `/` 的模式相对
+  `path` 匹配;支持 `{a,b}`(用 `wcmatch`)。
+- **bash 的 `timeout`**:以前 30s 写死,45 秒的测试会被直接杀掉、只能改 `job_start`;
+  现在按次传,上限 600s(仍建议常驻进程用 `job_start`)。
+- **bash 退出时清理整个进程组,且不在读线程活着时 close 管道**:模型常写
+  `chrome ... & sleep 4; curl ...` 这种「后台起进程再查一下」的命令。组长 shell 跑完就退了,
+  但 `&` 的子 shell/Chrome 还留在同组里占着 stdout/stderr 管道 —— 读线程等不到 EOF,
+  主线程 `pipe.close()` 又去等读线程持有的缓冲锁(`_io_TextIOWrapper_close →
+  _enter_buffered_busy`),worker 线程永久死锁,前端一直转圈、点「停止」也只显示「正在停止…」。
+  现在不管命令怎么结束(正常/超时/取消)都 `terminate_process` 清掉整组子孙,`close()` 只在
+  读线程已退出时调用。实测修复后:带后台残留的命令 0.27s 返回、取消 0.33s 返回、`timeout=1`
+  1.01s 返回,且都不留 `sleep` 孤儿进程。
+- **`ls` / `delete`**:以前只能 `bash ls` / `bash rm`。`delete` 在 `APPROVAL_TOOLS` 里,
+  开了人工审批要用户点头(弹窗额外写一句「删除后无法恢复」)。
+
+## 联网工具
+
+两个工具都调用 DeepSeek 工具 API,复用模型用的 `DEEPSEEK_API_KEY`(根地址默认 `https://api.deepseek.com`,可用 `DEEPSEEK_API_BASE` 覆盖)。
+
+| 工具 | 接口 | 参数 |
+|---|---|---|
+| `web_search` | `POST /v1/tools/search` | `query`(支持 `site:` / `-site:` / `lang:` / `after:` / `before:` / `"精确短语"` 等语法)、`count` 1–50、`need_content` 是否带网页正文、`ori_question` |
+| `web_fetch` | `POST /v1/tools/fetch` | `url`(HTTP/HTTPS,≤8192 字符) |
+
+- `web_search` 返回每条结果的标题、URL、站点、发布时间、权威性、排序分、`snippet`(短摘要)与 `summary`(长摘要,给模型阅读);`need_content=true` 时附带正文,输出量明显变大。
+- `web_fetch` 返回 `title` + Markdown 正文(超过 `settings.MAX_OUTPUT` 时截断,完整内容落盘,见「工具输出落盘与旧结果替身」)。
+- 图片搜索(`text_to_image` / `image_to_image`)未暴露给模型。
+- 请求在后台线程执行,主线程轮询停止信号:点停止可立即返回(不必等请求超时);后台请求随超时/进程结束收尾。
+- 按文档建议对 HTTP 408 / 429 / 5xx 退避重试(`settings.WEB_RETRIES`,默认 2 次,仅只读请求重试);402 余额不足直接报错。
+- 费用:Search 与 Fetch 均按成功请求计费(每 1,000 次 5 元),限速 Search 100 QPS、Fetch 25 QPS(账号级)。
