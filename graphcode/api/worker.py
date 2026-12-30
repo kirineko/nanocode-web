@@ -5,6 +5,7 @@
 """
 
 import queue
+import uuid
 from typing import Any, cast
 
 from langchain.messages import AIMessage, HumanMessage, ToolMessage
@@ -16,6 +17,7 @@ from graphcode.agent import agent as agent_graph
 from graphcode.api.runtime import RECURSION_LIMIT, SESSIONS, SESSIONS_LOCK, Session, config_for
 from graphcode.api.snapshot import (
     context_brief,
+    ensure_history,
     has_pending_work,
     load_context,
     load_messages,
@@ -129,6 +131,19 @@ def emit_interrupt(events: queue.Queue, update: Any) -> bool:
     return True
 
 
+# ---------------------------------------------------------------- 界面历史流水
+def log_messages(session_id: str, messages: list[Any]) -> None:
+    """把新产出的消息追加进界面历史流水(messages 表)。
+
+    和 checkpoint 的区别:压缩上下文会把 checkpoint 里的旧消息换成摘要,而这里只追加、
+    永不删除,所以「聊久了往前翻还能看到」。写失败不该打断这一轮对话,直接忽略。
+    """
+    try:
+        storage.history.append(session_id, list(messages))
+    except Exception:
+        pass
+
+
 # ---------------------------------------------------------------- 跑一遍图
 def run_stream(
     session: Session,
@@ -151,8 +166,13 @@ def run_stream(
     elif compact_request is not None:
         input_state = {"compact_request": compact_request}
     elif user_message is not None:
-        # 用户消息可能带图片(content 是 content-block 数组)
-        input_state = {"messages": [HumanMessage(content=user_content(user_message, images))]}
+        # 用户消息可能带图片(content 是 content-block 数组);
+        # 自己给 id,流水按它去重(同一条消息不会因为重放写两遍)
+        human = HumanMessage(
+            content=user_content(user_message, images), id=uuid.uuid4().hex
+        )
+        input_state = {"messages": [human]}
+        log_messages(session.session_id, [human])
     else:
         input_state = None
 
@@ -189,11 +209,14 @@ def run_stream(
                     new_messages = update.get("messages", [])
                     if node_name == "llm_call":
                         emit_tool_starts(events, new_messages, replay_ai_ids)
+                        log_messages(session.session_id, new_messages)
                         emit_context(events, session.session_id)
                     elif node_name == "compact_node":
+                        # 压缩只改模型上下文(把旧消息换成摘要),不改界面历史流水
                         emit_compaction(events, update)
                         emit_context(events, session.session_id)
                     elif node_name in ("tool_node", "limit_node"):
+                        log_messages(session.session_id, new_messages)
                         emit_tool_ends(events, new_messages)
     finally:
         close = getattr(stream, "close", None)
@@ -236,6 +259,8 @@ def agent_worker(
     ]
     interrupted = False
     try:
+        # 升级前就存在的会话只有 checkpoint:先把旧消息补进界面历史流水,再追加这次的新消息
+        ensure_history(session.session_id)
         interrupted = run_stream(
             session, events, user_message, compact_request, approval, images
         )

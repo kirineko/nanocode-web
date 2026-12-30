@@ -2,10 +2,12 @@ import type {
   ConfigView,
   ContextUsage,
   Health,
+  HistoryPage,
   JobInfo,
   ReasoningEffort,
   SessionDetail,
   SessionMeta,
+  SessionStatus,
 } from "./types";
 
 /** 后端流式事件(NDJSON,每行一个);与 graphcode/api/__init__.py 的协议对应 */
@@ -188,10 +190,45 @@ export async function fetchSessions(): Promise<SessionMeta[]> {
   return data.sessions ?? [];
 }
 
-/** 读取会话元数据 + 由 checkpoint 还原的历史消息 */
-export async function fetchSession(sessionId: string): Promise<SessionDetail> {
+/** 读取会话元数据 + 一页历史(默认最新一页;fromSeq>0 时取该序号之后的全部,用于对齐已加载窗口) */
+export async function fetchSession(
+  sessionId: string,
+  opts: { limit?: number; fromSeq?: number } = {},
+): Promise<SessionDetail> {
+  const query = new URLSearchParams();
+  if (opts.limit) query.set("limit", String(opts.limit));
+  if (opts.fromSeq) query.set("from_seq", String(opts.fromSeq));
+  const suffix = query.toString() ? `?${query}` : "";
   const data = await getJson<SessionDetail & { error?: string }>(
-    `/api/sessions/${encodeURIComponent(sessionId)}`,
+    `/api/sessions/${encodeURIComponent(sessionId)}${suffix}`,
+  );
+  if (data.error) throw new Error(data.error);
+  return data;
+}
+
+/** 往前翻一页更早的历史(「加载更早的消息」):取 beforeSeq 之前的一页 */
+export async function fetchHistory(
+  sessionId: string,
+  opts: { beforeSeq?: number; limit?: number } = {},
+): Promise<HistoryPage> {
+  const query = new URLSearchParams();
+  if (opts.beforeSeq) query.set("before_seq", String(opts.beforeSeq));
+  if (opts.limit) query.set("limit", String(opts.limit));
+  const suffix = query.toString() ? `?${query}` : "";
+  const data = await getJson<HistoryPage & { error?: string }>(
+    `/api/sessions/${encodeURIComponent(sessionId)}/history${suffix}`,
+  );
+  if (data.error) throw new Error(data.error);
+  return data;
+}
+
+/** 轻量轮询:会话状态 + afterSeq 之后的新消息(不重传整个历史) */
+export async function fetchSessionStatus(
+  sessionId: string,
+  afterSeq: number,
+): Promise<SessionStatus> {
+  const data = await getJson<SessionStatus & { error?: string }>(
+    `/api/sessions/${encodeURIComponent(sessionId)}/status?after_seq=${afterSeq}`,
   );
   if (data.error) throw new Error(data.error);
   return data;

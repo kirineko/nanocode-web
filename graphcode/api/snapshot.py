@@ -1,13 +1,11 @@
-"""从 checkpoint 读会话状态(消息/摘要/压缩记录/挂起任务/审批)并还原成前端的 turns。"""
+"""从 checkpoint 读会话状态(消息/摘要/压缩记录/挂起任务/审批),并把界面历史流水还原成 turns。"""
 
-from langchain.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.messages import BaseMessage
 
 from graphcode import storage
 from graphcode.agent import agent as agent_graph
 from graphcode.agent.usage import context_usage
 from graphcode.api.runtime import config_for
-from graphcode.common.text import image_urls, message_text
 from graphcode.settings import CANCELLED_TOOL_RESULT, INTERRUPTED_TOOL_RESULT
 
 
@@ -27,16 +25,24 @@ def state_values(session_id: str) -> dict:
 
 def has_pending_work(session_id: str) -> bool:
     """checkpoint 里是否还有未完成的挂起任务(可被 /api/resume 继续)。"""
-    snapshot = get_snapshot(session_id)
+    return _pending_work(get_snapshot(session_id))
+
+
+def pending_approval(session_id: str) -> dict | None:
+    """当前挂起的「人工审批」请求(来自 bash/write/edit 的 interrupt),没有则 None。"""
+    return _pending_approval(get_snapshot(session_id))
+
+
+def _pending_work(snapshot) -> bool:
+    """(已读出的快照)是否还有未完成的挂起任务。"""
     if snapshot is None:
         return False
     tasks = tuple(getattr(snapshot, "tasks", ()) or ())
     return bool(snapshot.next or snapshot.interrupts or tasks)
 
 
-def pending_approval(session_id: str) -> dict | None:
-    """当前挂起的「人工审批」请求(来自 bash/write/edit 的 interrupt),没有则 None。"""
-    snapshot = get_snapshot(session_id)
+def _pending_approval(snapshot) -> dict | None:
+    """(已读出的快照)里挂起的审批请求。"""
     if snapshot is None:
         return None
     for intr in getattr(snapshot, "interrupts", ()) or ():
@@ -50,10 +56,42 @@ def pending_approval(session_id: str) -> dict | None:
     return None
 
 
+def session_state(session_id: str, running: bool = False) -> dict:
+    """一次 checkpoint 读取算出的会话状态:能否恢复 / 待审批 / 上下文 / 摘要 / 压缩记录。
+
+    详情接口与轮询接口都用它——轮询很频繁,别为每个字段各读一遍 checkpoint。
+    """
+    snapshot = get_snapshot(session_id)
+    values = (snapshot.values if snapshot and snapshot.values else {}) or {}
+    compaction = values.get("compaction")
+    return {
+        "can_resume": not running and _pending_work(snapshot),
+        "pending_approval": _pending_approval(snapshot),
+        "context": context_usage(
+            list(values.get("messages", [])),
+            str(values.get("summary") or ""),
+            compaction,
+        ),
+        "summary": str(values.get("summary") or ""),
+        "compaction": compaction if isinstance(compaction, dict) else None,
+    }
+
+
 def load_messages(session_id: str) -> list[BaseMessage]:
     """从 checkpoint 读取该会话的消息历史(重启后依然可用)。"""
     snapshot = get_snapshot(session_id)
     return list(snapshot.values.get("messages", [])) if snapshot and snapshot.values else []
+
+
+def ensure_history(session_id: str) -> None:
+    """保证该会话有界面历史流水:升级前就存在的会话(只有 checkpoint)第一次被读写时补齐。
+
+    补的是 checkpoint 里的消息——如果它已被压缩过,补出来的就是压缩后剩下的那些
+    (更早的消息在被压缩时就真的删掉了,补不回来)。
+    """
+    if storage.history.has_records(session_id):
+        return
+    storage.history.backfill(session_id, load_messages(session_id))
 
 
 def load_context(session_id: str) -> dict:
@@ -64,17 +102,6 @@ def load_context(session_id: str) -> dict:
         str(values.get("summary") or ""),
         values.get("compaction"),
     )
-
-
-def snapshot_summary(session_id: str) -> str:
-    """压缩后的历史摘要(空串 = 还没压缩过)"""
-    return str(state_values(session_id).get("summary") or "")
-
-
-def snapshot_compaction(session_id: str) -> dict | None:
-    """最近一次压缩的信息(tokens 前后、保留条数、是否手动)"""
-    compaction = state_values(session_id).get("compaction")
-    return compaction if isinstance(compaction, dict) else None
 
 
 def context_brief(context: dict) -> dict:
@@ -90,14 +117,19 @@ def context_brief(context: dict) -> dict:
 
 
 # ---------------------------------------------------------------- 还原成 turns
-def messages_to_turns(
-    messages: list[BaseMessage],
+def records_to_turns(
+    records: list[dict],
     mark_running: bool = False,
     mark_paused: bool = False,
     awaiting_id: str = "",
-) -> list[dict]:
-    """HumanMessage → 用户回合(文本 + 图片);AIMessage → 助手回合(思考 + 文本 + 工具卡片);
-    ToolMessage → 回填到对应 tool 卡片的 result 字段。
+) -> tuple[list[dict], list[dict]]:
+    """界面历史流水(记录)→ 前端 turns。
+
+    human 记录 → 用户回合(文本 + 图片);ai 记录 → 助手回合(思考 + 文本 + 工具卡片);
+    tool 记录 → 回填到同批里对应 tool 卡片的 result 字段。
+
+    返回 (turns, tool_results):tool_results 是这一批里找不到调用方的工具结果
+    (增量拉取时调用在更早的页里,前端按 id 回填已有卡片)。
 
     mark_running=True 时未完成工具保持运行中;mark_paused=True 时标为已暂停(可续跑);
     awaiting_id 是等待人工审批的 tool_call_id,该卡片标为待审批。
@@ -105,47 +137,69 @@ def messages_to_turns(
     turns: list[dict] = []
     # tool_call_id -> 已放入 turns 的 tool part,便于回填结果
     tool_parts: dict[str, dict] = {}
+    tool_results: list[dict] = []
 
-    for msg in messages:
-        if isinstance(msg, HumanMessage):
+    for record in records:
+        kind = record.get("kind")
+        if kind == storage.history.HUMAN:
             user_parts: list[dict] = []
-            text = message_text(msg.content)
+            text = str(record.get("text") or "")
             if text:
                 user_parts.append({"kind": "text", "text": text})
-            for url in image_urls(msg.content):
+            for url in record.get("images") or []:
                 user_parts.append({"kind": "image", "url": url})
             turns.append(
-                {"role": "user", "parts": user_parts or [{"kind": "text", "text": ""}]}
+                {
+                    "role": "user",
+                    "parts": user_parts or [{"kind": "text", "text": ""}],
+                    "seq": record.get("seq", 0),
+                }
             )
-        elif isinstance(msg, AIMessage):
+        elif kind == storage.history.AI:
             parts: list[dict] = []
-            # 思考模式的思维链(存在 additional_kwargs.reasoning_content)
-            reasoning = (msg.additional_kwargs or {}).get("reasoning_content")
+            # 思考模式的思维链
+            reasoning = str(record.get("reasoning") or "")
             if reasoning:
-                parts.append({"kind": "reasoning", "text": str(reasoning)})
-            text = message_text(msg.content)
+                parts.append({"kind": "reasoning", "text": reasoning})
+            text = str(record.get("text") or "")
             if text:
                 parts.append({"kind": "text", "text": text})
-            for call in msg.tool_calls:
+            for call in record.get("tool_calls") or []:
                 part = {
                     "kind": "tool",
-                    "id": call["id"],
-                    "name": call["name"],
-                    "args": call["args"],
+                    "id": call.get("id") or "",
+                    "name": call.get("name") or "",
+                    # 参数原样透传(复制一份,别让 mark_* 改动污染流水里的记录)
+                    "args": dict(call.get("args") or {}),
                     "running": False,
                 }
-                if call["id"]:
-                    tool_parts[call["id"]] = part
+                if part["id"]:
+                    tool_parts[part["id"]] = part
                 parts.append(part)
             if parts:
-                turns.append({"role": "assistant", "parts": parts})
-        elif isinstance(msg, ToolMessage):
-            part = tool_parts.get(msg.tool_call_id)
+                turns.append(
+                    {
+                        "role": "assistant",
+                        "parts": parts,
+                        "seq": record.get("seq", 0),
+                    }
+                )
+        elif kind == storage.history.TOOL:
+            result = str(record.get("result") or "")
+            call_id = str(record.get("tool_call_id") or "")
+            part = tool_parts.get(call_id)
             if part is not None:
-                result = str(msg.content)
                 part["result"] = result
                 if result == CANCELLED_TOOL_RESULT:
                     part["cancelled"] = True
+            else:
+                tool_results.append(
+                    {
+                        "id": call_id,
+                        "result": result,
+                        "cancelled": result == CANCELLED_TOOL_RESULT,
+                    }
+                )
     for part in tool_parts.values():
         if "result" in part:
             continue
@@ -159,4 +213,4 @@ def messages_to_turns(
             # 会话已空闲但没有结果(例如暂停后放弃任务直接发新消息)
             part["cancelled"] = True
             part["result"] = INTERRUPTED_TOOL_RESULT
-    return turns
+    return turns, tool_results

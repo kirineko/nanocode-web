@@ -1,7 +1,43 @@
-/** turns/parts 的纯函数改动:取消、暂停、恢复、待审批、查找工具卡片。 */
+/** turns/parts 的纯函数改动:取消、暂停、恢复、待审批、查找工具卡片、增量合并。 */
 
 import { CANCELLED_RESULT } from "../constants";
-import type { Part, ToolPart, Turn } from "../types";
+import type { Part, ToolPart, ToolResultUpdate, Turn } from "../types";
+
+/** 把一轮增量(新回合 + 回填到已有卡片的工具结果)合并进已加载的窗口。
+ *  没有任何变化时返回 null,调用方据此跳过 setState(轮询大多是空增量)。 */
+export function mergeIncrement(
+  turns: Turn[],
+  increment: { turns?: Turn[]; tool_results?: ToolResultUpdate[] },
+): Turn[] | null {
+  const results = increment.tool_results ?? [];
+  const patch = new Map(results.map((item) => [item.id, item]));
+  let patched = false;
+  const merged = patch.size
+    ? turns.map((turn) => {
+        if (!turn.parts.some((part) => part.kind === "tool" && patch.has(part.id))) return turn;
+        patched = true;
+        return {
+          ...turn,
+          parts: turn.parts.map((part) => {
+            if (part.kind !== "tool") return part;
+            const update = patch.get(part.id);
+            if (!update) return part;
+            return {
+              ...part,
+              result: update.result,
+              running: false,
+              paused: false,
+              awaiting: false,
+              cancelled: Boolean(update.cancelled),
+            };
+          }),
+        };
+      })
+    : turns;
+  const extra = increment.turns ?? [];
+  if (!patched && extra.length === 0) return null;
+  return [...merged, ...extra];
+}
 
 /** 把仍是 running / paused / 待审批 的工具卡片标记为已取消(放弃任务/发送新消息前清理) */
 export function cancelRunningTurns(turns: Turn[]): Turn[] {
@@ -34,16 +70,25 @@ export function cancelRunningParts(parts: Part[]) {
   }
 }
 
-/** 把某个工具卡片标成「待审批」(不再转圈,等待用户在弹窗里决定) */
+/** 把某个工具卡片标成「待审批」(不再转圈,等待用户在弹窗里决定)。
+ *  已经是待审批状态时原样返回同一个数组(调用方据此跳过 setState)。 */
 export function markAwaitingTurns(turns: Turn[], id: string): Turn[] {
-  return turns.map((turn) => ({
-    ...turn,
-    parts: turn.parts.map((part) =>
-      part.kind === "tool" && part.id === id
-        ? { ...part, running: false, paused: false, awaiting: true }
-        : part,
-    ),
-  }));
+  let changed = false;
+  const next = turns.map((turn) => {
+    if (!turn.parts.some((part) => part.kind === "tool" && part.id === id && !part.awaiting)) {
+      return turn;
+    }
+    changed = true;
+    return {
+      ...turn,
+      parts: turn.parts.map((part) =>
+        part.kind === "tool" && part.id === id
+          ? { ...part, running: false, paused: false, awaiting: true }
+          : part,
+      ),
+    };
+  });
+  return changed ? next : turns;
 }
 
 export function pauseRunningParts(parts: Part[]) {

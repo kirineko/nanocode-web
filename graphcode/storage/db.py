@@ -77,6 +77,23 @@ _conn.execute(
 _conn.execute(
     "CREATE INDEX IF NOT EXISTS idx_sessions_updated_at ON sessions (updated_at DESC)"
 )
+# 界面历史流水(见 storage/history.py):只追加的消息记录,压缩上下文不会删它。
+# seq 是会话内自增序号(从 1 开始连续),前端按 seq 分页/增量拉取;key 用来去重
+# (恢复运行时同一个节点可能被重放,消息会再次出现)。
+_conn.execute(
+    """
+    CREATE TABLE IF NOT EXISTS messages (
+        session_id TEXT NOT NULL,
+        seq        INTEGER NOT NULL,
+        key        TEXT NOT NULL,
+        kind       TEXT NOT NULL,
+        payload    TEXT NOT NULL,
+        created_at REAL NOT NULL,
+        PRIMARY KEY (session_id, seq),
+        UNIQUE (session_id, key)
+    )
+    """
+)
 # 进程启动时不存在任何运行中的 worker;上次异常退出遗留的 running 标记改为 stopped,
 # 由 checkpoint 的挂起任务状态决定是否真正可恢复。
 _conn.execute(

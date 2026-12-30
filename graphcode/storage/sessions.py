@@ -4,6 +4,7 @@ import sqlite3
 import threading
 import time
 
+from graphcode.storage import history
 from graphcode.storage.db import (
     DEFAULT_APPROVAL,
     STATUS_IDLE,
@@ -120,7 +121,7 @@ def _session_dict(row: sqlite3.Row) -> dict:
 
 
 def delete_session(session_id: str) -> bool:
-    """删除会话元数据,同时清掉它在 checkpoint 里的全部状态。"""
+    """删除会话元数据,同时清掉它在 checkpoint 里的状态与界面历史流水。"""
     existed = get_session(session_id) is not None
     with _lock, _conn:
         _conn.execute("DELETE FROM sessions WHERE session_id = ?", (session_id,))
@@ -128,4 +129,5 @@ def delete_session(session_id: str) -> bool:
         checkpointer.delete_thread(session_id)
     except Exception:
         pass  # checkpointer 侧没有该 thread 时可能报错,忽略
+    history.delete(session_id)
     return existed

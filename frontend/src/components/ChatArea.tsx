@@ -14,31 +14,33 @@ type Props = {
   remoteRunning: boolean;
   approvalPending: boolean;
   banner: string | null;
+  /** 窗口前面还有更早的消息(点按钮往前翻一页) */
+  hasMore: boolean;
+  loadingMore: boolean;
   chatRef: { current: HTMLElement | null };
   onScroll: () => void;
   onResume: () => void;
+  onLoadMore: () => void;
 };
 
 export function ChatArea(props: Props) {
   const { turns, streaming } = props;
   return (
     <main className="chat" ref={props.chatRef} onScroll={props.onScroll}>
+      {props.hasMore && (
+        <div className="history-more">
+          <button className="history-more-btn" disabled={props.loadingMore} onClick={props.onLoadMore}>
+            {props.loadingMore ? "加载中…" : "↑ 加载更早的消息"}
+          </button>
+        </div>
+      )}
       {turns.length === 0 && (
         <div className="empty">
           向 Agent 提问,它可以读写文件、执行命令来帮你完成编码任务。
         </div>
       )}
       {turns.map((turn, i) => (
-        <div key={i} className={`turn ${turn.role}`}>
-          {turn.role === "user" ? (
-            <UserTurn turn={turn} />
-          ) : (
-            <AssistantTurn
-              turn={turn}
-              liveTurn={streaming && i === turns.length - 1}
-            />
-          )}
-        </div>
+        <TurnView key={turn.seq ?? i} turn={turn} liveTurn={streaming && i === turns.length - 1} />
       ))}
       {props.canResume && !streaming && !props.remoteRunning && !props.approvalPending && (
         <div className="resume-hint">
@@ -53,8 +55,22 @@ export function ChatArea(props: Props) {
   );
 }
 
+/** 单个回合。memo 掉:流式期间只有最后一条在变(前面的回合对象引用不变),不必整屏重渲染 */
+const TurnView = memo(function TurnView(props: { turn: Turn; liveTurn: boolean }) {
+  const { turn, liveTurn } = props;
+  return (
+    <div className={`turn ${turn.role}`}>
+      {turn.role === "user" ? (
+        <UserTurn turn={turn} />
+      ) : (
+        <AssistantTurn turn={turn} liveTurn={liveTurn} />
+      )}
+    </div>
+  );
+});
+
 /** 用户回合:文本 + 附图缩略图 */
-function UserTurn({ turn }: { turn: Turn }) {
+const UserTurn = memo(function UserTurn({ turn }: { turn: Turn }) {
   return (
     <div className="user-bubble">
       {turn.parts.map((part, j) =>
@@ -68,10 +84,10 @@ function UserTurn({ turn }: { turn: Turn }) {
       )}
     </div>
   );
-}
+});
 
 /** 助手回合:思维链折叠块 + Markdown 正文 + 工具卡片 */
-function AssistantTurn(props: { turn: Turn; liveTurn: boolean }) {
+const AssistantTurn = memo(function AssistantTurn(props: { turn: Turn; liveTurn: boolean }) {
   const { turn, liveTurn } = props;
   return (
     <div className="assistant-parts">
@@ -94,7 +110,7 @@ function AssistantTurn(props: { turn: Turn; liveTurn: boolean }) {
       })}
     </div>
   );
-}
+});
 
 // 插件数组提到模块级:每次 render 新建数组会让 ReactMarkdown 认为配置变了,
 // 等价于每次都为整段文本重新构造解析器

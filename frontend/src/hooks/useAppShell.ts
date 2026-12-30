@@ -1,10 +1,10 @@
 /** 页面级外壳:启动时拉后端信息(健康检查/配置/会话列表)、消息区滚动跟随与轮询。 */
 
 import { useEffect, useRef, useState } from "react";
-import { fetchConfig, fetchHealth, fetchSession } from "../api";
+import { fetchConfig, fetchHealth, fetchSessionStatus } from "../api";
 import { BOTTOM_THRESHOLD } from "../constants";
 import type { ChatStore } from "./useChatStore";
-import type { ConfigView, Health } from "../types";
+import type { ConfigView, Health, Turn } from "../types";
 
 export function useAppShell(store: ChatStore) {
   const [health, setHealth] = useState<Health | null>(null);
@@ -14,6 +14,8 @@ export function useAppShell(store: ChatStore) {
 
   const chatRef = useRef<HTMLElement | null>(null);
   const atBottomRef = useRef(true);
+  /** 往前插入旧消息前记下「离底部多远」,插入后把视口挪回原来的位置 */
+  const keepBottomGapRef = useRef<number | null>(null);
 
   /** 记录用户是否停在底部:上翻看历史时不要被强行拉回底部 */
   const onChatScroll = () => {
@@ -25,6 +27,14 @@ export function useAppShell(store: ChatStore) {
   /** 主动回到最底部(发送消息/审批/恢复等用户操作时调用) */
   const scrollToBottom = () => {
     atBottomRef.current = true;
+  };
+
+  /** 在窗口前面插入更早的回合:滚动位置保持在原来的消息上,不跳到顶 */
+  const prependTurns = (older: Turn[]) => {
+    if (older.length === 0) return; // 空页:不记锚点,免得下一次内容变化被错位滚动
+    const el = chatRef.current;
+    keepBottomGapRef.current = el ? el.scrollHeight - el.scrollTop : null;
+    store.prependTurns(older);
   };
 
   useEffect(() => {
@@ -48,32 +58,56 @@ export function useAppShell(store: ChatStore) {
   // 流式期间内容每几十毫秒就增长一次,平滑滚动动画会被反复打断、重新发起。
   useEffect(() => {
     const el = chatRef.current;
-    if (!el || !atBottomRef.current) return;
+    if (!el) return;
+    // 刚才在窗口前面插入了旧消息:把视口挪回原来的位置(离底部距离不变)
+    const gap = keepBottomGapRef.current;
+    if (gap !== null) {
+      keepBottomGapRef.current = null;
+      el.scrollTop = el.scrollHeight - gap;
+      return;
+    }
+    if (!atBottomRef.current) return;
     el.scrollTop = el.scrollHeight;
   }, [store.turns]);
 
-  // 打开的历史会话仍在后台运行时,轮询同步进度,结束后自动对齐完整历史
+  // 打开的历史会话仍在后台运行时,轮询状态 + 增量消息(不重传整个历史),
+  // 结束后再用后端流水对齐一次窗口
   useEffect(() => {
     if (!store.remoteRunning || !store.sessionId) return;
-    const timer = window.setInterval(() => {
+    let stopped = false;
+    const poll = () => {
       const id = store.sessionIdRef.current;
       if (!id) return;
-      fetchSession(id)
-        .then((detail) => {
-          if (store.sessionIdRef.current !== id) return;
-          store.applyTurns(detail.turns);
-          store.applyDetail(detail);
-          if (detail.status !== "running") {
+      fetchSessionStatus(id, store.historyRef.current.last_seq)
+        .then((status) => {
+          if (stopped || store.sessionIdRef.current !== id) return;
+          store.applyIncrement({
+            turns: status.turns,
+            tool_results: status.tool_results,
+          });
+          store.applyStatus(status);
+          store.setHistory((cur) => ({
+            total: status.history.total,
+            first_seq: cur.first_seq || status.history.first_seq,
+            last_seq: Math.max(cur.last_seq, status.history.last_seq),
+          }));
+          store.setCanResume(status.can_resume);
+          store.setApproval(status.pending_approval ?? null);
+          if (status.pending_approval) store.markAwaiting(status.pending_approval.id);
+          if (status.status !== "running") {
             store.setRemoteRunning(false);
-            store.setCanResume(detail.can_resume);
-            store.setApproval(detail.pending_approval ?? null);
             store.setBanner(null);
             void store.refreshSessions();
+            void store.syncActiveSession(id);
           }
         })
         .catch(() => {});
-    }, 1500);
-    return () => window.clearInterval(timer);
+    };
+    const timer = window.setInterval(poll, 1500);
+    return () => {
+      stopped = true;
+      window.clearInterval(timer);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [store.remoteRunning, store.sessionId]);
 
@@ -101,5 +135,6 @@ export function useAppShell(store: ChatStore) {
     chatRef,
     onChatScroll,
     scrollToBottom,
+    prependTurns,
   };
 }

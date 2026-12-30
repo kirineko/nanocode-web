@@ -1,4 +1,4 @@
-"""会话接口:列表、详情(还原历史 turns)、删除,以及会话级设置(工作区、思考强度、审批开关)。"""
+"""会话接口:列表、详情(分页还原历史 turns)、删除,以及会话级设置(工作区、思考强度、审批开关)。"""
 
 from pathlib import Path
 
@@ -12,19 +12,66 @@ from graphcode.api.schemas import (
     WorkspaceRequest,
 )
 from graphcode.api.snapshot import (
-    has_pending_work,
-    load_context,
-    load_messages,
-    messages_to_turns,
+    ensure_history,
     pending_approval,
-    snapshot_compaction,
-    snapshot_summary,
+    records_to_turns,
+    session_state,
 )
 from graphcode.api.stream import workspace_or_default
 from graphcode.common.runtime import resolve_workspace
-from graphcode.settings import DEFAULT_CWD, IGNORE_DIRS, REASONING_EFFORTS
+from graphcode.settings import (
+    DEFAULT_CWD,
+    HISTORY_MAX_MESSAGES,
+    HISTORY_PAGE_MESSAGES,
+    IGNORE_DIRS,
+    REASONING_EFFORTS,
+)
 
 router = APIRouter()
+
+
+# ---------------------------------------------------------------- 历史分页
+def _page_limit(raw: int) -> int:
+    """分页大小:不传/传 0 用默认值,超过上限截到上限。"""
+    if raw <= 0:
+        return HISTORY_PAGE_MESSAGES
+    return min(raw, HISTORY_MAX_MESSAGES)
+
+
+def _history_page(
+    session_id: str,
+    *,
+    limit: int = 0,
+    before_seq: int = 0,
+    from_seq: int = 0,
+    mark_running: bool = False,
+    mark_paused: bool = False,
+    awaiting_id: str = "",
+) -> dict:
+    """读一页界面历史流水并转成 turns(只查 messages 表,不碰 checkpoint)。
+
+    - 默认:最新的一页;
+    - before_seq=N:seq < N 里最新的一页(「加载更早的消息」);
+    - from_seq=N:seq >= N 到末尾的全部(流结束后对齐已加载的窗口)。
+    """
+    records = storage.history.page(
+        session_id, limit=_page_limit(limit), before_seq=before_seq, from_seq=from_seq
+    )
+    turns, _ = records_to_turns(
+        records,
+        mark_running=mark_running,
+        mark_paused=mark_paused,
+        awaiting_id=awaiting_id,
+    )
+    bounds = storage.history.bounds(session_id)
+    return {
+        "turns": turns,
+        "history": {
+            "total": bounds["total"],
+            "first_seq": records[0]["seq"] if records else 0,
+            "last_seq": records[-1]["seq"] if records else 0,
+        },
+    }
 
 
 # ---------------------------------------------------------------- 列表 / 详情 / 删除
@@ -35,30 +82,86 @@ def sessions():
 
 
 @router.get("/api/sessions/{session_id}")
-def session_detail(session_id: str):
-    """读取某个会话的元数据 + 从 checkpoint 还原出的完整对话历史"""
+def session_detail(session_id: str, limit: int = 0, before_seq: int = 0, from_seq: int = 0):
+    """读取某个会话的元数据 + 一页对话历史(默认最新一页,分页参数见 _history_page)"""
     meta = storage.get_session(session_id)
     if meta is None:
         return {"error": "会话不存在"}
     running = meta["status"] == storage.STATUS_RUNNING
-    can_resume = not running and has_pending_work(session_id)
-    approval = pending_approval(session_id)
+    state = session_state(session_id, running=running)
+    approval = state["pending_approval"]
+    # 升级前就存在的会话只有 checkpoint:顺手补出界面历史流水
+    ensure_history(session_id)
+    page = _history_page(
+        session_id,
+        limit=limit,
+        before_seq=before_seq,
+        from_seq=from_seq,
+        mark_running=running,
+        mark_paused=bool(state["can_resume"]),
+        awaiting_id=(approval or {}).get("id", ""),
+    )
     return {
         **meta,
-        "can_resume": can_resume,
+        "can_resume": state["can_resume"],
         "approval_required": bool(meta["approval_required"]),
         # 实际工作区:库里存的为空时回落到默认工作区
         "workspace": workspace_or_default(str(meta.get("workspace") or "")),
         "pending_approval": approval,
-        "turns": messages_to_turns(
-            load_messages(session_id),
-            mark_running=running,
-            mark_paused=can_resume and not running,
-            awaiting_id=(approval or {}).get("id", ""),
-        ),
-        "context": load_context(session_id),
-        "summary": str(snapshot_summary(session_id)),
-        "compaction": snapshot_compaction(session_id),
+        "turns": page["turns"],
+        "history": page["history"],
+        "context": state["context"],
+        "summary": state["summary"],
+        "compaction": state["compaction"],
+    }
+
+
+@router.get("/api/sessions/{session_id}/history")
+def session_history(session_id: str, limit: int = 0, before_seq: int = 0, from_seq: int = 0):
+    """历史分页(「加载更早的消息」用它:只查流水,不读 checkpoint,很轻)"""
+    if storage.get_session(session_id) is None:
+        return {"error": "会话不存在"}
+    ensure_history(session_id)
+    return _history_page(session_id, limit=limit, before_seq=before_seq, from_seq=from_seq)
+
+
+@router.get("/api/sessions/{session_id}/status")
+def session_status(session_id: str, after_seq: int = 0):
+    """轻量轮询:运行状态 + 上下文 + after_seq 之后的新消息(不重传整个历史)。
+
+    turns 直接追加到窗口末尾;tool_results 是这批新消息里找不到调用方的工具结果
+    (调用在窗口里已有的卡片上,前端按 id 回填)。
+    """
+    meta = storage.get_session(session_id)
+    if meta is None:
+        return {"error": "会话不存在"}
+    running = meta["status"] == storage.STATUS_RUNNING
+    state = session_state(session_id, running=running)
+    approval = state["pending_approval"]
+    ensure_history(session_id)
+    records = storage.history.after(session_id, max(0, after_seq))
+    bounds = storage.history.bounds(session_id)
+    turns, tool_results = records_to_turns(
+        records,
+        mark_running=running,
+        mark_paused=bool(state["can_resume"]),
+        awaiting_id=(approval or {}).get("id", ""),
+    )
+    return {
+        "session_id": session_id,
+        "status": meta["status"],
+        "can_resume": state["can_resume"],
+        "pending_approval": approval,
+        "context": state["context"],
+        "summary": state["summary"],
+        "compaction": state["compaction"],
+        "turns": turns,
+        "tool_results": tool_results,
+        "history": {
+            "total": bounds["total"],
+            "first_seq": records[0]["seq"] if records else 0,
+            "last_seq": bounds["last_seq"],
+        },
     }
 
 

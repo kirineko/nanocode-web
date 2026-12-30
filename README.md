@@ -15,13 +15,14 @@ graphcode/
 ├─ launch.py        `graphcode` 命令入口:起 Web 服务(随机端口 + 自动开浏览器)/ `chat` 走终端
 ├─ cli.py           终端交互(REPL:对话、/c、/compact)
 ├─ common/          通用:runtime.py(按线程隔离的停止信号/审批/思考强度/工作区)、text.py(截断、content 解析、token 估算)
-├─ storage/         db.py(连接/表结构/checkpoint 清理)、sessions.py(会话表读写)
+├─ storage/         db.py(连接/表结构/checkpoint 清理)、sessions.py(会话表读写)、
+│                   history.py(界面历史流水:只追加、分页、增量)
 ├─ jobs/            job.py(Job 模型/端口探测/杀进程组)、manager.py(JobManager + 单例 JOBS + 会话归属)
 ├─ agent/           graph.py(状态/节点/路由/组图)、llm.py(模型客户端 + 系统提示词 + llm_call)、
 │                   history.py(历史切分与修复)、usage.py(上下文计量)、compact.py(压缩 + 摘要)、
 │                   tools/{files,shell,web,background}.py
-└─ api/             app.py(装配)、schemas.py、runtime.py(Session 表)、snapshot.py(读快照 + turns)、
-                    stream.py(NDJSON 响应)、worker.py(跑图 + 事件翻译 + 收尾)、
+└─ api/             app.py(装配)、schemas.py、runtime.py(Session 表)、snapshot.py(读快照 + 流水转 turns)、
+                    stream.py(NDJSON 响应)、worker.py(跑图 + 事件翻译 + 写流水 + 收尾)、
                     routes_{chat,sessions,config,jobs}.py
 
 frontend/src/
@@ -56,7 +57,8 @@ graphcode/jobs/ (后台任务登记表,进程级单例 JOBS)
    └─ 每个 job 独立进程组 + 有界日志缓冲;Web 端 /api/jobs 与 Agent 工具共用同一份
 
 graphcode/storage/ (SQLite)
-   ├─ checkpointer (SqliteSaver) → 每个 thread_id 的消息历史 / 中断点
+   ├─ checkpointer (SqliteSaver) → 模型的上下文(每步状态 / 中断点;压缩会改它)
+   ├─ messages 表                → 界面历史流水(只追加,压缩不影响;分页/增量都读它)
    └─ sessions 表                → 会话列表(标题、时间、状态)
 ```
 
@@ -123,7 +125,7 @@ graphcode/storage/ (SQLite)
 ```
 ~/.graphcode/
 ├─ config.json      # DeepSeek API Key(权限 600;见「配置」章节)
-├─ graphcode.db     # LangGraph checkpoint + 会话列表
+├─ graphcode.db     # LangGraph checkpoint + 会话列表 + 界面历史流水
 ├─ graphcode.db-wal # SQLite WAL 附属文件
 └─ graphcode.db-shm
 ```
@@ -135,6 +137,7 @@ graphcode/storage/ (SQLite)
 |---|---|
 | `checkpoints` / `writes` / `blobs` | `SqliteSaver` 管理,保存每步 Agent 状态与中断点 |
 | `sessions` | 会话列表:`session_id / title / created_at / updated_at / status / approval_required / reasoning_effort / workspace` |
+| `messages` | **界面历史流水**:`session_id / seq / key / kind / payload / created_at`,只追加不删除(见下节) |
 
 - 标题自动取首条用户消息(截断到 60 字符)
 - `status` 为 `idle`(空闲)、`running`(后台运行中)或 `stopped`(已暂停,存在可恢复的挂起 checkpoint;侧栏显示「待恢复」)
@@ -142,6 +145,72 @@ graphcode/storage/ (SQLite)
 - `reasoning_effort` 为会话级思考强度(`none` / `low` / `high` / `max`,默认 `high`,同样自动补列)
 - `workspace` 为会话级工作区(绝对路径,空串 = 默认工作区;同样自动补列)
 - 重启 uvicorn 后历史、会话列表、待恢复的中断点都还在
+
+### 界面历史流水(为什么聊天记录不会越聊越短)
+
+原来界面历史直接读 checkpoint 的 `messages`:但上下文压缩会把旧消息**换成摘要**
+(`compact.py` 里用 `RemoveMessage(REMOVE_ALL_MESSAGES)` 整体替换),那些消息就真的没了 ——
+聊久了往回翻会发现前面的对话不见了。所以界面历史单独记一份只追加的流水
+(`storage/history.py` 的 `messages` 表):
+
+| 列 | 说明 |
+|---|---|
+| `session_id` | 会话 id |
+| `seq` | 会话内从 1 开始连续自增的序号,前端按它分页/增量拉取 |
+| `key` | 去重键:用户消息按 id、AI 消息按消息 id(没有 id 才退回内容哈希)、工具结果按 `tool_call_id` |
+| `kind` | `human` / `ai` / `tool` |
+| `payload` | JSON(进库前 zlib 压缩,存成 BLOB):`human` 是 `{text, images}`,`ai` 是 `{text, reasoning, tool_calls}`,`tool` 是 `{tool_call_id, name, result}` |
+
+- 写入在 `api/worker.py`:用户消息一发出就记,AI 消息与工具结果在 `updates` 流里记
+  (`llm_call` / `tool_node` / `limit_node` 的产物);`compact_node` 不碰流水;
+- 恢复运行时同一个节点会被重放,重放出来的消息按 `key` 去重(`INSERT OR IGNORE`),
+  所以界面历史里不会有重复条目;
+- 每行都是一个小 JSON,不是 LangChain 消息对象,所以按页读很便宜(不必反序列化 checkpoint);
+- 升级前就存在的会话只有 checkpoint:`ensure_history()` 会在第一次被读写时把 checkpoint
+  里的消息补进流水(如果那时已经压缩过,补出来的就是压缩后剩下的那些)。
+
+### payload 的 zlib 压缩(为什么流水不会把库撑大)
+
+checkpoint 有 `KEEP_CHECKPOINTS` + 上下文压缩封顶,是**有界**的;流水只追加,是**线性增长**的。
+所以每条记录都尽量存小(`history.py` 的 `_compress` / `_decompress`,zlib level 6):
+
+- **文本能压到约一半**:实测真实会话 payload 1.07MB → 0.52MB(48%);
+  中文、代码、重复的工具输出这类内容压缩比高(单条 AI 消息 / 代码输出分别能压到 11% / 5%);
+- **图片(data URL)只能压掉 base64 的膨胀**:base64 把二进制放大约 33%,zlib 能还回来一部分
+  (实测一个 PNG 转成 data URL 后 55.4KB → 41.4KB),对已经压缩的 JPEG/PNG 本身无能为力 ——
+  带图会话要省空间得另想办法(把图挪出 SQLite、按 hash 去重);
+- 读的时候按存储类型区分:`typeof(payload)='blob'` 是压缩过的(解压后 `json.loads`),
+  `'text'` 是早期版本写的明文行(直接 `json.loads`)—— 所以**不需要迁移也能混着读**;
+- `history.compress_legacy()` 在 `storage/__init__.py` 导入时跑一次,把老明文行分批压成 BLOB
+  (幂等:压过的行 `typeof` 变成 `blob`,不再被选中);没有老数据时只是一次空查询;
+- 代价:读一页 80 条要解压几十 KB(实测 1MB 全量解压 3.9ms),可忽略;
+- 压缩省下的空间在 SQLite 里先变成空闲页(文件不会立刻变小),空闲页超过 32MB 时
+  启动的 `reclaim_space()` 会 `VACUUM` 还回去;不 VACUUM 的话这些页会被后续写入复用。
+
+### 历史分页与增量
+
+打开会话时只读**最新一页**,不是整个历史;`GET /api/sessions/{id}` 与 `/history` 都支持:
+
+| 参数 | 说明 |
+|---|---|
+| `limit` | 每页消息条数,默认 `settings.HISTORY_PAGE_MESSAGES`(80),上限 `HISTORY_MAX_MESSAGES`(500) |
+| `before_seq=N` | `seq < N` 里最新的一页(「↑ 加载更早的消息」按钮用它往前翻) |
+| `from_seq=N` | `seq >= N` 到末尾的全部(流结束后对齐已加载窗口用) |
+
+- 分页按记录条数算,不会把「带 tool_calls 的 AI 消息 + 它的全部工具结果」这组切开
+  (页首若是工具结果,会往回把它的 AI 消息一起带上),否则前端会出现「有调用没结果」的卡片;
+- 响应里带 `history: {total, first_seq, last_seq}`:`first_seq > 1` 就说明窗口前面还有更早的消息;
+- 增量接口 `GET /api/sessions/{id}/status?after_seq=N` 只返回 `seq > N` 的新记录 + 会话状态
+  (status / 上下文 / 摘要 / 压缩记录 / 待审批),不再每次重传整个历史;`tool_results` 是这批
+  增量里找不到调用方的工具结果(调用在窗口里已有的卡片上,前端按 id 回填)。
+
+前端(`ChatArea` / `useSessions` / `useAppShell`):
+
+- 打开会话只挂载一页(几十条而不是几百条),往上翻一页是 `before_seq` 请求,滚动位置保持在
+  原来的消息上(记录的是「离底部多远」,插入后挪回同一距离);
+- 「↑ 加载更早的消息」按钮只在 `first_seq > 1` 时显示;
+- 打开的后台运行会话改为轮询 `/status`(1.5s,只拉增量),结束时再用 `from_seq=<窗口首条>`
+  对齐一次;每 1.5 秒拉 11MB 全量历史的情况不会再出现。
 
 ### checkpoint 清理(为什么库不会涨到几 GB)
 
@@ -167,12 +236,14 @@ checkpoint(连同它们的 `writes` 记录),删掉的都是不会再被读的旧
 | 接口 | 说明 |
 |---|---|
 | `GET /api/sessions` | 会话列表,按最近活动时间倒序 |
-| `GET /api/sessions/{id}` | 会话元数据 + 由 checkpoint 还原的对话历史 + `context`(占用)/`summary`(摘要)/`compaction`(最近一次压缩)/`pending_approval`(待审批的工具调用)/`approval_required`(人工审批开关)/`reasoning_effort`(思考强度) |
+| `GET /api/sessions/{id}` | 会话元数据 + **一页**对话历史(`turns` / `history`,支持 `limit` / `before_seq` / `from_seq`) + `context`(占用)/`summary`(摘要)/`compaction`(最近一次压缩)/`pending_approval`(待审批的工具调用)/`approval_required`(人工审批开关)/`reasoning_effort`(思考强度) |
+| `GET /api/sessions/{id}/history` | 历史分页(「加载更早的消息」),只查流水不读 checkpoint |
+| `GET /api/sessions/{id}/status?after_seq=N` | 轻量轮询:会话状态 + `seq > N` 的新消息(增量),不重传整个历史 |
 | `POST /api/approval-mode` | 切换会话的人工审批开关(`{"session_id","enabled"}`),立即生效(本轮也生效) |
 | `POST /api/reasoning-effort` | 切换会话的思考强度(`{"session_id","effort"}`,取值 `none`/`low`/`high`/`max`),下一轮生效 |
 | `POST /api/workspace` | 切换会话的工作区(`{"session_id","workspace"}`,空串 = 默认工作区),下一轮生效 |
 | `GET /api/fs/dirs?path=` | 列出某目录下的子目录(给前端的「选择工作区」用),返回 `path` / `parent` / `dirs` |
-| `DELETE /api/sessions/{id}` | 删除会话,同时清掉其 checkpoint 状态(运行中会先取消并等待 worker 收尾,避免记录复活) |
+| `DELETE /api/sessions/{id}` | 删除会话,同时清掉其 checkpoint 状态与界面历史流水(运行中会先取消并等待 worker 收尾,避免记录复活) |
 
 ## 工作区
 
@@ -289,7 +360,9 @@ checkpoint(连同它们的 `writes` 记录),删掉的都是不会再被读的旧
 - 送进摘要的单条消息按 `SUMMARY_MSG_MAX_CHARS=8000`(保留头尾)截断,总量按 `SUMMARY_INPUT_MAX_CHARS=240K` 截断,避免摘要请求本身就超窗口;
 - 摘要调用自己消费流式 chunk 并轮询停止信号,压缩途中点停止同样能立刻中断;
 - 步数预算改用 `state.llm_calls` 计数(`should_continue`),不再数消息条数——否则压缩删掉消息会把本轮的步数预算清零。
-- 压缩后 checkpoint 里只剩「摘要 + 最近若干条」,所以界面上的历史也会相应变短;被压掉的旧消息可通过顶栏「📝 摘要」查看。
+- 压缩只改 checkpoint(模型上下文),**不改界面历史流水**(`storage/history.py` 的 `messages` 表):
+  压缩后 checkpoint 里只剩「摘要 + 最近若干条」,但界面上往回翻仍能看到完整对话;
+  摘要文本可在顶栏「📝 摘要」查看。
 
 ## 配置(API Key)
 
@@ -408,6 +481,8 @@ uv publish                               # 需要 UV_PUBLISH_TOKEN(pypi-...)
 
 - 多轮会话上下文,支持新建会话
 - 会话列表侧栏:历史会话持久化在 SQLite,点击即可载入完整历史(含工具调用与输出),可删除
+- 历史分页:打开会话先载入最新一页,顶部「↑ 加载更早的消息」往前翻;长会话不卡,
+  上下文压缩也不会再把旧对话从界面上删掉(见「界面历史流水」)
 - Token 级流式展示模型回复
 - 工具调用卡片:命令/参数、运行状态、可折叠输出
 - 人工审批:顶栏会话级开关(默认关闭),打开后执行 `bash`/`write`/`edit` 前弹窗确认,批准后才真正执行,拒绝则回传错误让模型换个做法(见下文「人工审计」)

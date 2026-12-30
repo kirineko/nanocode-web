@@ -1,4 +1,4 @@
-import type { ContextUsage, ReasoningEffort } from "./types";
+import type { ContextUsage, HistoryWindow, ReasoningEffort } from "./types";
 
 /** 后端取消工具调用时写回的固定文案 */
 export const CANCELLED_RESULT = "error: cancelled by user";
@@ -7,6 +7,17 @@ export const CANCELLED_RESULT = "error: cancelled by user";
 export const TOKEN_FLUSH_MS = 80;
 /** 距底部多少像素以内算"贴底"(超过就不自动跟随滚动) */
 export const BOTTOM_THRESHOLD = 60;
+
+/** 历史分页:「加载更早的消息」每页取多少条消息(与后端 settings.HISTORY_PAGE_MESSAGES 一致) */
+export const HISTORY_PAGE_MESSAGES = 80;
+
+/** 还没加载任何历史时的窗口 */
+export const EMPTY_HISTORY: HistoryWindow = { total: 0, first_seq: 0, last_seq: 0 };
+
+/** 窗口前面还有没有更早的消息(seq 从 1 开始连续,首条 > 1 就说明还有) */
+export function hasOlderHistory(history: HistoryWindow): boolean {
+  return history.first_seq > 1;
+}
 
 /** 一条消息最多带几张图 */
 export const MAX_ATTACHMENTS = 6;

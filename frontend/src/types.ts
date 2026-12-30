@@ -35,6 +35,45 @@ export type Part = TextPart | ImagePart | ReasoningPart | ToolPart;
 export type Turn = {
   role: "user" | "assistant";
   parts: Part[];
+  /** 后端历史流水里的消息序号(前端拿它当稳定 key;流式期间本地拼出来的回合没有) */
+  seq?: number;
+};
+
+/** 已加载的历史窗口:total 是整个会话的消息数,first_seq/last_seq 是窗口的 seq 范围(0 = 空) */
+export type HistoryWindow = {
+  total: number;
+  first_seq: number;
+  last_seq: number;
+};
+
+/** 需要回填到已有工具卡片的工具结果(调用在窗口更早的回合里) */
+export type ToolResultUpdate = {
+  /** tool_call_id */
+  id: string;
+  result: string;
+  cancelled?: boolean;
+};
+
+/** 轻量轮询的结果(/api/sessions/{id}/status):状态 + 增量消息,不含整个历史 */
+export type SessionStatus = {
+  session_id: string;
+  status: SessionMeta["status"];
+  can_resume: boolean;
+  pending_approval?: ApprovalRequest | null;
+  context: ContextUsage;
+  summary: string;
+  compaction: CompactionInfo | null;
+  /** after_seq 之后的新回合(追加到窗口末尾) */
+  turns: Turn[];
+  /** 回填到已有卡片上的工具结果 */
+  tool_results: ToolResultUpdate[];
+  history: HistoryWindow;
+};
+
+/** 一页历史(/api/sessions/{id}/history) */
+export type HistoryPage = {
+  turns: Turn[];
+  history: HistoryWindow;
 };
 
 export type Health = {
@@ -78,9 +117,10 @@ export type SessionMeta = {
   workspace: string;
 };
 
-/** 单个会话详情:元数据 + 由 checkpoint 还原出的对话历史 */
+/** 单个会话详情:元数据 + 一页对话历史(默认最新一页,history 说明窗口范围) */
 export type SessionDetail = SessionMeta & {
   turns: Turn[];
+  history: HistoryWindow;
   can_resume: boolean;
   /** 待人工审批的工具调用(没有则为 null) */
   pending_approval?: ApprovalRequest | null;

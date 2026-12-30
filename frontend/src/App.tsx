@@ -15,13 +15,14 @@ import { useChatRun } from "./hooks/useChatRun";
 import { useChatStore } from "./hooks/useChatStore";
 import { useRunControl } from "./hooks/useRunControl";
 import { useSessions } from "./hooks/useSessions";
+import { hasOlderHistory } from "./constants";
 import { groupByWorkspace } from "./utils/workspace";
 
 export default function App() {
   const store = useChatStore();
   const shell = useAppShell(store);
   const attachments = useAttachments(store.setBanner);
-  const sessions = useSessions(store, attachments.clearImages, shell.scrollToBottom);
+  const sessions = useSessions(store, attachments.clearImages, shell.scrollToBottom, shell.prependTurns);
   const send = useChatRun(store, attachments.images, attachments.setImages, shell.scrollToBottom);
   const control = useRunControl(store, shell.scrollToBottom);
 
@@ -90,9 +91,12 @@ export default function App() {
           remoteRunning={store.remoteRunning}
           approvalPending={store.approval !== null}
           banner={store.banner}
+          hasMore={hasOlderHistory(store.history)}
+          loadingMore={sessions.loadingOlder}
           chatRef={shell.chatRef}
           onScroll={shell.onChatScroll}
           onResume={() => void control.resume()}
+          onLoadMore={() => void sessions.loadOlder()}
         />
 
         <Composer

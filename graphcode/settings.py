@@ -14,6 +14,11 @@ MAX_OUTPUT = 30_000  # 工具输出最大字符数,防止撑爆上下文
 BASH_TIMEOUT = 30  # bash 命令超时(秒)
 IGNORE_DIRS = {".git", "__pycache__", "node_modules", ".venv", "venv", "dist", "build"}
 
+# 界面历史分页:打开会话时一次读多少条消息(一条 AI 消息 + 它的工具结果算一组,
+# 实际条数会向上取到组边界);「加载更早的消息」每页同样的条数。
+HISTORY_PAGE_MESSAGES = 80
+HISTORY_MAX_MESSAGES = 500  # 单次请求最多返回多少条(防止前端传入过大值)
+
 # 上下文管理:窗口大小、自动压缩阈值、压缩策略
 CONTEXT_WINDOW = 1_000_000  # deepseek-flash 上下文窗口(官方文档 1M tokens)
 AUTO_COMPACT_RATIO = 0.4  # 用到窗口的 40% 时自动压缩历史

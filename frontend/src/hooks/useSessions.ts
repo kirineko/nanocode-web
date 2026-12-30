@@ -1,24 +1,33 @@
-/** 会话相关的动作:新建/打开/删除、切换工作区、会话级开关与思考强度。 */
+/** 会话相关的动作:新建/打开/删除、历史往前翻页、切换工作区、会话级开关与思考强度。 */
 
 import { useState } from "react";
 import {
   deleteSession,
+  fetchHistory,
   fetchSession,
   saveWorkspace,
   setApprovalMode,
   setReasoningEffort,
   stopRun,
 } from "../api";
-import { NEW_SESSION_APPROVAL, NEW_SESSION_EFFORT } from "../constants";
+import {
+  EMPTY_HISTORY,
+  HISTORY_PAGE_MESSAGES,
+  NEW_SESSION_APPROVAL,
+  NEW_SESSION_EFFORT,
+} from "../constants";
 import type { ChatStore } from "./useChatStore";
-import type { ReasoningEffort } from "../types";
+import type { ReasoningEffort, Turn } from "../types";
 
 export function useSessions(
   store: ChatStore,
   clearImages: () => void,
   scrollToBottom: () => void,
+  /** 在窗口前面插入更早的回合(useAppShell 提供:会保持视口停在原来的消息上) */
+  prependTurns: (older: Turn[]) => void,
 ) {
   const [showWorkspace, setShowWorkspace] = useState(false);
+  const [loadingOlder, setLoadingOlder] = useState(false);
 
   /** 开启全新会话:先让后台停止,再断开前端流 */
   const newSession = async () => {
@@ -30,6 +39,7 @@ export function useSessions(
     store.setSessionId("");
     store.sessionIdRef.current = "";
     store.applyTurns([]);
+    store.setHistory(EMPTY_HISTORY);
     store.setBanner(null);
     store.setCanResume(false);
     store.setStopping(false);
@@ -47,7 +57,7 @@ export function useSessions(
     scrollToBottom();
   };
 
-  /** 从 SQLite 加载历史会话 */
+  /** 从 SQLite 加载历史会话(先只取最新一页,更早的用「加载更早的消息」往前翻) */
   const openSession = async (id: string) => {
     if (store.streaming || id === store.sessionIdRef.current) return;
     store.setBanner(null);
@@ -56,6 +66,7 @@ export function useSessions(
       store.setSessionId(detail.session_id);
       store.sessionIdRef.current = detail.session_id;
       store.applyTurns(detail.turns);
+      store.setHistory(detail.history);
       store.applyDetail(detail);
       store.setCanResume(detail.can_resume);
       store.setApproval(detail.pending_approval ?? null);
@@ -85,6 +96,31 @@ export function useSessions(
     await deleteSession(id).catch(() => {});
     if (id === store.sessionIdRef.current) void newSession();
     void store.refreshSessions();
+  };
+
+  /** 「加载更早的消息」:往前翻一页,插到窗口前面 */
+  const loadOlder = async () => {
+    const id = store.sessionIdRef.current;
+    const firstSeq = store.historyRef.current.first_seq;
+    if (!id || firstSeq <= 1 || loadingOlder) return;
+    setLoadingOlder(true);
+    try {
+      const page = await fetchHistory(id, {
+        beforeSeq: firstSeq,
+        limit: HISTORY_PAGE_MESSAGES,
+      });
+      if (store.sessionIdRef.current !== id) return;
+      prependTurns(page.turns);
+      store.setHistory((cur) => ({
+        total: page.history.total,
+        first_seq: page.history.first_seq || cur.first_seq,
+        last_seq: cur.last_seq || page.history.last_seq,
+      }));
+    } catch (err) {
+      store.setBanner(`加载更早的消息失败: ${(err as Error).message}`);
+    } finally {
+      setLoadingOlder(false);
+    }
   };
 
   /** 选择工作区:没有会话时只是本地选择(随首条消息带给后端),
@@ -154,6 +190,8 @@ export function useSessions(
     newSession,
     openSession,
     removeSession,
+    loadOlder,
+    loadingOlder,
     pickWorkspace,
     showWorkspace,
     setShowWorkspace,
