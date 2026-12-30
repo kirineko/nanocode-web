@@ -35,6 +35,6 @@ artifacts = ["frontend/dist"]
 packages = ["graphcode"]
 
 # 把前端构建产物打进 wheel:graphcode/web/ 由 api/app.py 的 find_dist() 找到。
-# 发版前先 `cd frontend && npm run build`(见 README「发布」)。
+# 发版前先 `cd frontend && npm run build`(见 README「开发者」一节)。
 [tool.hatch.build.targets.wheel.force-include]
 "frontend/dist" = "graphcode/web"
