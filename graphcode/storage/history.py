@@ -196,21 +196,31 @@ def page(
     session_id: str,
     *,
     limit: int,
+    turns: int = 0,
     before_seq: int = 0,
     from_seq: int = 0,
 ) -> list[dict]:
     """取一页记录(按 seq 升序返回)。
 
-    - 默认(before_seq=0, from_seq=0):最新的一页(最后 limit 条);
+    - 默认(before_seq=0, from_seq=0):最新的一页;
     - before_seq=N:seq < N 里最新的一页(「加载更早的消息」);
     - from_seq=N:seq >= N 的全部记录(流结束后对齐已加载的窗口)。
 
-    向下取整到「消息组」边界:带 tool_calls 的 AI 消息和它的全部工具结果必须落在同一页,
-    否则前端会看到「有调用没结果」的卡片。组的定义见 agent.history.group_messages。
+    分页单位由 turns 决定:
+    - turns > 0:按「提问」分页 —— 取最近 turns 个用户提问(human 记录)连同它们的
+      全部后续内容。精简模式的显示单位是一问一答,按条数会翻出一页却没多出任何提问
+      (实测一个提问平均 100 条记录,80 条/页有 1/3 的页是「点了没反应」)。一个提问可能
+      很长,所以再用 limit 兜底:超了就丢掉最老的提问,至少保留一个完整的提问;
+    - turns == 0:按记录条数分页(详细模式),limit 条,并补齐被截断的消息组
+      (带 tool_calls 的 AI 消息 + 它的工具结果必须在同一页)。
     """
     if from_seq > 0:
         rows = _fetch(session_id, "seq >= ?", (from_seq,), order="ASC", limit=None)
         return rows
+    if turns > 0:
+        return _page_by_turns(
+            session_id, turns=turns, limit=limit, before_seq=before_seq
+        )
     where = "seq < ?" if before_seq > 0 else "1 = 1"
     params: tuple[Any, ...] = (before_seq,) if before_seq > 0 else ()
     rows = _fetch(session_id, where, params, order="DESC", limit=max(1, limit))
@@ -223,6 +233,58 @@ def page(
         rows.extend(previous)
     rows.reverse()
     return rows
+
+
+def _page_by_turns(
+    session_id: str, *, turns: int, limit: int, before_seq: int
+) -> list[dict]:
+    """按提问分页:最近 turns 个提问及其全部内容(seq 升序)。"""
+    # 最近的 turns 个提问(human 记录)的 seq,从新到旧
+    sql = "SELECT seq FROM messages WHERE session_id = ? AND kind = ?"
+    args: list[Any] = [session_id, HUMAN]
+    if before_seq > 0:
+        sql += " AND seq < ?"
+        args.append(before_seq)
+    sql += " ORDER BY seq DESC LIMIT ?"
+    args.append(max(1, turns))
+    with _lock:
+        starts = [int(row["seq"]) for row in _conn.execute(sql, args).fetchall()]
+    if not starts:
+        return []  # 窗口前面没有更早的提问了
+    start = starts[-1]  # 这一页最早的那个提问
+    if before_seq > 0:
+        records = _fetch(
+            session_id, "seq >= ? AND seq < ?", (start, before_seq), order="ASC", limit=None
+        )
+    else:
+        records = _fetch(session_id, "seq >= ?", (start,), order="ASC", limit=None)
+    # 条数兜底:一个提问可能几百条记录,超了就从最老的提问开始丢,
+    # 至少保留一个完整的提问(否则那个提问的用户消息会不见)
+    if limit > 0 and len(records) > limit:
+        humans = [i for i, record in enumerate(records) if record["kind"] == HUMAN]
+        keep_from = humans[-1] if humans else 0
+        for i in range(len(humans) - 2, -1, -1):
+            if len(records) - humans[i] <= limit:
+                keep_from = humans[i]
+            else:
+                break
+        records = records[keep_from:]
+    return records
+
+
+def count_turns(session_id: str, before_seq: int = 0) -> int:
+    """提问(human 记录)的条数;before_seq > 0 时只数 seq < before_seq 的。
+
+    「加载更早的消息」按钮用它显示还剩多少个提问。
+    """
+    sql = "SELECT COUNT(*) AS n FROM messages WHERE session_id = ? AND kind = ?"
+    args: list[Any] = [session_id, HUMAN]
+    if before_seq > 0:
+        sql += " AND seq < ?"
+        args.append(before_seq)
+    with _lock:
+        row = _conn.execute(sql, args).fetchone()
+    return int(row["n"] or 0)
 
 
 def after(session_id: str, after_seq: int) -> list[dict]:

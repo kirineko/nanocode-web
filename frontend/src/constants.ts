@@ -8,11 +8,19 @@ export const TOKEN_FLUSH_MS = 80;
 /** 距底部多少像素以内算"贴底"(超过就不自动跟随滚动) */
 export const BOTTOM_THRESHOLD = 60;
 
-/** 历史分页:「加载更早的消息」每页取多少条消息(与后端 settings.HISTORY_PAGE_MESSAGES 一致) */
+/** 历史分页。详细模式按记录条数(与后端 settings.HISTORY_PAGE_MESSAGES 一致);
+ *  精简模式按提问数(与 settings.HISTORY_PAGE_TURNS 一致)——精简模式的显示单位是一问一答,
+ *  按条数翻页会翻出一页却没多出任何提问(一个提问平均上百条记录)。 */
 export const HISTORY_PAGE_MESSAGES = 80;
+export const HISTORY_PAGE_TURNS = 3;
 
 /** 还没加载任何历史时的窗口 */
-export const EMPTY_HISTORY: HistoryWindow = { total: 0, first_seq: 0, last_seq: 0 };
+export const EMPTY_HISTORY: HistoryWindow = {
+  total: 0,
+  first_seq: 0,
+  last_seq: 0,
+  earlier_turns: 0,
+};
 
 /** 窗口前面还有没有更早的消息(seq 从 1 开始连续,首条 > 1 就说明还有) */
 export function hasOlderHistory(history: HistoryWindow): boolean {

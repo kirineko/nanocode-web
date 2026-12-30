@@ -24,6 +24,8 @@ type Props = {
   /** 窗口前面还有更早的消息(点按钮往前翻一页) */
   hasMore: boolean;
   loadingMore: boolean;
+  /** 窗口前面还剩多少个提问(精简模式的翻页单位;0 = 未知/没有) */
+  earlierTurns: number;
   /** 精简模式:只显示用户提问与最终答案,中间过程折叠 */
   compact: boolean;
   chatRef: { current: HTMLElement | null };
@@ -49,7 +51,11 @@ export function ChatArea(props: Props) {
       {props.hasMore && (
         <div className="history-more">
           <button className="history-more-btn" disabled={props.loadingMore} onClick={props.onLoadMore}>
-            {props.loadingMore ? "加载中…" : "↑ 加载更早的消息"}
+            {props.loadingMore
+              ? "加载中…"
+              : props.earlierTurns > 0
+                ? `↑ 加载更早的消息（还有 ${props.earlierTurns} 个提问）`
+                : "↑ 加载更早的消息"}
           </button>
         </div>
       )}

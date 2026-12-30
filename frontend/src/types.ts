@@ -39,11 +39,13 @@ export type Turn = {
   seq?: number;
 };
 
-/** 已加载的历史窗口:total 是整个会话的消息数,first_seq/last_seq 是窗口的 seq 范围(0 = 空) */
+/** 已加载的历史窗口:total 是整个会话的消息数,first_seq/last_seq 是窗口的 seq 范围(0 = 空);
+ *  earlier_turns 是窗口前面还剩多少个提问(精简模式的翻页单位,按钮用它显示剩余量) */
 export type HistoryWindow = {
   total: number;
   first_seq: number;
   last_seq: number;
+  earlier_turns?: number;
 };
 
 /** 需要回填到已有工具卡片的工具结果(调用在窗口更早的回合里) */

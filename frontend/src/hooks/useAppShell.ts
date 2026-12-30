@@ -94,6 +94,7 @@ export function useAppShell(store: ChatStore) {
           });
           store.applyStatus(status);
           store.setHistory((cur) => ({
+            ...cur,
             total: status.history.total,
             first_seq: cur.first_seq || status.history.first_seq,
             last_seq: Math.max(cur.last_seq, status.history.last_seq),

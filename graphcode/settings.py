@@ -14,9 +14,14 @@ MAX_OUTPUT = 30_000  # 工具输出最大字符数,防止撑爆上下文
 BASH_TIMEOUT = 30  # bash 命令超时(秒)
 IGNORE_DIRS = {".git", "__pycache__", "node_modules", ".venv", "venv", "dist", "build"}
 
-# 界面历史分页:打开会话时一次读多少条消息(一条 AI 消息 + 它的工具结果算一组,
-# 实际条数会向上取到组边界);「加载更早的消息」每页同样的条数。
+# 界面历史分页。两种单位:
+#   - 按记录条数(详细模式):一次读 HISTORY_PAGE_MESSAGES 条(一条 AI 消息 + 它的工具结果
+#     算一组,实际条数会向上取到组边界);
+#   - 按「提问」(精简模式):一次读 HISTORY_PAGE_TURNS 个用户提问连同它们的全部内容 ——
+#     精简模式显示的单位是一问一答,按条数容易翻出一页却没多出任何提问。
+#     一个提问可能有很多条记录(工具调用循环),所以再用 HISTORY_MAX_MESSAGES 兜底。
 HISTORY_PAGE_MESSAGES = 80
+HISTORY_PAGE_TURNS = 3
 HISTORY_MAX_MESSAGES = 500  # 单次请求最多返回多少条(防止前端传入过大值)
 
 # 上下文管理:窗口大小、自动压缩阈值、压缩策略

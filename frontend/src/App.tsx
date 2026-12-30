@@ -22,7 +22,13 @@ export default function App() {
   const store = useChatStore();
   const shell = useAppShell(store);
   const attachments = useAttachments(store.setBanner);
-  const sessions = useSessions(store, attachments.clearImages, shell.scrollToBottom, shell.prependTurns);
+  const sessions = useSessions(
+    store,
+    attachments.clearImages,
+    shell.scrollToBottom,
+    shell.prependTurns,
+    shell.compactMode,
+  );
   const send = useChatRun(store, attachments.images, attachments.setImages, shell.scrollToBottom);
   const control = useRunControl(store, shell.scrollToBottom);
 
@@ -95,6 +101,7 @@ export default function App() {
           banner={store.banner}
           hasMore={hasOlderHistory(store.history)}
           loadingMore={sessions.loadingOlder}
+          earlierTurns={store.history.earlier_turns ?? 0}
           compact={shell.compactMode}
           chatRef={shell.chatRef}
           onScroll={shell.onChatScroll}

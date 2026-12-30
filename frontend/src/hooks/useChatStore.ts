@@ -176,6 +176,7 @@ export function useChatStore(): ChatStore {
       if (sessionIdRef.current !== expectedId) return;
       applyTurns(detail.turns);
       setHistory((cur) => ({
+        ...cur,
         total: detail.history.total,
         first_seq: detail.history.first_seq || cur.first_seq,
         last_seq: detail.history.last_seq || cur.last_seq,

@@ -190,17 +190,30 @@ export async function fetchSessions(): Promise<SessionMeta[]> {
   return data.sessions ?? [];
 }
 
+/** 历史分页的参数:limit 按记录条数分页,turns 按提问数分页(两者同时给时以提问为准) */
+export type HistoryQuery = {
+  beforeSeq?: number;
+  fromSeq?: number;
+  limit?: number;
+  turns?: number;
+};
+
+function historyQueryString(opts: HistoryQuery): string {
+  const query = new URLSearchParams();
+  if (opts.limit) query.set("limit", String(opts.limit));
+  if (opts.turns) query.set("turns", String(opts.turns));
+  if (opts.beforeSeq) query.set("before_seq", String(opts.beforeSeq));
+  if (opts.fromSeq) query.set("from_seq", String(opts.fromSeq));
+  return query.toString() ? `?${query}` : "";
+}
+
 /** 读取会话元数据 + 一页历史(默认最新一页;fromSeq>0 时取该序号之后的全部,用于对齐已加载窗口) */
 export async function fetchSession(
   sessionId: string,
-  opts: { limit?: number; fromSeq?: number } = {},
+  opts: HistoryQuery = {},
 ): Promise<SessionDetail> {
-  const query = new URLSearchParams();
-  if (opts.limit) query.set("limit", String(opts.limit));
-  if (opts.fromSeq) query.set("from_seq", String(opts.fromSeq));
-  const suffix = query.toString() ? `?${query}` : "";
   const data = await getJson<SessionDetail & { error?: string }>(
-    `/api/sessions/${encodeURIComponent(sessionId)}${suffix}`,
+    `/api/sessions/${encodeURIComponent(sessionId)}${historyQueryString(opts)}`,
   );
   if (data.error) throw new Error(data.error);
   return data;
@@ -209,14 +222,10 @@ export async function fetchSession(
 /** 往前翻一页更早的历史(「加载更早的消息」):取 beforeSeq 之前的一页 */
 export async function fetchHistory(
   sessionId: string,
-  opts: { beforeSeq?: number; limit?: number } = {},
+  opts: HistoryQuery = {},
 ): Promise<HistoryPage> {
-  const query = new URLSearchParams();
-  if (opts.beforeSeq) query.set("before_seq", String(opts.beforeSeq));
-  if (opts.limit) query.set("limit", String(opts.limit));
-  const suffix = query.toString() ? `?${query}` : "";
   const data = await getJson<HistoryPage & { error?: string }>(
-    `/api/sessions/${encodeURIComponent(sessionId)}/history${suffix}`,
+    `/api/sessions/${encodeURIComponent(sessionId)}/history${historyQueryString(opts)}`,
   );
   if (data.error) throw new Error(data.error);
   return data;

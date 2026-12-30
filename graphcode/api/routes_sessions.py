@@ -31,17 +31,27 @@ router = APIRouter()
 
 
 # ---------------------------------------------------------------- 历史分页
-def _page_limit(raw: int) -> int:
-    """分页大小:不传/传 0 用默认值,超过上限截到上限。"""
+def _page_limit(raw: int, turns: int = 0) -> int:
+    """分页的条数上限:不传/传 0 用默认值,超过上限截到上限。
+
+    按提问分页(turns > 0)时默认上限是 HISTORY_MAX_MESSAGES(一个提问可能很长,
+    HISTORY_PAGE_MESSAGES 的 80 会把提问截断);按条数分页时默认就是它本身。
+    """
     if raw <= 0:
-        return HISTORY_PAGE_MESSAGES
+        return HISTORY_MAX_MESSAGES if turns > 0 else HISTORY_PAGE_MESSAGES
     return min(raw, HISTORY_MAX_MESSAGES)
+
+
+def _page_turns(raw: int) -> int:
+    """分页的提问数:0 = 按记录条数分页(详细模式);大于 0 才按提问分页。"""
+    return max(0, min(raw, HISTORY_MAX_MESSAGES))
 
 
 def _history_page(
     session_id: str,
     *,
     limit: int = 0,
+    turns: int = 0,
     before_seq: int = 0,
     from_seq: int = 0,
     mark_running: bool = False,
@@ -52,24 +62,33 @@ def _history_page(
 
     - 默认:最新的一页;
     - before_seq=N:seq < N 里最新的一页(「加载更早的消息」);
-    - from_seq=N:seq >= N 到末尾的全部(流结束后对齐已加载的窗口)。
+    - from_seq=N:seq >= N 到末尾的全部(流结束后对齐已加载的窗口);
+    - turns=N:按提问分页(精简模式),一次 N 个提问及其全部内容。
     """
+    turns_count = _page_turns(turns)
     records = storage.history.page(
-        session_id, limit=_page_limit(limit), before_seq=before_seq, from_seq=from_seq
+        session_id,
+        limit=_page_limit(limit, turns_count),
+        turns=turns_count,
+        before_seq=before_seq,
+        from_seq=from_seq,
     )
-    turns, _ = records_to_turns(
+    turns_out, _ = records_to_turns(
         records,
         mark_running=mark_running,
         mark_paused=mark_paused,
         awaiting_id=awaiting_id,
     )
     bounds = storage.history.bounds(session_id)
+    first_seq = records[0]["seq"] if records else 0
     return {
-        "turns": turns,
+        "turns": turns_out,
         "history": {
             "total": bounds["total"],
-            "first_seq": records[0]["seq"] if records else 0,
+            "first_seq": first_seq,
             "last_seq": records[-1]["seq"] if records else 0,
+            # 窗口前面还有多少个提问(「加载更早的消息」按钮显示剩余量)
+            "earlier_turns": storage.history.count_turns(session_id, first_seq) if first_seq else 0,
         },
     }
 
@@ -82,7 +101,9 @@ def sessions():
 
 
 @router.get("/api/sessions/{session_id}")
-def session_detail(session_id: str, limit: int = 0, before_seq: int = 0, from_seq: int = 0):
+def session_detail(
+    session_id: str, limit: int = 0, turns: int = 0, before_seq: int = 0, from_seq: int = 0
+):
     """读取某个会话的元数据 + 一页对话历史(默认最新一页,分页参数见 _history_page)"""
     meta = storage.get_session(session_id)
     if meta is None:
@@ -95,6 +116,7 @@ def session_detail(session_id: str, limit: int = 0, before_seq: int = 0, from_se
     page = _history_page(
         session_id,
         limit=limit,
+        turns=turns,
         before_seq=before_seq,
         from_seq=from_seq,
         mark_running=running,
@@ -117,12 +139,16 @@ def session_detail(session_id: str, limit: int = 0, before_seq: int = 0, from_se
 
 
 @router.get("/api/sessions/{session_id}/history")
-def session_history(session_id: str, limit: int = 0, before_seq: int = 0, from_seq: int = 0):
+def session_history(
+    session_id: str, limit: int = 0, turns: int = 0, before_seq: int = 0, from_seq: int = 0
+):
     """历史分页(「加载更早的消息」用它:只查流水,不读 checkpoint,很轻)"""
     if storage.get_session(session_id) is None:
         return {"error": "会话不存在"}
     ensure_history(session_id)
-    return _history_page(session_id, limit=limit, before_seq=before_seq, from_seq=from_seq)
+    return _history_page(
+        session_id, limit=limit, turns=turns, before_seq=before_seq, from_seq=from_seq
+    )
 
 
 @router.get("/api/sessions/{session_id}/status")
@@ -161,6 +187,8 @@ def session_status(session_id: str, after_seq: int = 0):
             "total": bounds["total"],
             "first_seq": records[0]["seq"] if records else 0,
             "last_seq": bounds["last_seq"],
+            # 轮询不改变窗口的起点(这里没有 before_seq),剩余提问数由前端保持
+            "earlier_turns": 0,
         },
     }
 

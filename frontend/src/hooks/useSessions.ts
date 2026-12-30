@@ -13,11 +13,18 @@ import {
 import {
   EMPTY_HISTORY,
   HISTORY_PAGE_MESSAGES,
+  HISTORY_PAGE_TURNS,
   NEW_SESSION_APPROVAL,
   NEW_SESSION_EFFORT,
 } from "../constants";
+import type { HistoryQuery } from "../api";
 import type { ChatStore } from "./useChatStore";
 import type { ReasoningEffort, Turn } from "../types";
+
+/** 一页历史取多少:精简模式按提问数(3 个提问),详细模式按记录条数(80 条) */
+function pageQuery(compact: boolean): HistoryQuery {
+  return compact ? { turns: HISTORY_PAGE_TURNS } : { limit: HISTORY_PAGE_MESSAGES };
+}
 
 export function useSessions(
   store: ChatStore,
@@ -25,6 +32,8 @@ export function useSessions(
   scrollToBottom: () => void,
   /** 在窗口前面插入更早的回合(useAppShell 提供:会保持视口停在原来的消息上) */
   prependTurns: (older: Turn[]) => void,
+  /** 当前是否精简模式(决定历史按提问还是按记录条数分页) */
+  compactMode: boolean,
 ) {
   const [showWorkspace, setShowWorkspace] = useState(false);
   const [loadingOlder, setLoadingOlder] = useState(false);
@@ -62,7 +71,7 @@ export function useSessions(
     if (store.streaming || id === store.sessionIdRef.current) return;
     store.setBanner(null);
     try {
-      const detail = await fetchSession(id);
+      const detail = await fetchSession(id, pageQuery(compactMode));
       store.setSessionId(detail.session_id);
       store.sessionIdRef.current = detail.session_id;
       store.applyTurns(detail.turns);
@@ -107,14 +116,16 @@ export function useSessions(
     try {
       const page = await fetchHistory(id, {
         beforeSeq: firstSeq,
-        limit: HISTORY_PAGE_MESSAGES,
+        ...pageQuery(compactMode),
       });
       if (store.sessionIdRef.current !== id) return;
       prependTurns(page.turns);
       store.setHistory((cur) => ({
+        ...cur,
         total: page.history.total,
         first_seq: page.history.first_seq || cur.first_seq,
         last_seq: cur.last_seq || page.history.last_seq,
+        earlier_turns: page.history.earlier_turns ?? 0,
       }));
     } catch (err) {
       store.setBanner(`加载更早的消息失败: ${(err as Error).message}`);
