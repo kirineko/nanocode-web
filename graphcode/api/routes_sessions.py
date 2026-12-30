@@ -167,7 +167,12 @@ def session_status(session_id: str, after_seq: int = 0):
     state = session_state(session_id, running=running)
     approval = state["pending_approval"]
     ensure_history(session_id)
-    records = storage.history.after(session_id, max(0, after_seq))
+    records = storage.history.after(
+        session_id, max(0, after_seq), limit=HISTORY_MAX_MESSAGES
+    )
+    # 积压太多(会话很久没看、after_seq 还是 0)时只回上限内的一批并标出来,
+    # 前端据此走一次整体对齐(syncFromServer),别再往下累积增量
+    truncated = len(records) >= HISTORY_MAX_MESSAGES
     bounds = storage.history.bounds(session_id)
     turns, tool_results = records_to_turns(
         records,
@@ -186,6 +191,8 @@ def session_status(session_id: str, after_seq: int = 0):
         "usage": state["usage"],
         "turns": turns,
         "tool_results": tool_results,
+        # 增量被上限截断:前端不要用这批增量,改为整体对齐一次已加载窗口
+        "truncated": truncated,
         "history": {
             "total": bounds["total"],
             "first_seq": records[0]["seq"] if records else 0,

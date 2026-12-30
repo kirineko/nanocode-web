@@ -89,17 +89,23 @@ export function useAppShell(store: ChatStore) {
       fetchSessionStatus(id, slice.historyRef.current.last_seq)
         .then((status) => {
           if (stopped) return;
-          slice.applyIncrement({
-            turns: status.turns,
-            tool_results: status.tool_results,
-          });
+          if (status.truncated) {
+            // 增量被后台上限截断了(积压太久:比如窗口还是空的就直接点开一个在跑的老会话):
+            // 这批增量不完整,丢掉它,改为整体对齐一次已加载的窗口
+            void slice.syncFromServer();
+          } else {
+            slice.applyIncrement({
+              turns: status.turns,
+              tool_results: status.tool_results,
+            });
+            slice.setHistory((cur) => ({
+              ...cur,
+              total: status.history.total,
+              first_seq: cur.first_seq || status.history.first_seq,
+              last_seq: Math.max(cur.last_seq, status.history.last_seq),
+            }));
+          }
           slice.applyStatus(status);
-          slice.setHistory((cur) => ({
-            ...cur,
-            total: status.history.total,
-            first_seq: cur.first_seq || status.history.first_seq,
-            last_seq: Math.max(cur.last_seq, status.history.last_seq),
-          }));
           slice.setCanResume(status.can_resume);
           slice.setApproval(status.pending_approval ?? null);
           if (status.pending_approval) slice.markAwaiting(status.pending_approval.id);

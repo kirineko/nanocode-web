@@ -78,6 +78,8 @@ export type SessionStatus = {
   turns: Turn[];
   /** 回填到已有卡片上的工具结果 */
   tool_results: ToolResultUpdate[];
+  /** 增量太多被上限截断(这时 turns/tool_results 不可用,前端改走一次整体对齐) */
+  truncated?: boolean;
   history: HistoryWindow;
 };
 

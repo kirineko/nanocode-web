@@ -287,9 +287,14 @@ def count_turns(session_id: str, before_seq: int = 0) -> int:
     return int(row["n"] or 0)
 
 
-def after(session_id: str, after_seq: int) -> list[dict]:
-    """seq > after_seq 的全部记录(轮询时拉增量用,通常只有几条)。"""
-    return _fetch(session_id, "seq > ?", (after_seq,), order="ASC", limit=None)
+def after(session_id: str, after_seq: int, limit: int | None = None) -> list[dict]:
+    """seq > after_seq 的记录(轮询时拉增量用,通常只有几条)。
+
+    `limit` 是给轮询兜底的:窗口是空的会话(例如直接点开一个后台在跑的老会话,
+    after_seq 还是 0)一次会把整条流水(几千条)全读出来,1.5s 一次的轮询顶不住。
+    被截断时调用方据 `len(records) >= limit` 判断并让前端走一次整体对齐。
+    """
+    return _fetch(session_id, "seq > ?", (after_seq,), order="ASC", limit=limit)
 
 
 def _fetch(
