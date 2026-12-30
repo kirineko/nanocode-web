@@ -37,7 +37,7 @@ def truncate_output(text: str, label: str = "output") -> str:
 
     中段截断是**永久丢弃**的:模型想看被省略的那段只能重跑命令(有副作用的命令甚至不能重跑)。
     落盘后模型可以用 `read(path, offset, limit)` 或 `grep` 把整份输出翻出来,完整内容也不占
-    上下文(跟 deepagents 的 `tool_token_limit_before_evict` 一个思路)。
+    上下文。
     落盘失败(磁盘满/权限)时退回原来的中段截断,不让工具因此报错。
     """
     if len(text) <= MAX_OUTPUT:
