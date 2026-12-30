@@ -389,8 +389,13 @@ LangGraph 的 `SqliteSaver` 每走一步(superstep)就把**整份状态**(全部
 多步的会话留了两千多份快照,光它自己就占了 3GB —— 而这些老快照永远不会被读(我们只用
 「最新状态」和「最新挂起点」)。
 
-`storage.prune_checkpoints(keep=KEEP_CHECKPOINTS=10)` 每个会话只保留最近 10 个
+`storage.prune_checkpoints(keep=KEEP_CHECKPOINTS=3)` 每个会话只保留最近 3 个
 checkpoint(连同它们的 `writes` 记录),删掉的都是不会再被读的旧快照:
+
+- 为什么是 3(以前是 10):我们只用「最新状态」和「最新挂起点」,两者都在最新的那几个里,
+  再留一份回溯余量就够,10 份里那 7 份是白留。实测 4 个会话的 `~/.graphcode/graphcode.db`
+  82.23MB 里 checkpoints 占 69MB(85%,每会话 10 份、单份最大 2.35MB);改成 3 并 prune 之后
+  同一份库变成 **31.29MB**(checkpoints 69MB → 20.3MB),功能上没有任何依赖更早快照的地方;
 
 - 每轮对话结束(`api/worker.py` 的 `agent_worker` 的 finally)对本会话做一次;
 - 进程启动时对所有会话做一次,顺手 `VACUUM` 把腾出来的页还给文件系统
