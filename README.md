@@ -625,11 +625,15 @@ uv publish                               # 需要 UV_PUBLISH_TOKEN(pypi-...)
     的 `PHASE_LABELS` / `PROCESS_LABEL_DONE`);
   - **呼吸灯**:运行中是蓝色小点缓慢呼吸,等待审批时变黄、节奏放慢,结束后是灰色暗点;
   - **步数指示器**:这一轮里工具调用的次数(如「3 步」);
-  - **状态文案**:正在跑的工具名 / `等待人工审批` / `已暂停,可继续运行` / `已取消`;
-  - **实时预览**(运行中 / 待审批):固定 3 行高,一次只放一类内容——最近几次工具调用,
-    或当前思考 / 正文的末尾;
-  - **小结**(结束后):一行工具调用次数与思考字数;
-  - 点标题、预览或小结展开:里面是原有的思考块(默认展开)与工具卡片
+  - **状态文案**:正在跑的工具名(等宽 + 主题色)/ `等待人工审批` / `已暂停,可继续运行` / `已取消`;
+  - **实时预览**(运行中 / 待审批):固定 3 行高、左侧一条竖线,一次只放一类内容——
+    最近几次工具调用(图标 + 工具名 + 参数 + 状态),或当前**正文**的末尾;
+    **思考内容不出现在这里**,在思考阶段只显示「三个跳动的点 + 思考 N 字」;
+  - **小结**(结束后):每个工具一张小胶囊(`$ bash ×42`、`✄ edit ×13`…,按次数从多到少)
+    + `思考 N 字` + `说明 N 字`(都只是统计,不含内容);
+  - 点标题、预览或小结展开:里面是思考块(**默认折叠**,点开才看到思维链)与工具卡片
+  - 思考内容在 `groupExchanges` 之后仍然留在 `process` 里(点开能看),
+    但 `livePreview` / `processSummary` 都不会把它当正文输出——预览里最多只有字数
 - **详细**:原来的展示方式,思考块、每张工具卡、每段中间文字都平铺出来
 
 > 布局注意:`.chat` 是纵向 flex 滚动容器,`.process` 有 `overflow: hidden`,若不给它
@@ -646,6 +650,8 @@ uv publish                               # 需要 UV_PUBLISH_TOKEN(pypi-...)
 - 分组的纯函数在 `frontend/src/utils/exchanges.ts`(`groupExchanges` / `livePreview` /
   `processTitle` / `processStateText` / `processSummary`):输入 turns + 是否 live,输出
   `Exchange { user, process, answer, steps, runningTool, status, phase }`;
+  `livePreview` 返回 `text` / `tools` / `thinking`(只有字数)三者之一,
+  `processSummary` 返回 `{ tools: [{name,count}], reasoningChars, narrationChars }`;
 - 窗口从中间开始时(分页只加载了后半段)前面的 assistant 回合归成一组(`user: null`);
 - 流式期间每次 token 提交都会重新分组,`reuseExchanges` 按内容比较复用没变的组对象,
   只有正在变化的那一组重渲染(`ExchangeView` 是 `memo` 的);

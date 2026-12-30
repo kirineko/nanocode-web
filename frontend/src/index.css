@@ -1089,6 +1089,7 @@ body {
 
 .process.running .process-title {
   color: var(--text);
+  font-weight: 600;
 }
 
 .process.awaiting .process-state {
@@ -1098,11 +1099,12 @@ body {
 /* 步数指示器:工具调用次数 */
 .process-steps {
   font-variant-numeric: tabular-nums;
+  font-size: 11px;
   color: var(--muted);
   background: rgba(127, 127, 127, 0.12);
   border-radius: 999px;
   /* 不比标题文字高,出现步数时整个框才不会跳一下 */
-  padding: 0 7px;
+  padding: 1px 7px;
   line-height: 14px;
   white-space: nowrap;
 }
@@ -1115,18 +1117,30 @@ body {
   min-width: 0;
 }
 
+/* 正在跑的工具名:等宽 + 主题色,和「等待人工审批」这类说明文字区分开 */
+.process-state.tool {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11.5px;
+  color: var(--accent);
+}
+
 .process-caret {
   margin-left: auto;
   flex: 0 0 auto;
+  color: var(--muted);
+  font-size: 10px;
 }
 
-/* 实时预览:固定 3 行高,内容多少都不抖;超出时只看得到最新的部分 */
+/* 实时预览:固定 3 行高,内容多少都不抖;超出时只看得到最新的部分。
+   左侧一条竖线,让它看起来是「过程里的一段」而不是正文 */
 .process-preview {
   display: flex;
   flex-direction: column;
   justify-content: flex-end;
   height: 60px;
-  margin: 0 10px 8px 26px;
+  margin: 0 12px 10px 26px;
+  padding-left: 10px;
+  border-left: 2px solid color-mix(in srgb, var(--accent) 35%, var(--border));
   overflow: hidden;
   cursor: pointer;
   font-size: 12px;
@@ -1140,21 +1154,92 @@ body {
   min-height: 100%;
 }
 
+.preview-waiting {
+  color: var(--muted);
+}
+
 .preview-text {
   white-space: pre-wrap;
   word-break: break-word;
+}
+
+/* 思考中:内容不出框,三个点在动 + 已思考字数 */
+.preview-thinking {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 20px;
+}
+
+.thinking-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: 0 0 auto;
+}
+
+.thinking-dots i {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--accent);
+  opacity: 0.25;
+  animation: think 1.2s ease-in-out infinite;
+}
+
+.thinking-dots i:nth-child(2) {
+  animation-delay: 0.2s;
+}
+
+.thinking-dots i:nth-child(3) {
+  animation-delay: 0.4s;
+}
+
+@keyframes think {
+  0%,
+  100% {
+    opacity: 0.25;
+    transform: translateY(0);
+  }
+  50% {
+    opacity: 1;
+    transform: translateY(-2px);
+  }
+}
+
+.preview-tools {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  min-height: 100%;
 }
 
 .preview-tool {
   display: flex;
   align-items: center;
   height: 20px;
-  gap: 10px;
+  gap: 8px;
+}
+
+/* 图标固定宽,名称列对齐,一眼能从竖着几条里认出是哪种工具 */
+.preview-icon {
+  width: 14px;
+  flex: 0 0 auto;
+  text-align: center;
+  font-size: 11px;
+  opacity: 0.85;
 }
 
 .preview-name {
   width: 5.5em;
   flex: 0 0 auto;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .preview-args {
@@ -1164,6 +1249,8 @@ body {
   overflow: hidden;
   text-overflow: ellipsis;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11.5px;
+  color: var(--muted);
 }
 
 .preview-status {
@@ -1172,21 +1259,76 @@ body {
   justify-content: flex-end;
   height: 20px;
   flex: 0 0 auto;
+  font-size: 11px;
+  color: var(--green);
 }
 
-/* 结束后的小结行 */
-.process-summary {
-  padding: 0 10px 8px 26px;
-  cursor: pointer;
-  font-size: 12px;
+.preview-tool[data-state="awaiting"] .preview-status {
+  color: #bf8700;
+}
+
+.preview-tool[data-state="paused"] .preview-status,
+.preview-tool[data-state="cancelled"] .preview-status {
   color: var(--muted);
+}
+
+.preview-tool[data-state="awaiting"] .preview-name,
+.preview-tool[data-state="paused"] .preview-name {
+  color: #bf8700;
+}
+
+/* 结束后的小结:每个工具一张小胶囊(图标 + 名称 + 次数)、思考字数 */
+.process-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 0 12px 10px 26px;
+  cursor: pointer;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.summary-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: var(--bg);
+  border: 1px solid var(--border);
   white-space: nowrap;
+  max-width: 100%;
+  overflow: hidden;
+}
+
+.summary-chip.muted {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.chip-icon {
+  font-size: 10px;
+  flex: 0 0 auto;
+  opacity: 0.9;
+}
+
+.chip-name {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-weight: 600;
+  color: var(--text);
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
+.chip-count {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .process-dot.live {
+  .process-dot.live,
+  .thinking-dots i {
     animation: none;
   }
 }

@@ -1,6 +1,6 @@
 /** 消息区:精简模式(只显示问与答,中间过程折叠)/ 详细模式(全部展开)+ 恢复提示 + 错误横幅。 */
 
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useMemo, useRef, useState } from "react";
 import rehypeHighlight from "rehype-highlight";
 import remarkGfm from "remark-gfm";
 import ReactMarkdown from "react-markdown";
@@ -112,7 +112,8 @@ const ExchangeView = memo(function ExchangeView({ exchange }: { exchange: Exchan
 });
 
 /** 中间过程的折叠块:呼吸灯 + 阶段状态 + 步数指示器;收起时运行中显示实时预览,
- *  结束后显示一行小结;展开后是原有的思考块与工具卡片。 */
+ *  结束后显示一行小结;展开后是思考块(默认折叠)与工具卡片。
+ *  思考内容哪里都不直接显示——预览里只报字数,展开后要点开思考块才看得到。 */
 const ProcessFold = memo(function ProcessFold({ exchange }: { exchange: Exchange }) {
   const [open, setOpen] = useState(false);
   const { steps, status, process } = exchange;
@@ -120,6 +121,10 @@ const ProcessFold = memo(function ProcessFold({ exchange }: { exchange: Exchange
   const active = running || status === "awaiting";
   const state = processStateText(exchange);
   const preview = active && !open ? livePreview(process) : null;
+  const summary = !active && !open && process.length > 0 ? processSummary(process) : null;
+  const hasSummary =
+    summary !== null &&
+    (summary.tools.length > 0 || summary.reasoningChars > 0 || summary.narrationChars > 0);
   return (
     <div className={`process ${status} ${open ? "open" : ""}`}>
       <button
@@ -131,22 +136,36 @@ const ProcessFold = memo(function ProcessFold({ exchange }: { exchange: Exchange
       >
         <span className={`process-dot ${active ? "live" : ""}`} aria-hidden />
         <span className="process-title">{processTitle(exchange)}</span>
-        {state && <span className="process-state">{state}</span>}
+        {state && (
+          <span className={`process-state ${running ? "tool" : ""}`}>{state}</span>
+        )}
         {steps > 0 && (
           <span className="process-steps" title={`共 ${steps} 次工具调用`}>
             {steps} 步
           </span>
         )}
-        <span className="process-caret">{open ? "▾" : "▸"}</span>
+        <span className="process-caret" aria-hidden>
+          {open ? "▾" : "▸"}
+        </span>
       </button>
+
       {active && !open && (
         <div className="process-preview" onClick={() => setOpen(true)}>
           {preview === null ? (
-            <div>等待模型响应…</div>
+            <div className="preview-waiting">等待模型响应…</div>
+          ) : preview.kind === "thinking" ? (
+            <div className="preview-thinking">
+              <span className="thinking-dots" aria-hidden>
+                <i />
+                <i />
+                <i />
+              </span>
+              <span>思考 {formatCount(preview.chars)} 字</span>
+            </div>
           ) : preview.kind === "text" ? (
             <div className="preview-text">{preview.text}</div>
           ) : (
-            <div>
+            <div className="preview-tools">
               {preview.tools.map((part) => (
                 <PreviewTool key={part.id} part={part} />
               ))}
@@ -154,11 +173,29 @@ const ProcessFold = memo(function ProcessFold({ exchange }: { exchange: Exchange
           )}
         </div>
       )}
-      {!active && !open && process.length > 0 && (
+
+      {hasSummary && summary && (
         <div className="process-summary" onClick={() => setOpen(true)}>
-          {processSummary(process)}
+          {summary.tools.map((tool) => (
+            <span className="summary-chip" key={tool.name}>
+              <span className="chip-icon" aria-hidden>
+                {TOOL_ICONS[tool.name] ?? "⚙️"}
+              </span>
+              <span className="chip-name">{tool.name}</span>
+              {tool.count > 1 && <span className="chip-count">×{tool.count}</span>}
+            </span>
+          ))}
+          {summary.reasoningChars > 0 && (
+            <span className="summary-chip muted" title="思考内容已折叠,展开后可看">
+              思考 {formatCount(summary.reasoningChars)} 字
+            </span>
+          )}
+          {summary.narrationChars > 0 && (
+            <span className="summary-chip muted">说明 {formatCount(summary.narrationChars)} 字</span>
+          )}
         </div>
       )}
+
       {open && (
         <div className="process-body">
           {process.map((turn, i) => (
@@ -166,7 +203,6 @@ const ProcessFold = memo(function ProcessFold({ exchange }: { exchange: Exchange
               key={turn.seq ?? i}
               turn={turn}
               liveTurn={running && i === process.length - 1}
-              showReasoning
             />
           ))}
         </div>
@@ -175,10 +211,13 @@ const ProcessFold = memo(function ProcessFold({ exchange }: { exchange: Exchange
   );
 });
 
-/** 实时预览里的一行工具调用:名称 + 参数 + 状态 */
+/** 实时预览里的一行工具调用:图标 + 名称 + 参数 + 状态 */
 function PreviewTool({ part }: { part: ToolPart }) {
   return (
-    <div className="preview-tool">
+    <div className="preview-tool" data-state={toolState(part)}>
+      <span className="preview-icon" aria-hidden>
+        {TOOL_ICONS[part.name] ?? "⚙️"}
+      </span>
       <span className="preview-name">{part.name}</span>
       <span className="preview-args">{toolArgs(part)}</span>
       <span className="preview-status">
@@ -220,20 +259,15 @@ const UserTurn = memo(function UserTurn({ turn }: { turn: Turn }) {
 });
 
 /** 助手回合:思维链折叠块 + Markdown 正文 + 工具卡片 */
-const AssistantTurn = memo(function AssistantTurn(props: {
-  turn: Turn;
-  liveTurn: boolean;
-  /** 思考块默认展开(精简模式里用户已经点开过一次了,别再让他点第二次) */
-  showReasoning?: boolean;
-}) {
-  const { turn, liveTurn, showReasoning } = props;
+const AssistantTurn = memo(function AssistantTurn(props: { turn: Turn; liveTurn: boolean }) {
+  const { turn, liveTurn } = props;
   return (
     <div className="assistant-parts">
       {turn.parts.map((part, j) => {
         const isLast = j === turn.parts.length - 1;
         const live = liveTurn && isLast;
         if (part.kind === "reasoning") {
-          return <ReasoningBlock key={j} text={part.text} live={live} defaultOpen={showReasoning} />;
+          return <ReasoningBlock key={j} text={part.text} live={live} />;
         }
         if (part.kind === "text") {
           return part.text ? (
@@ -266,19 +300,10 @@ const Markdown = memo(function Markdown({ text }: { text: string }) {
   );
 });
 
-/** 思考过程(思考模式下模型输出的思维链),可折叠 */
-function ReasoningBlock(props: { text: string; live: boolean; defaultOpen?: boolean }) {
-  const { text, live, defaultOpen = false } = props;
-  // 点开/收起后以用户的选择为准
-  const [open, setOpen] = useState(defaultOpen);
-  const bodyRef = useRef<HTMLPreElement>(null);
-  // 默认展开的思考块在流式时跟到最新;用户往上翻了就不再拽回去
-  const followRef = useRef(true);
-  useEffect(() => {
-    const body = bodyRef.current;
-    if (defaultOpen && live && body && followRef.current) body.scrollTop = body.scrollHeight;
-  }, [defaultOpen, live, text]);
-
+/** 思考过程(思考模式下模型输出的思维链),可折叠,默认折叠 */
+function ReasoningBlock(props: { text: string; live: boolean }) {
+  const { text, live } = props;
+  const [open, setOpen] = useState(false);
   return (
     <details className="reasoning" open={open} onToggle={(e) => setOpen(e.currentTarget.open)}>
       <summary>
@@ -289,16 +314,7 @@ function ReasoningBlock(props: { text: string; live: boolean; defaultOpen?: bool
           <span className="reasoning-size">{text.length} 字</span>
         )}
       </summary>
-      <pre
-        className="reasoning-body"
-        ref={bodyRef}
-        onScroll={(e) => {
-          const body = e.currentTarget;
-          followRef.current = body.scrollHeight - body.scrollTop - body.clientHeight < 24;
-        }}
-      >
-        {text}
-      </pre>
+      <pre className="reasoning-body">{text}</pre>
     </details>
   );
 }
@@ -328,17 +344,27 @@ function ToolStatus({ part }: { part: ToolPart }) {
   return <>✓</>;
 }
 
+/** 一次工具调用的状态(给预览行挂 data-state,好按状态上色) */
+function toolState(part: ToolPart): "running" | "awaiting" | "paused" | "cancelled" | "done" {
+  if (part.running) return "running";
+  if (part.awaiting) return "awaiting";
+  if (part.paused) return "paused";
+  if (part.cancelled) return "cancelled";
+  return "done";
+}
+
+/** 字数带千分位:13631 → "13,631" */
+function formatCount(n: number): string {
+  return n.toLocaleString("en-US");
+}
+
 /** 一次工具调用的卡片:图标 + 名称 + 参数 + 状态 + 可展开的输出 */
 function ToolCard({ part }: { part: ToolPart }) {
   const icon = TOOL_ICONS[part.name] ?? "⚙️";
   const summary = toolArgs(part);
 
   return (
-    <div
-      className={`tool-card ${part.running ? "running" : ""} ${
-        part.paused ? "paused" : ""
-      } ${part.awaiting ? "awaiting" : ""} ${part.cancelled ? "cancelled" : ""}`}
-    >
+    <div className={`tool-card ${toolState(part)}`}>
       <div className="tool-header">
         <span className="tool-icon">{icon}</span>
         <span className="tool-name">{part.name}</span>

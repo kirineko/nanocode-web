@@ -200,36 +200,69 @@ export function processStateText(exchange: Exchange): string {
   }
 }
 
-export type Preview = { kind: "text"; text: string } | { kind: "tools"; tools: ToolPart[] };
+export type Preview =
+  | { kind: "text"; text: string }
+  | { kind: "tools"; tools: ToolPart[] }
+  | { kind: "thinking"; chars: number };
 
-/** 运行中的实时预览,一次只放一类内容:最后一段是工具就列最近几次调用,
- *  是思考/正文就显示它的末尾;还没有任何输出时为 null */
+/** 运行中的实时预览:一次只放一类内容,而且**不放思考内容**。
+ *  最后一段是工具就列最近几次调用,是正文就显示它的末尾,还是思考就只报已思考多少字
+ *  (内容本身留在折叠块里);还没有任何输出时为 null。 */
 export function livePreview(process: Turn[]): Preview | null {
   const parts = process.flatMap((turn) => turn.parts);
-  const last = parts[parts.length - 1];
-  if (!last || last.kind === "image") return null;
+  // 从后往前找最后一段「有东西」的 part:流式刚开始时会有空串,不能它们当结尾
+  let last: Part | undefined;
+  for (let i = parts.length - 1; i >= 0; i--) {
+    const part = parts[i];
+    if (part.kind === "image") continue;
+    if (part.kind === "tool" || part.text.trim()) {
+      last = part;
+      break;
+    }
+  }
+  if (!last) return null;
   if (last.kind === "tool") {
     const tools = parts.filter((part): part is ToolPart => part.kind === "tool");
     return { kind: "tools", tools: tools.slice(-PREVIEW_ROWS) };
   }
+  if (last.kind === "reasoning") {
+    return { kind: "thinking", chars: reasoningChars(parts) };
+  }
+  if (last.kind !== "text") return null;
   // 预览里不渲染 Markdown,去掉最扎眼的标记和空行
   const text = last.text
     .slice(-PREVIEW_CHARS)
     .replace(/\*\*|`|^#{1,6}\s+/gm, "")
     .replace(/\n\s*\n/g, "\n")
     .trim();
-  return { kind: "text", text };
+  return text ? { kind: "text", text } : null;
 }
 
-/** 结束后的一行小结:各工具调用次数 + 思考字数 */
-export function processSummary(process: Turn[]): string {
-  const tools = new Map<string, number>();
-  let reasoning = 0;
+function reasoningChars(parts: Part[]): number {
+  return parts.reduce(
+    (sum, part) => (part.kind === "reasoning" ? sum + part.text.length : sum),
+    0,
+  );
+}
+
+/** 结束后的小结:工具调用次数 / 思考字数 / 中间说明字数(都只是统计,不含内容) */
+export type ProcessSummary = {
+  tools: { name: string; count: number }[];
+  reasoningChars: number;
+  narrationChars: number;
+};
+
+export function processSummary(process: Turn[]): ProcessSummary {
+  const counts = new Map<string, number>();
+  let reasoningChars = 0;
+  let narrationChars = 0;
   for (const part of process.flatMap((turn) => turn.parts)) {
-    if (part.kind === "tool") tools.set(part.name, (tools.get(part.name) ?? 0) + 1);
-    else if (part.kind === "reasoning") reasoning += part.text.length;
+    if (part.kind === "tool") counts.set(part.name, (counts.get(part.name) ?? 0) + 1);
+    else if (part.kind === "reasoning") reasoningChars += part.text.length;
+    else if (part.kind === "text") narrationChars += part.text.trim().length;
   }
-  const items = [...tools].map(([name, count]) => (count > 1 ? `${name} ×${count}` : name));
-  if (reasoning > 0) items.push(`思考 ${reasoning} 字`);
-  return items.join(" · ") || "中间说明";
+  const tools = [...counts]
+    .map(([name, count]) => ({ name, count }))
+    .sort((a, b) => b.count - a.count);
+  return { tools, reasoningChars, narrationChars };
 }
