@@ -332,7 +332,9 @@ def compact_node(state: dict, config: RunnableConfig | None = None) -> dict:
     # 有了这个文件,模型想找回被压掉的细节可以用 read/grep 翻。必须在 summarize **之后**写:
     # 分叉摘要要求请求前缀与主请求一致,若提前写出来,system 提示词里就会多一段路径说明,
     # 前缀对不上、缓存白费。
-    history_path = _offload_history(to_summarize, summary)
+    # 落盘失败会返回空串:这时保留上一次的路径,否则 system 提示词里那条「原文在
+    # 这个文件」的指路就没了,之前压掉的细节彻底失联。
+    history_path = _offload_history(to_summarize, summary) or prev_history
 
     after = context_usage(
         kept, new_summary, {"messages_after": len(kept), "history_path": history_path}
