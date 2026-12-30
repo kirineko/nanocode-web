@@ -89,6 +89,11 @@ PATH_GUARD = True
 PATH_GUARD_TOOLS = {"write", "edit", "delete"}
 PATH_GUARD_EXTRA_ROOTS: tuple[str, ...] = ()
 
+# 项目说明书(见 common/instructions.py):工作区根目录的 AGENTS.md + 全局的
+# ~/.graphcode/AGENTS.md,注入 system 提示词。这名字跟 agents.md 规范一致。
+AGENTS_FILE = "AGENTS.md"
+AGENTS_MAX_CHARS = 8_000  # 注入的说明书最多多少字符(超了截断并说明)
+
 # 工具结果里的固定文案(前后端都按它们判断取消/拒绝/中断)
 CANCELLED_TOOL_RESULT = "error: cancelled by user"
 REJECTED_TOOL_RESULT = "error: tool call rejected by user (未通过人工审批)"

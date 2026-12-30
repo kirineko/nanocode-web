@@ -16,6 +16,7 @@ from graphcode.agent.history import (
     shrink_old_tool_args,
 )
 from graphcode.agent.tools import tools
+from graphcode.common.instructions import load_instructions
 from graphcode.common.runtime import current_reasoning_effort, is_cancelled, workspace
 from graphcode.settings import (
     BASH_TIMEOUT,
@@ -196,6 +197,9 @@ def build_system_prompt(summary: str = "", history_path: str = "") -> str:
     `history_path` 是压缩时落盘的历史原文(见 compact._offload_history):摘要是有损的,
     有路径模型才能自己用 read/grep 把被压掉的细节翻回来。注意它属于**前缀**的一部分
     (system 提示词),压缩后自然变了(压缩本来就换掉整个前缀);分叉摘要要传同一个值。
+
+    工作区 / 全局的 AGENTS.md(项目说明书)插在基础说明之后、摘要之前:它是**稳定**的
+    一段(改了才会变),放在会变的摘要前面,前缀缓存才不会被白白改掉。
     """
     prompt = (
         "You are a coding agent. You help the user read, write and refactor code.\n"
@@ -209,6 +213,14 @@ def build_system_prompt(summary: str = "", history_path: str = "") -> str:
         "use job_start instead of bash — bash waits for the command and times out after\n"
         f"{BASH_TIMEOUT}s. Manage them with job_list / job_logs / job_stop."
     )
+    instructions = load_instructions()
+    if instructions:
+        prompt += (
+            "\n\n## Project instructions (AGENTS.md)\n"
+            "The file(s) below describe this project — follow them; they override the\n"
+            "general guidance above when they conflict:\n\n"
+            f"{instructions}"
+        )
     if summary:
         prompt += (
             "\n\n## Summary of earlier conversation\n"
