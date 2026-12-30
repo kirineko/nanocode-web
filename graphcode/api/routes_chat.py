@@ -39,7 +39,15 @@ def spawn_worker_locked(
     approval: str | None = None,
     images: list[str] | None = None,
 ) -> None:
-    """在已持有 session.lock 的前提下启动 worker;启动失败会释放锁。"""
+    """在已持有 session.lock 的前提下启动 worker。
+
+    锁的契约(踩过的坑):**正常返回 = 锁已交给 worker**,之后只有 worker 收尾
+    (`finish_session`)能释放它;抛异常 = 线程没起来,锁仍在调用方手里,由调用方释放。
+    所以本函数绝不自己 `release()` —— 以前这里和调用方各放一次,调用方那次的
+    `if session.lock.locked()` 判不出「锁是不是我拿着的」,把正在跑的 worker 的锁
+    放掉了:同一个会话能同时起两个 worker 写同一份 checkpoint,原 worker 收尾时还会
+    在 `release()` 上抛 `release unlocked lock`,连 `done` 事件都发不出去。
+    """
     session.stop_event.clear()
     storage.touch_session(
         session.session_id, message=message, status=storage.STATUS_RUNNING
@@ -52,8 +60,8 @@ def spawn_worker_locked(
     try:
         thread.start()
     except Exception:
+        # 线程没起来:状态回滚成空闲,锁还给调用方(它负责释放)
         storage.touch_session(session.session_id, status=storage.STATUS_IDLE)
-        session.lock.release()
         raise
 
 
@@ -77,6 +85,7 @@ def start_run(
     if not session.lock.acquire(blocking=False):
         return conflict_response()
     events: EventQueue = EventQueue()
+    handed_off = False  # 锁是否已交给 worker(交给它之后本函数绝不能再释放)
     try:
         if precondition is not None:
             problem = precondition()
@@ -92,8 +101,9 @@ def start_run(
             approval=approval,
             images=images,
         )
+        handed_off = True
     except Exception as err:
-        if session.lock.locked():
+        if not handed_off:
             session.lock.release()
         return error_stream(f"{type(err).__name__}: {err}")
     return stream_response(session_id, events, workspace)
@@ -121,6 +131,7 @@ def chat(req: ChatRequest):
     if not session.lock.acquire(blocking=False):
         return conflict_response()
     events: EventQueue = EventQueue()
+    handed_off = False  # 锁是否已交给 worker(交给它之后本函数绝不能再释放)
     try:
         # 人工审批开关 / 思考强度 / 工作区:请求里带了就以它为准,没有就沿用会话当前值
         if req.approval_required is not None:
@@ -132,16 +143,23 @@ def chat(req: ChatRequest):
                 else storage.DEFAULT_REASONING_EFFORT
             )
         session.workspace = workspace
-        # 落库:不存在则新建(标题取首条消息),存在则刷新 updated_at
-        spawn_worker_locked(
-            session, events, message, message=message, images=images or None
+        # 落库要在起线程**之前**做完(见 spawn_worker_locked 的锁契约):起线程之后锁
+        # 就归 worker 了,那里再抛异常没法安全收尾。touch_session 先建记录(标题取首条
+        # 消息),后面三个 set_* 才有行可更新。
+        storage.touch_session(
+            session_id,
+            message=message,
+            approval_required=session.approval_switch.enabled,
         )
-        # 新会话的默认值在建库时写入,这里把最终状态同步到库里(新建/更新都生效)
         storage.set_approval_required(session_id, session.approval_switch.enabled)
         storage.set_reasoning_effort(session_id, session.reasoning_effort)
         storage.set_workspace(session_id, session.workspace)
+        spawn_worker_locked(
+            session, events, message, message=message, images=images or None
+        )
+        handed_off = True
     except Exception as err:
-        if session.lock.locked():
+        if not handed_off:
             session.lock.release()
         return error_stream(f"{type(err).__name__}: {err}")
     # meta 事件里带上该会话实际使用的工作区

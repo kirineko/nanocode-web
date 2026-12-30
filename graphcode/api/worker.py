@@ -296,7 +296,10 @@ def agent_worker(
     finally:
         reset_stop_event(tokens[0])
         # 每轮结束清掉该会话较早的 checkpoint(每步都存整份状态,留着会涨到几 GB)
-        storage.prune_checkpoints(session.session_id)
+        try:
+            storage.prune_checkpoints(session.session_id)
+        except Exception:
+            pass  # 清理只是省空间,不能因此把后面的收尾(尤其是 done 事件)一起带走
         reset_approval_switch(tokens[1])
         reset_reasoning_effort(tokens[2])
         reset_workspace(tokens[3])
@@ -331,5 +334,10 @@ def finish_session(session: Session) -> bool:
                 if SESSIONS.get(session.session_id) is session:
                     SESSIONS.pop(session.session_id, None)
         # 先释放锁再发终止事件,避免前端收到 done 后立刻点恢复时撞上 409
-        session.lock.release()
+        try:
+            session.lock.release()
+        except RuntimeError:
+            # 锁状态异常(锁不在本 worker 手里)不能让收尾抛错:那句话会把后面的
+            # `done` 一起带走,前端那条 NDJSON 流就一直挂着(只能等进程退出)。
+            pass
     return pending
