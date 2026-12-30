@@ -5,6 +5,8 @@
 - read 的第一行是状态头 `@@ lines A-B of TOTAL | next offset N @@`,之后才是「行号 + 内容」;
   给了 next offset 模型就不用自己算下一页从第几行开始。edit 的 old_text 需要**原样**的
   文件内容 —— 行号和状态头都不在文件里,docstring 里说清楚了。
+  一页的大小同时受 `limit`(行数)与 `MAX_OUTPUT`(字符数)限制,见 `read_window`:状态头里
+  报的行号**必须是真给出来的行**,不能先拼好再截(那样头在撒谎)。
 - grep 的 `output_mode` 默认 `content`,但可以先用 `files_with_matches` 看有哪些文件、
   或 `count` 看每个文件几条;`max_count` 默认 200(以前是无上限,一次几千条把上下文吃掉
   几万 token,还会把自动压缩提前触发)。
@@ -29,10 +31,14 @@ from graphcode.settings import (
     GLOB_MAX_RESULTS,
     GREP_MAX_MATCHES,
     GREP_MAX_MATCHES_LIMIT,
+    MAX_OUTPUT,
 )
 
 # glob 的标志:GLOBSTAR 让 `**` 跨目录,BRACE 支持 `{a,b}`,NODIR 只返回文件
 _GLOB_FLAGS = wcglob.GLOBSTAR | wcglob.BRACE | wcglob.NODIR
+
+# read 的「框架」预留:状态头(约 60 字符)+ 尾部「被字符预算截断」的提示(约 120 字符)
+_READ_FRAME_RESERVE = 300
 
 
 # ---------------------------------------------------------------- 只读
@@ -71,6 +77,10 @@ def read(path: str, offset: int = 1, limit: int = 2000) -> str:
       prefix is not part of the file, and neither is the header: never include
       them in an `edit` old_text.
     - To page: pass the `next offset` from the previous read into `offset`.
+    - A page is also capped by output size (~30K chars): the header always reports
+      the lines actually shown, so when the cap is hit you get fewer than `limit`
+      lines plus a note telling you the offset to continue from. A single line too
+      long to fit is shown clipped, marked `truncated mid-line`.
     - Always read a file before editing it.
 
     Args:
@@ -100,14 +110,56 @@ def read(path: str, offset: int = 1, limit: int = 2000) -> str:
     if start > total:
         return f"error: offset {start} is past the end of {path} ({total} lines)"
 
-    selected = lines[start - 1 : start - 1 + limit]
+    return read_window(lines, start, limit)
+
+
+def read_window(lines: list[str], start: int, limit: int) -> str:
+    """拼出一页 `read` 的输出:状态头 + 带行号的内容,总长不超过 MAX_OUTPUT。
+
+    关键不变量:**状态头说的行号必须是真给出来的行**。以前是先取 `limit` 行、拼好再交给
+    `truncate_output`,中段被挖掉以后头里仍然写着「lines 1-1200」——头在撒谎,而且那份内容还
+    白写一份 artifact(内容是带行号的文本,再 `read` 回来会叠行号)。
+    现在按字符预算逐行累加:放不下就在**完整行边界**上停,头里报真实的 `end`,
+    `next offset` 指向下一行(没给出来的那行)。单行本身就超预算时只给它开头一段,
+    头里写明 `truncated mid-line | N of M chars` —— 因为没有任何 offset 能取到剩下的部分。
+    """
+    total = len(lines)
+    # 预算里先扣掉状态头和尾部提示的位置(两者都不超过 _READ_FRAME_RESERVE 字符)
+    budget = max(MAX_OUTPUT - _READ_FRAME_RESERVE, 200)
+
+    selected: list[str] = []
+    used = 0  # 已用掉的字符(含行号前缀与换行)
+    for i in range(start - 1, min(start - 1 + limit, total)):
+        numbered = f"{i + 1}: {lines[i]}"
+        cost = len(numbered) + 1  # +1:换行
+        if used + cost > budget:
+            break
+        selected.append(numbered)
+        used += cost
+
+    if not selected:
+        # 第一行就放不下:只能给这一行的开头,并说清楚「没有 offset 能取到剩下部分」
+        raw = lines[start - 1]
+        header_prefix = f"@@ line {start} of {total} | truncated mid-line"
+        reserved = len(header_prefix) + 40  # 给 `| N of M chars @@` 留位置
+        shown = max(1, budget - reserved - len(f"{start}: "))
+        shown = min(shown, len(raw))
+        header = f"{header_prefix} | {shown} of {len(raw)} chars @@"
+        return f"{header}\n{start}: {raw[:shown]}"
+
     end = start + len(selected) - 1
     header = f"@@ lines {start}-{end} of {total}"
     if end < total:
         header += f" | next offset {end + 1}"
     header += " @@"
-    numbered = [f"{start + i}: {line}" for i, line in enumerate(selected)]
-    return truncate_output(header + "\n" + "\n".join(numbered), "read")
+    out = header + "\n" + "\n".join(selected)
+    if len(selected) < limit and end < total:
+        # 提前收尾是被字符预算截的,不是 limit 用完了:说清楚,模型才知道往前翻
+        out += (
+            f"\n... [stopped at line {end} of {total} (output size limit); "
+            f"continue with offset {end + 1} or a smaller limit]"
+        )
+    return out
 
 
 @tool

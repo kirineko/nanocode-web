@@ -1,11 +1,14 @@
-"""工具输出落盘:单次工具结果太大时,把完整内容写进文件,模型只看到头尾 + 路径。
+"""工具输出落盘 + 压缩历史落盘:写进 `~/.graphcode/artifacts/<session>/`,模型用
+`read(path, offset, limit)` / `grep` 就能把它翻回来。
 
-以前 `truncate()` 把中间直接丢掉:模型想看被丢掉的那段只能重跑命令(很多命令还有副作用:
-`npm test`、`grep` 还好,写文件/构建就不行)。落盘之后模型用 `read(path, offset, limit)`
-或 `grep` 就能把整份输出翻出来 —— 完整内容也不再占上下文。
+两类文件:
 
-文件放在 `~/.graphcode/artifacts/<session>/<label>-<hash>.txt`(跟数据库同一个数据目录),
-会话删除时一并清掉。写失败(磁盘满/权限)退回中段截断,不让工具因为落盘失败而报错。
+- `<label>-<hash>.txt`:单次工具输出超过 `MAX_OUTPUT` 时写一份完整内容(内容寻址,重复落盘
+  幂等),工具结果里只留头尾 + 路径 —— 以前中段是永久丢弃,有副作用的命令还不能重跑。
+- `conversation_history.md`:压缩(compact)把旧消息换成摘要时,被换掉的消息原文追加进这里,
+  摘要里带路径 —— 否则压缩是**彻底丢弃**,模型想找回被压掉的细节只能问用户。
+
+会话删除时整个目录一并清掉。写失败(磁盘满/权限)不能让工具/压缩因此报错,调用方自行兜底。
 """
 
 from __future__ import annotations
@@ -38,6 +41,26 @@ def save(text: str, label: str, session_id: str) -> str:
     path = os.path.join(directory, name)
     with open(path, "w", encoding="utf-8") as file:
         file.write(text)
+    return path
+
+
+def history_file(session_id: str) -> str:
+    """被压缩掉的对话历史落在哪(一个会话一个文件,追加式)。"""
+    return os.path.join(session_dir(session_id), "conversation_history.md")
+
+
+def append_history(session_id: str, section: str) -> str:
+    """把一次压缩掉的原文追加到历史文件,返回路径。抛 OSError 时调用方自行兜底。"""
+    path = history_file(session_id)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "a", encoding="utf-8") as file:
+        if file.tell() == 0:
+            file.write(
+                "# Compacted conversation history\n\n"
+                "Sections are appended each time the context was compacted. "
+                "The summary replaced them; this is the original text.\n\n"
+            )
+        file.write(section)
     return path
 
 

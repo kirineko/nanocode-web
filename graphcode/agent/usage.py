@@ -56,7 +56,12 @@ def context_usage(
             tokens += estimate_message_tokens(msg)
         exact = True
     else:
-        tokens = estimate_text_tokens(build_system_prompt(summary)) + tool_schema_tokens()
+        tokens = (
+            estimate_text_tokens(
+                build_system_prompt(summary, str(compaction.get("history_path") or ""))
+            )
+            + tool_schema_tokens()
+        )
         tokens += sum(estimate_message_tokens(msg) for msg in messages)
         input_tokens = tokens
         output_tokens = 0

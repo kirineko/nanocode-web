@@ -27,6 +27,14 @@ EVICT_TOOL_RESULT_TOKENS = 80_000
 EVICT_TOOL_RESULT_KEEP_TOKENS = 40_000
 EVICT_PREVIEW_CHARS = 1_500  # 替身保留的头尾各多少字符
 
+# 旧工具调用的**参数**也要截:write 的 content、edit 的 old_text/new_text 都在 AIMessage 的
+# tool_calls 里,压缩前一直全量留在上下文中。实测三个真实会话的当前上下文:工具参数占
+# 21% / 44% / 26%(最大头是 write.content,一个会话累计 12 万 token),比工具结果还猛。
+# 同样带滞后预算;只截「已经有 ToolMessage 结果的调用」—— 待执行的调用截了参数就废了。
+EVICT_TOOL_ARG_TOKENS = 60_000
+EVICT_TOOL_ARG_KEEP_TOKENS = 20_000
+EVICT_ARG_MAX_CHARS = 2_000  # 单个字符串参数最多保留多少字符
+
 # 界面历史分页。两种单位:
 #   - 按记录条数(详细模式):一次读 HISTORY_PAGE_MESSAGES 条(一条 AI 消息 + 它的工具结果
 #     算一组,实际条数会向上取到组边界);
@@ -85,3 +93,7 @@ PATH_GUARD_EXTRA_ROOTS: tuple[str, ...] = ()
 CANCELLED_TOOL_RESULT = "error: cancelled by user"
 REJECTED_TOOL_RESULT = "error: tool call rejected by user (未通过人工审批)"
 INTERRUPTED_TOOL_RESULT = "error: tool call was interrupted before returning a result"
+# 模型吐出来的工具调用 arguments 不是合法 JSON(解析失败的那条):它没法执行,但同样必须
+# 有一条配对的 ToolMessage,否则下一轮请求会因为「assistant 的 tool_calls 后面没有 tool 消息」
+# 直接 400(_convert_message_to_dict 会把 invalid 调用混在 tool_calls 里发出去)
+MALFORMED_TOOL_RESULT = "error: tool call could not be executed — arguments were malformed or truncated"

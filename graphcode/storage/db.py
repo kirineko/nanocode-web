@@ -10,11 +10,16 @@ checkpointer 与 sessions 表各用一个连接:SqliteSaver 在内部对连接�
 checkpoint 行,历史越长、步数越多占用是平方级增长(实测一个 1600 条消息的会话存了两千
 多份快照,光它自己就占 3GB)。我们只用「最新状态」和「最新待恢复的挂起点」,所以每个
 会话只保留最近 KEEP_CHECKPOINTS 个。
+
+还有一层:写 checkpoint 前把消息里的**思考内容**剥掉(见 `strip_reasoning_content`)——
+它只给界面看、从不发给模型,却跟着每一步的快照存 10 份。实测 45 行 checkpoint 有 43 行
+带它,占消息内容的 26%(582KB 里 204KB、1.15MB 里 351KB),约 14MB 白占。
 """
 
 import os
 import sqlite3
 import threading
+from typing import Any
 
 from langgraph.checkpoint.sqlite import SqliteSaver
 
@@ -54,9 +59,63 @@ def connect(row_factory=None) -> sqlite3.Connection:
     return conn
 
 
+def strip_reasoning_content(messages: list[Any]) -> tuple[list[Any], bool]:
+    """返回 (剥掉思考内容的消息列表, 有没有改)。没有 reasoning_content 时原样返回同一个列表。"""
+    changed = False
+    out: list[Any] = []
+    for msg in messages:
+        kwargs = getattr(msg, "additional_kwargs", None)
+        if isinstance(kwargs, dict) and "reasoning_content" in kwargs:
+            # model_copy 而不是原地删:同一个对象还在图的状态里跑,worker 也要从它读
+            # reasoning 写进界面历史流水(流水表才是思考内容的归宿)
+            out.append(
+                msg.model_copy(
+                    update={
+                        "additional_kwargs": {
+                            key: value
+                            for key, value in kwargs.items()
+                            if key != "reasoning_content"
+                        }
+                    }
+                )
+            )
+            changed = True
+        else:
+            out.append(msg)
+    return (out, True) if changed else (messages, False)
+
+
+def strip_checkpoint(checkpoint: Any) -> Any:
+    """写 checkpoint 前把 `messages` 通道里的思考内容剥掉(见模块 docstring)。"""
+    if not isinstance(checkpoint, dict):
+        return checkpoint
+    values = checkpoint.get("channel_values")
+    if not isinstance(values, dict):
+        return checkpoint
+    messages = values.get("messages")
+    if not isinstance(messages, list):
+        return checkpoint
+    cleaned, changed = strip_reasoning_content(messages)
+    if not changed:
+        return checkpoint
+    return {**checkpoint, "channel_values": {**values, "messages": cleaned}}
+
+
+class ReasoningFreeSqliteSaver(SqliteSaver):
+    """在落盘前剥掉消息里的思考内容。
+
+    为什么在 checkpointer 这一层做:思考内容要留着给 worker 写界面流水(见
+    `strip_reasoning_content` 的注释),所以不能在 `llm_call` 产出消息时就删;等真正
+    要写进 SQLite 的那一刻才是合适的时机,这里正好是唯一的出口。
+    """
+
+    def put(self, config, checkpoint, metadata, new_versions):  # noqa: ANN001
+        return super().put(config, strip_checkpoint(checkpoint), metadata, new_versions)
+
+
 # SqliteSaver 自己会锁连接,这里不再设 row_factory,避免影响它的内部取值方式
 _ckpt_conn = connect()
-checkpointer = SqliteSaver(_ckpt_conn)
+checkpointer = ReasoningFreeSqliteSaver(_ckpt_conn)
 checkpointer.setup()  # 幂等:首次运行建 checkpoints/writes/blobs 表
 
 _conn = connect(row_factory=sqlite3.Row)

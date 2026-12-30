@@ -4,15 +4,23 @@ from typing import cast
 
 from langchain.messages import AIMessage, AnyMessage, HumanMessage, ToolMessage
 
-from graphcode.common.text import estimate_message_tokens, message_text
+from graphcode.common.text import (
+    estimate_message_tokens,
+    estimate_text_tokens,
+    message_text,
+)
 from graphcode.settings import (
+    EVICT_ARG_MAX_CHARS,
     EVICT_PREVIEW_CHARS,
+    EVICT_TOOL_ARG_KEEP_TOKENS,
+    EVICT_TOOL_ARG_TOKENS,
     EVICT_TOOL_RESULT_KEEP_TOKENS,
     EVICT_TOOL_RESULT_TOKENS,
     INTERRUPTED_TOOL_RESULT,
     KEEP_RECENT_MESSAGES,
     KEEP_RECENT_TOKENS,
     KEEP_RECENT_TURN_EXTRA_TOKENS,
+    MALFORMED_TOOL_RESULT,
 )
 
 
@@ -23,12 +31,17 @@ def ensure_tool_results(messages: list[AnyMessage]) -> list[AnyMessage]:
     AIMessage(tool_calls) 而没有对应的 ToolMessage;下一次请求若直接追加
     HumanMessage,模型 API 会返回 400。这里为缺失的调用补上中断结果,并丢弃
     没有对应调用的孤立 ToolMessage。返回新列表,不修改原消息对象。
+
+    `invalid_tool_calls`(模型把 arguments 写成坏 JSON)同样要补结果:
+    `_convert_message_to_dict` 会把它们混在 `tool_calls` 里发给模型,所以**它们也必须有
+    配对的 ToolMessage**,否则下一轮请求必然 400。文案与「被中断」分开,免得模型以为工具
+    跑过一半。
     """
     repaired: list[AnyMessage] = []
     i = 0
     while i < len(messages):
         msg = messages[i]
-        if isinstance(msg, AIMessage) and msg.tool_calls:
+        if isinstance(msg, AIMessage) and (msg.tool_calls or msg.invalid_tool_calls):
             repaired.append(msg)
             # 收集紧跟其后的工具结果(正常情况下每个 tool_call 恰好一个)
             tool_results: dict[str, ToolMessage] = {}
@@ -49,6 +62,16 @@ def ensure_tool_results(messages: list[AnyMessage]) -> list[AnyMessage]:
                         name=call.get("name"),
                     )
                 repaired.append(result)
+            for bad in msg.invalid_tool_calls:
+                if not bad.get("id") or bad["id"] in tool_results:
+                    continue  # 已经有结果(比如上一版就修过)或压根没 id,无从配对
+                repaired.append(
+                    ToolMessage(
+                        content=MALFORMED_TOOL_RESULT,
+                        tool_call_id=bad["id"],
+                        name=bad.get("name"),
+                    )
+                )
             i = j
             continue
         if isinstance(msg, ToolMessage):
@@ -121,6 +144,94 @@ def evict_old_tool_results(
         if len(stub) >= len(text):
             continue  # 替身没比原文短,不值得换
         replaced = cast(ToolMessage, msg.model_copy(update={"content": stub}))
+        remaining -= estimate_message_tokens(msg)
+        remaining += estimate_message_tokens(replaced)
+        updated[i] = replaced
+
+    if not updated:
+        return messages, []
+    new_messages = [updated.get(i, msg) for i, msg in enumerate(messages)]
+    return new_messages, list(updated.values())
+
+
+def _shrink_arg(text: str, max_chars: int) -> str:
+    """把一个过大的工具参数字符串截短(保留开头 + 一句说明)。"""
+    omitted = len(text) - max_chars
+    return (
+        f"{text[:max_chars]}\n"
+        f"... [argument elided: {len(text)} chars total, {omitted} omitted — "
+        f"this is an old tool call; re-read the file or re-run the tool if you need it again]"
+    )
+
+
+def shrink_old_tool_args(
+    messages: list[AnyMessage],
+    *,
+    budget: int = EVICT_TOOL_ARG_TOKENS,
+    keep_budget: int = EVICT_TOOL_ARG_KEEP_TOKENS,
+    max_chars: int = EVICT_ARG_MAX_CHARS,
+) -> tuple[list[AnyMessage], list[AnyMessage]]:
+    """把较早的超大工具**参数**截短(只截字符串参数,如 write 的 content、edit 的 old_text)。
+
+    为什么:工具结果有 `evict_old_tool_results` 削,但参数在 `AIMessage.tool_calls` 里,一直
+    全量留在上下文中。实测三个真实会话(压缩前的上下文):工具参数占 21% / 44% / 26%,
+    大头是 `write.content`(单次上万字符)与 `edit.new_text`。截断后模型需要时重读文件即可
+    (写进去的内容本来就在磁盘上)。
+
+    两条约束:
+    - **只截已经有 ToolMessage 结果的调用**:还没执行的调用把参数截了,工具就会收到残缺参数;
+    - 和工具结果一样带滞后预算:合计超过 `budget` 才动手,一动砍到 `keep_budget` 以下
+      (每改一次前缀,DeepSeek 的前缀缓存就冷一次,小步频改比不划算)。
+
+    返回 (新消息列表, 被改动的消息列表);被改动的消息保留原 id,写回状态时是原位替换。
+    """
+    answered = {msg.tool_call_id for msg in messages if isinstance(msg, ToolMessage)}
+
+    def has_oversized_arg(msg: AnyMessage) -> bool:
+        """这条消息里有超过 max_chars 的字符串参数吗(只看已经有结果的调用)。"""
+        if not isinstance(msg, AIMessage):
+            return False
+        return any(
+            isinstance(value, str) and len(value) > max_chars
+            for call in msg.tool_calls
+            if call.get("id") in answered
+            for value in (call.get("args") or {}).values()
+        )
+
+    total = 0
+    for msg in messages:
+        if not isinstance(msg, AIMessage):
+            continue
+        for call in msg.tool_calls:
+            if call.get("id") not in answered:
+                continue
+            for value in (call.get("args") or {}).values():
+                if isinstance(value, str):
+                    total += estimate_text_tokens(value)
+    if total <= budget:
+        return messages, []
+
+    remaining = total
+    updated: dict[int, AnyMessage] = {}
+    for i, msg in enumerate(messages):  # 从最旧往新截,直到总量降到 keep_budget 以下
+        if remaining <= keep_budget:
+            break
+        if not msg.id or not has_oversized_arg(msg) or not isinstance(msg, AIMessage):
+            continue
+        new_calls = []
+        for call in msg.tool_calls:
+            args = call.get("args") or {}
+            if call.get("id") in answered:
+                args = {
+                    key: (
+                        _shrink_arg(value, max_chars)
+                        if isinstance(value, str) and len(value) > max_chars
+                        else value
+                    )
+                    for key, value in args.items()
+                }
+            new_calls.append({**call, "args": args})
+        replaced = msg.model_copy(update={"tool_calls": new_calls})
         remaining -= estimate_message_tokens(msg)
         remaining += estimate_message_tokens(replaced)
         updated[i] = replaced

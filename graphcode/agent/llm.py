@@ -10,7 +10,11 @@ from langchain_core.runnables import RunnableConfig
 from langgraph.types import interrupt
 
 from graphcode import config, storage
-from graphcode.agent.history import ensure_tool_results, evict_old_tool_results
+from graphcode.agent.history import (
+    ensure_tool_results,
+    evict_old_tool_results,
+    shrink_old_tool_args,
+)
 from graphcode.agent.tools import tools
 from graphcode.common.runtime import current_reasoning_effort, is_cancelled, workspace
 from graphcode.settings import (
@@ -132,12 +136,19 @@ def llm_call(state: dict, config: RunnableConfig | None = None):
         interrupt({"reason": "stopped by user", "node": "llm_call"})
 
     messages = ensure_tool_results(state["messages"])
-    # 较早的超大工具结果换成头尾预览(完整内容落盘):省上下文、推迟整段摘要。
-    # 被替换的消息要写回状态(同 id 原位替换),否则每次调用都重算、前缀每轮都变。
+    # 较早的超大工具**参数**截短(write.content / edit.old_text 这些占上下文 21%~44%),
+    # 再把较早的超大工具**结果**换成头尾预览(完整内容落盘)。两层都是带滞后预算的:一动就
+    # 换掉前缀、缓存冷一次,所以要动就一次动一批。被改动的消息都要写回状态(同 id 原位替换),
+    # 否则每次调用都重算、前缀每轮都变。
+    messages, shrunk = shrink_old_tool_args(messages)
     messages, evicted = evict_old_tool_results(messages)
 
+    # 压缩时落盘的历史原文路径(上一次压缩留下的):写进 system 提示词,模型可以自己翻回细节
+    history_path = str((state.get("compaction") or {}).get("history_path") or "")
     prompt = [
-        SystemMessage(content=build_system_prompt(state.get("summary") or ""))
+        SystemMessage(
+            content=build_system_prompt(state.get("summary") or "", history_path)
+        )
     ] + messages
 
     # 自己消费流式 chunk:每个 chunk 之间检查停止信号,用户暂停时立即关闭流并 interrupt,
@@ -175,12 +186,17 @@ def llm_call(state: dict, config: RunnableConfig | None = None):
         # 累计进会话用量:界面的「本会话缓存命中率」用它(旧消息的 usage 会被压缩删掉)
         record_usage(config, acc.usage_metadata)
 
-    # evicted 与 response 一起写回:同 id 的消息原位替换,新回复追加在末尾
-    return {"messages": [*evicted, response], "llm_calls": llm_calls}
+    # 改动过的消息与 response 一起写回:同 id 的消息原位替换,新回复追加在末尾
+    return {"messages": [*shrunk, *evicted, response], "llm_calls": llm_calls}
 
 
-def build_system_prompt(summary: str = "") -> str:
-    """系统提示词。有压缩摘要时附在末尾,让模型拿到被压缩掉的历史要点。"""
+def build_system_prompt(summary: str = "", history_path: str = "") -> str:
+    """系统提示词。有压缩摘要时附在末尾,让模型拿到被压缩掉的历史要点。
+
+    `history_path` 是压缩时落盘的历史原文(见 compact._offload_history):摘要是有损的,
+    有路径模型才能自己用 read/grep 把被压掉的细节翻回来。注意它属于**前缀**的一部分
+    (system 提示词),压缩后自然变了(压缩本来就换掉整个前缀);分叉摘要要传同一个值。
+    """
     prompt = (
         "You are a coding agent. You help the user read, write and refactor code.\n"
         f"Working directory: {workspace()}\n"
@@ -199,5 +215,13 @@ def build_system_prompt(summary: str = "") -> str:
             "The messages below are the recent part of the session. Earlier history was\n"
             "compacted into this summary — treat it as established context:\n\n"
             f"{summary}"
+        )
+    if history_path:
+        prompt += (
+            "\n\n## Compacted history (full text)\n"
+            f"The original messages that were summarized away are saved at {history_path}.\n"
+            "The summary is lossy: if you need an exact path, command, symbol or error message\n"
+            "from the earlier conversation, use read(path, offset, limit) or grep on that file\n"
+            "before guessing or asking the user."
         )
     return prompt

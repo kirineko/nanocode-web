@@ -124,6 +124,54 @@ def render_for_summary(messages: list[AnyMessage]) -> str:
     return middle_truncate("\n\n".join(chunks), SUMMARY_INPUT_MAX_CHARS)
 
 
+def render_history(messages: list[AnyMessage], summary: str) -> str:
+    """把被压缩掉的消息渲染成 markdown 段落(写进 conversation_history.md)。
+
+    和 `render_for_summary` 的区别:**这里不截断** —— 落盘就是让人/模型以后能翻回原文,
+    再截一遍就白存了(工具参数与结果在落盘前已经被前面那两层缩过一次,体积可控)。
+    """
+    parts: list[str] = []
+    for msg in messages:
+        text = message_text(msg.content)
+        images = len(image_blocks(msg.content))
+        if images:
+            note = f"[{images} 张图片]"
+            text = f"{text} {note}".strip() if text else note
+        if isinstance(msg, HumanMessage):
+            role = "User"
+        elif isinstance(msg, AIMessage):
+            role = "Assistant"
+            if msg.tool_calls:
+                calls = "\n".join(
+                    f"- {call['name']}({json.dumps(call['args'], ensure_ascii=False)})"
+                    for call in msg.tool_calls
+                )
+                text = f"{text}\n[tool calls]\n{calls}" if text else f"[tool calls]\n{calls}"
+        elif isinstance(msg, ToolMessage):
+            role = f"Tool result ({msg.name or 'tool'})"
+        else:
+            role = "Message"
+        parts.append(f"### {role}\n{text.strip() or '(empty)'}")
+    stamp = time.strftime("%Y-%m-%d %H:%M:%S")
+    header = f"## Compacted at {stamp} — {len(messages)} messages"
+    if summary:
+        header += " (merged into the summary; the previous summary is kept below)"
+    return f"{header}\n\n" + "\n\n".join(parts) + "\n\n"
+
+
+def _offload_history(messages: list[AnyMessage], summary: str) -> str:
+    """把这次被压缩掉的消息追加到会话的历史文件,返回路径。失败返回空串(不影响压缩)。"""
+    try:
+        from graphcode.common import artifacts
+        from graphcode.jobs import current_session
+
+        return artifacts.append_history(
+            current_session(), render_history(messages, summary)
+        )
+    except Exception:
+        return ""
+
+
 def summarize(
     messages: list[AnyMessage],
     existing_summary: str,
@@ -131,6 +179,7 @@ def summarize(
     *,
     fork: bool = False,
     config: RunnableConfig | None = None,
+    history_path: str = "",
 ) -> str:
     """调用模型把旧消息压成摘要;已有的摘要会被合并进来(增量压缩)。
 
@@ -144,12 +193,17 @@ def summarize(
     fork=False 退回原来的「截断渲染」:换了 system 提示词,前缀完全不同,一定 100%
     未命中 —— 但缓存本来就冷的时候(比如隔天回来手动压缩),它送的 token 少得多
     (SUMMARY_INPUT_MAX_CHARS 截断),更划算。
+
+    history_path 是**上一次**压缩留下的历史文件路径 —— 主请求的 system 提示词里就带着它,
+    分叉摘要要复用同一前缀,所以这里必须传同一个值。
     """
     prompt: list[AnyMessage]
     if fork:
         # 系统提示词必须与主请求一致(哪怕内容换成摘要专用的就会从第 0 个 token 起对不上),
         # 所以摘要的格式要求(SUMMARY_PROMPT)挪到末尾那条指令里
-        prompt = [SystemMessage(content=build_system_prompt(existing_summary))]
+        prompt = [
+            SystemMessage(content=build_system_prompt(existing_summary, history_path))
+        ]
         prompt += ensure_tool_results(messages)
         prompt.append(HumanMessage(content="\n\n".join(filter(None, [
             SUMMARY_PROMPT,
@@ -258,16 +312,31 @@ def compact_node(state: dict, config: RunnableConfig | None = None) -> dict:
             },
         }
 
+    # 上一轮压缩留下的历史文件路径(主请求的 system 提示词里就带着它,分叉摘要要复用同一前缀)
+    prev_history = str((state.get("compaction") or {}).get("history_path") or "")
+
     # 前缀还热就走分叉摘要(复用 DeepSeek 的硬盘缓存),否则退回截断渲染
     fork = cache_hit_ratio(messages) >= CACHE_WARM_RATIO
-    new_summary = summarize(to_summarize, summary, focus, fork=fork, config=config)
+    new_summary = summarize(
+        to_summarize, summary, focus, fork=fork, config=config, history_path=prev_history
+    )
     if not new_summary and fork:
         # 分叉那条路模型有时会去调工具、不写正文:退回截断渲染再要一次
-        new_summary = summarize(to_summarize, summary, focus, fork=False, config=config)
+        new_summary = summarize(
+            to_summarize, summary, focus, fork=False, config=config, history_path=prev_history
+        )
     if not new_summary:
         raise RuntimeError("摘要生成失败:模型返回空内容")
 
-    after = context_usage(kept, new_summary, {"messages_after": len(kept)})
+    # 被摘要替换掉的原文追加落盘:压缩原本是**彻底丢弃**(界面流水还在,但模型看不到),
+    # 有了这个文件,模型想找回被压掉的细节可以用 read/grep 翻。必须在 summarize **之后**写:
+    # 分叉摘要要求请求前缀与主请求一致,若提前写出来,system 提示词里就会多一段路径说明,
+    # 前缀对不上、缓存白费。
+    history_path = _offload_history(to_summarize, summary)
+
+    after = context_usage(
+        kept, new_summary, {"messages_after": len(kept), "history_path": history_path}
+    )
     compaction = {
         "manual": manual,
         "skipped": False,
@@ -277,6 +346,7 @@ def compact_node(state: dict, config: RunnableConfig | None = None) -> dict:
         "tokens_after": after["tokens"],
         "messages_after": len(kept),  # 压缩后保留的消息数:更早的 usage 锚点作废
         "focus": focus,
+        "history_path": history_path,
         "at": time.time(),
     }
     return {
