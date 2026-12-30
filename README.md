@@ -757,6 +757,10 @@ graphcode                        # 起 Web 界面:随机空闲端口 + 自动打
   「无法连接」;没有图形环境(服务器/容器)时静默跳过,只打印 URL;
 - `--port 8001` 指定端口(被占用会报错退出并提示去掉 `--port`)、`--host 0.0.0.0` 对外监听、
   `--no-browser`(或环境变量 `GRAPHCODE_NO_BROWSER=1`)不自动开浏览器;
+- **Ctrl+C 能真正退出**:收到 SIGINT/SIGTERM 时先置位进程级 `SHUTDOWN`(`api/runtime.py`),
+  流式响应(`api/stream.py` 的 NDJSON 生成器)看到它以 0.2s 轮询粒度收尾返回;同时给 uvicorn
+  配了 `timeout_graceful_shutdown=3` 兜底。以前生成器死等 `events.get()`,只要浏览器还挂着
+  一条流连接,uvicorn 的优雅关闭就无限等它结束,表现是 Ctrl+C 没反应、只能 `kill -9`;
 - `graphcode chat` 走终端交互(与网页端功能对应:/q 退出、/c 清空会话、/compact 压缩);
 - `python -m graphcode` 等价于 `graphcode` 命令;`uvicorn graphcode.api.app:app` 与老的
   `uvicorn web_server:app` 也仍然可用;
