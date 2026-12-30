@@ -37,6 +37,10 @@ class Session:
 SESSIONS: dict[str, Session] = {}
 SESSIONS_LOCK = threading.Lock()
 
+# 进程正在退出(收到 SIGINT/SIGTERM):流式响应看到它就收尾返回,否则 uvicorn
+# 的优雅关闭会一直等这条长连接结束,表现为 Ctrl+C 没反应。
+SHUTDOWN = threading.Event()
+
 
 def get_session(session_id: str) -> tuple[str, Session]:
     """取(或按 SQLite 里的会话设置新建)进程内 Session 对象。"""

@@ -48,6 +48,16 @@ def open_browser_when_ready(server: uvicorn.Server, url: str, timeout: float = 2
     return thread
 
 
+class GraphcodeServer(uvicorn.Server):
+    """收到退出信号时先通知流式响应收尾,避免优雅关闭一直等长连接。"""
+
+    def handle_exit(self, sig: int, frame) -> None:
+        super().handle_exit(sig, frame)
+        from graphcode.api.runtime import SHUTDOWN
+
+        SHUTDOWN.set()
+
+
 def serve(host: str = DEFAULT_HOST, port: int = 0, open_browser: bool = True) -> int:
     """启动 Web 服务;port=0 表示随机空闲端口。返回进程退出码。"""
     from graphcode import config
@@ -61,7 +71,11 @@ def serve(host: str = DEFAULT_HOST, port: int = 0, open_browser: bool = True) ->
     url = f"http://{browse_host}:{actual_port}"
 
     # 只打印自己的两行信息:uvicorn 的访问日志会刷屏,降到 warning
-    server = uvicorn.Server(uvicorn.Config(app, log_level="warning", lifespan="on"))
+    # timeout_graceful_shutdown 是兜底:万一还有别的连接关不掉,最多等 3 秒就退
+    uv_config = uvicorn.Config(
+        app, log_level="warning", lifespan="on", timeout_graceful_shutdown=3
+    )
+    server = GraphcodeServer(uv_config)
     print(f"graphcode | {MODEL}")
     print(f"➜  {url}" + (f"  (监听 {host}:{actual_port})" if browse_host != host else ""))
     print(f"   数据目录 {config.DATA_DIR}  ·  Ctrl+C 停止")

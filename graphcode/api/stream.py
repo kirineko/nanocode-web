@@ -5,7 +5,7 @@ import queue
 
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from graphcode.api.runtime import session_workspace
+from graphcode.api.runtime import SHUTDOWN, session_workspace
 from graphcode.settings import DEFAULT_CWD, MODEL
 
 
@@ -23,8 +23,12 @@ def stream_response(
             "cwd": workspace if workspace is not None else session_workspace(session_id),
         }
         yield json.dumps(meta, ensure_ascii=False) + "\n"
-        while True:
-            event = events.get()
+        # 带超时地取事件:服务退出时能及时结束生成器,让这条响应关闭
+        while not SHUTDOWN.is_set():
+            try:
+                event = events.get(timeout=0.2)
+            except queue.Empty:
+                continue
             if event is None:
                 break
             yield json.dumps(event, ensure_ascii=False) + "\n"
