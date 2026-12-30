@@ -36,6 +36,12 @@ def ensure_tool_results(messages: list[AnyMessage]) -> list[AnyMessage]:
     `_convert_message_to_dict` 会把它们混在 `tool_calls` 里发给模型,所以**它们也必须有
     配对的 ToolMessage**,否则下一轮请求必然 400。文案与「被中断」分开,免得模型以为工具
     跑过一半。
+
+    两个例外:
+    - 已经有结果的就原样保留(上一次修过 / 真跑过),不能丢;
+    - 没有 `id` 的 invalid_tool_calls 没法造配对的 ToolMessage(只有 `None` 可填),
+      这种只能原样留着 —— langchain 解析流式 chunk 时通常会给 id,真遇到没 id 的
+      属于上游丢了信息,这里不做编造。
     """
     repaired: list[AnyMessage] = []
     i = 0
@@ -63,12 +69,21 @@ def ensure_tool_results(messages: list[AnyMessage]) -> list[AnyMessage]:
                     )
                 repaired.append(result)
             for bad in msg.invalid_tool_calls:
-                if not bad.get("id") or bad["id"] in tool_results:
-                    continue  # 已经有结果(比如上一版就修过)或压根没 id,无从配对
+                bad_id = bad.get("id")
+                if not bad_id:
+                    continue  # 没有 id 就无从配对(langchain 正常会给);原样不动
+                # 已经有结果的必须**原样保留**:以前这里写的是 `continue`,而下方
+                # `i = j` 会把 j 之前收集到的 ToolMessage 整段跳过 —— 等于把一个
+                # 合法配对删掉了(下次请求必然 400),和上面 tool_calls 那条路的写法
+                # 也不一致。
+                existing = tool_results.get(bad_id)
+                if existing is not None:
+                    repaired.append(existing)
+                    continue
                 repaired.append(
                     ToolMessage(
                         content=MALFORMED_TOOL_RESULT,
-                        tool_call_id=bad["id"],
+                        tool_call_id=bad_id,
                         name=bad.get("name"),
                     )
                 )
@@ -269,13 +284,15 @@ def group_messages(messages: list[AnyMessage]) -> list[list[AnyMessage]]:
 
     带 tool_calls 的 AIMessage 与其全部 ToolMessage 结果必须在一起:压缩时在组边界
     切分,才不会出现「有 tool_call 没有结果」的历史(模型 API 会返回 400)。
+    `invalid_tool_calls` 也算:它们同样要有配对的 ToolMessage(`ensure_tool_results`
+    会补),所以同样是「带调用」的消息,不能把结果切到另一组去。
     """
     groups: list[list[AnyMessage]] = []
     i = 0
     while i < len(messages):
         msg = messages[i]
         group = [msg]
-        if isinstance(msg, AIMessage) and msg.tool_calls:
+        if isinstance(msg, AIMessage) and (msg.tool_calls or msg.invalid_tool_calls):
             while i + 1 < len(messages) and isinstance(messages[i + 1], ToolMessage):
                 i += 1
                 group.append(messages[i])
