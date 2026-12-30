@@ -1913,6 +1913,51 @@ body {
   color: var(--muted);
 }
 
+/* 参数对不上工具签名时的警告(模型把 cmd 写成 command 之类):
+   不拦下来,但得让人知道点「批准」之后这次调用会直接报错 */
+.approval-warning {
+  font-size: 12px;
+  line-height: 1.5;
+  color: #9a6700;
+  background: color-mix(in srgb, #d29922 12%, transparent);
+  border: 1px solid color-mix(in srgb, #d29922 40%, transparent);
+  border-radius: 6px;
+  padding: 8px 10px;
+}
+
+.approval-warning code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11.5px;
+  background: color-mix(in srgb, #d29922 16%, transparent);
+  border-radius: 4px;
+  padding: 0 3px;
+}
+
+/* 未知工具(job_start 等)的参数列表:键在上面一行,值在下面 */
+.approval-args {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.approval-arg dt {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--muted);
+  margin-bottom: 4px;
+}
+
+.approval-arg dd {
+  margin: 0;
+}
+
+.approval-empty {
+  font-size: 12px;
+  color: var(--muted);
+}
+
 .approval-footer {
   display: flex;
   align-items: center;

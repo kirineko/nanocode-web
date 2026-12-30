@@ -30,6 +30,25 @@ export function hasOlderHistory(history: HistoryWindow): boolean {
 /** 一条消息最多带几张图 */
 export const MAX_ATTACHMENTS = 6;
 
+/** 工具图标:工具卡片、过程预览、审批弹窗共用一张表(按名字查,查不到用 ⚙️) */
+export const TOOL_ICONS: Record<string, string> = {
+  bash: "$",
+  read: "📄",
+  write: "✏️",
+  edit: "✂️",
+  grep: "🔍",
+  glob: "🗂",
+  web_search: "🌐",
+  web_fetch: "📥",
+  job_start: "▶️",
+  job_list: "📋",
+  job_logs: "📜",
+  job_stop: "⏹",
+};
+
+/** 工具没登记图标时的兜底 */
+export const FALLBACK_TOOL_ICON = "⚙️";
+
 /** 精简模式折叠块的标题:运行中按阶段显示,结束后显示「生成过程」 */
 export const PHASE_LABELS = {
   thinking: "思考中",

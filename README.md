@@ -107,6 +107,15 @@ graphcode/storage/ (SQLite)
   **未批准前工具不会执行**,也不产生任何副作用;
 - 前端收到 `approval_request` 事件后弹出审批窗口(命令原文 / 写入内容 / old→new diff),
   点「批准执行」或「拒绝」;
+  - 弹窗内容只由「工具名 + args」决定,所以有两个坑要防:`APPROVAL_TOOLS` 里有 4 个工具
+    (`bash` / `write` / `edit` / **`job_start`**),以前只写了前三个分支,`job_start`
+    掉进 edit 的模板里 → 空路径 + 空 diff,一整个空白弹窗;
+  - args 的键名也不一定对得上工具签名:实测本库 1244 次 `bash` 调用里有 **549 次(44%)**
+    传的是 `command` 而不是 `cmd`(模型把工具描述里的 "shell command" 当成了键名)。
+    现在按别名认(`command`→`cmd`、`file_path`→`path`…),认不出就在弹窗顶部明说
+    「参数对不上工具要求:缺少 cmd(模型给的是 shell),批准后工具会直接报错」;
+  - 未知工具(`job_start` 及以后新增的)一律把 args **原样列出来**(键一行、值一块),
+    空值显示「（空）」——宁可难看,也不能让人对着空白弹窗点批准;
 - `POST /api/approve`(`{"session_id","decision":"approve"|"reject","tool_call_id"}`)以
   `Command(resume=...)` 恢复图:批准则真正执行该工具;拒绝则回一条
   `error: tool call rejected by user (未通过人工审批)` 的 `ToolMessage`,让模型换个做法继续;

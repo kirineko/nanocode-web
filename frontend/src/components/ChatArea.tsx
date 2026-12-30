@@ -5,6 +5,7 @@ import rehypeHighlight from "rehype-highlight";
 import remarkGfm from "remark-gfm";
 import ReactMarkdown from "react-markdown";
 import "highlight.js/styles/github.css";
+import { FALLBACK_TOOL_ICON, TOOL_ICONS } from "../constants";
 import type { ToolPart, Turn } from "../types";
 import {
   type Exchange,
@@ -179,7 +180,7 @@ const ProcessFold = memo(function ProcessFold({ exchange }: { exchange: Exchange
           {summary.tools.map((tool) => (
             <span className="summary-chip" key={tool.name}>
               <span className="chip-icon" aria-hidden>
-                {TOOL_ICONS[tool.name] ?? "⚙️"}
+                {TOOL_ICONS[tool.name] ?? FALLBACK_TOOL_ICON}
               </span>
               <span className="chip-name">{tool.name}</span>
               {tool.count > 1 && <span className="chip-count">×{tool.count}</span>}
@@ -216,7 +217,7 @@ function PreviewTool({ part }: { part: ToolPart }) {
   return (
     <div className="preview-tool" data-state={toolState(part)}>
       <span className="preview-icon" aria-hidden>
-        {TOOL_ICONS[part.name] ?? "⚙️"}
+        {TOOL_ICONS[part.name] ?? FALLBACK_TOOL_ICON}
       </span>
       <span className="preview-name">{part.name}</span>
       <span className="preview-args">{toolArgs(part)}</span>
@@ -319,17 +320,6 @@ function ReasoningBlock(props: { text: string; live: boolean }) {
   );
 }
 
-const TOOL_ICONS: Record<string, string> = {
-  bash: "$",
-  read: "📄",
-  write: "✏️",
-  edit: "✂️",
-  grep: "🔍",
-  glob: "🗂",
-  web_search: "🌐",
-  web_fetch: "📥",
-};
-
 function toolArgs(part: ToolPart): string {
   return Object.values(part.args)
     .map((v) => String(v))
@@ -360,7 +350,7 @@ function formatCount(n: number): string {
 
 /** 一次工具调用的卡片:图标 + 名称 + 参数 + 状态 + 可展开的输出 */
 function ToolCard({ part }: { part: ToolPart }) {
-  const icon = TOOL_ICONS[part.name] ?? "⚙️";
+  const icon = TOOL_ICONS[part.name] ?? FALLBACK_TOOL_ICON;
   const summary = toolArgs(part);
 
   return (
