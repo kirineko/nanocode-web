@@ -20,8 +20,15 @@ NO_BROWSER_ENV = "GRAPHCODE_NO_BROWSER"
 
 def bind_socket(host: str, port: int) -> socket.socket:
     """占住一个监听 socket(port=0 时由系统挑一个空闲端口)。"""
-    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    # 带冒号的是 IPv6 地址(如 `--host ::`):之前一律按 AF_INET 建 socket,
+    # 传 `::` 会 bind 失败,还被 main() 的报错文案说成「端口可能被占用」。
+    family = socket.AF_INET6 if ":" in host else socket.AF_INET
+    sock = socket.socket(family, socket.SOCK_STREAM)
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    if family == socket.AF_INET6:
+        # 双栈:监听 `::` 时 serve() 拼给浏览器的地址仍是 127.0.0.1(macOS 默认
+        # IPV6_V6ONLY=1,不关掉的话那个地址连不上自己的服务)
+        sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
     sock.bind((host, port))
     sock.listen(128)
     return sock
