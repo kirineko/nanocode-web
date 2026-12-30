@@ -77,18 +77,23 @@ def bash(cmd: str, timeout: int = BASH_TIMEOUT) -> str:
     while proc.poll() is None:
         if is_cancelled():
             cancelled = True
-            terminate_process(proc, timeout=0.5)
             break
         if time.monotonic() >= deadline:
             timed_out = True
-            terminate_process(proc, timeout=0.5)
             break
         time.sleep(0.05)
 
+    # 不管怎么结束(命令自己跑完 / 超时 / 取消)都清理整个进程组:
+    # shell 用 `&` 留下的后台子进程还在组里占着 stdout/stderr 管道,不杀它们,
+    # 下面的读线程永远等不到 EOF。
+    terminate_process(proc, timeout=0.5)
     out_thread.join(timeout=1.0)
     err_thread.join(timeout=1.0)
-    for pipe in (proc.stdout, proc.stderr):
-        if pipe is not None:
+    # 读线程还卡在 read() 里时 close() 会等它持有的缓冲锁而永久死锁(CPython 实测:
+    # _io_TextIOWrapper_close → _enter_buffered_busy);只在线程结束后才关,
+    # 极少数逃出进程组的子孙导致线程残留时留给进程退出回收。
+    for pipe, thread in ((proc.stdout, out_thread), (proc.stderr, err_thread)):
+        if pipe is not None and not thread.is_alive():
             try:
                 pipe.close()
             except Exception:

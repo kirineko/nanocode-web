@@ -46,30 +46,52 @@ def default_name(cmd: str) -> str:
 
 
 def terminate_process(proc: subprocess.Popen, timeout: float = STOP_TIMEOUT) -> None:
-    """终止进程及其整个进程组(先 SIGTERM,超时再 SIGKILL)。"""
-    if proc.poll() is not None:
-        return
-    try:
-        os.killpg(proc.pid, signal.SIGTERM)
-    except (ProcessLookupError, PermissionError, AttributeError):
+    """终止 proc 所在进程组(先 SIGTERM,超时再 SIGKILL)。
+
+    start_new_session=True 启动时 proc.pid 就是进程组 id。不能因为组长进程已退出就直接
+    返回:shell 用 `&` 留下的后台子进程还在同组里,它们可能占着 stdout/stderr 管道,
+    不清理的话读管道的线程永远等不到 EOF(实测 `cmd & sleep 4; ...` 把 worker 卡死在
+    pipe.close() —— 两次 Ctrl+C 都救不回来,只能 kill -9)。
+    """
+    pgid = proc.pid
+
+    def group_alive() -> bool:
         try:
-            proc.terminate()
+            os.killpg(pgid, 0)
+            return True
         except ProcessLookupError:
-            pass
-    try:
-        proc.wait(timeout=min(timeout, 3.0))
-        return
-    except subprocess.TimeoutExpired:
-        pass
-    try:
-        os.killpg(proc.pid, signal.SIGKILL)
-    except (ProcessLookupError, PermissionError, AttributeError):
+            return False
+        except (PermissionError, AttributeError):
+            return proc.poll() is None
+
+    def signal_group(sig: signal.Signals) -> None:
         try:
-            proc.kill()
-        except ProcessLookupError:
-            pass
+            os.killpg(pgid, sig)
+        except (ProcessLookupError, PermissionError, AttributeError):
+            # 没有独立进程组时退回只杀组长进程
+            if proc.poll() is None:
+                try:
+                    proc.send_signal(sig)
+                except ProcessLookupError:
+                    pass
+
+    if proc.poll() is not None and not group_alive():
+        return
+    signal_group(signal.SIGTERM)
+    deadline = time.monotonic() + min(timeout, 3.0)
+    while (proc.poll() is None or group_alive()) and time.monotonic() < deadline:
+        if proc.poll() is None:
+            try:
+                proc.wait(timeout=0.05)
+            except subprocess.TimeoutExpired:
+                pass
+        else:
+            time.sleep(0.05)
+    if proc.poll() is None or group_alive():
+        signal_group(signal.SIGKILL)
     try:
-        proc.wait(timeout=1.0)
+        if proc.poll() is None:
+            proc.wait(timeout=1.0)
     except subprocess.TimeoutExpired:
         pass
 
