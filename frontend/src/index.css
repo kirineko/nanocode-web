@@ -366,6 +366,34 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
+/* 「待审批」:后台会话卡在人工审批上时列表里要看得见(不然它就一直等着) */
+.session-awaiting {
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.3;
+  padding: 0 5px;
+  border-radius: 999px;
+  color: #9a6700;
+  background: color-mix(in srgb, #d29922 22%, transparent);
+  animation: session-awaiting-pulse 1.6s ease-in-out infinite;
+}
+
+@keyframes session-awaiting-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.55;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .session-awaiting {
+    animation: none;
+  }
+}
+
 .session-del {
   flex-shrink: 0;
   background: none;

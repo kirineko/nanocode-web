@@ -21,6 +21,8 @@ type Props = {
   sessionId: string;
   streaming: boolean;
   remoteRunning: boolean;
+  /** 有工具调用在等人工审批的会话 id(后台会话卡住时得看得见,不然就一直等下去) */
+  pendingApprovals: string[];
   collapsedGroups: Record<string, boolean>;
   onToggleGroup: (path: string) => void;
   onOpenWorkspace: () => void;
@@ -36,7 +38,7 @@ type Props = {
 export function Sidebar(props: Props) {
   const {
     groups, sessionsCount, currentWorkspace, sessionId, streaming, remoteRunning,
-    collapsedGroups, onToggleGroup, onOpenWorkspace, onNewSession,
+    pendingApprovals, collapsedGroups, onToggleGroup, onOpenWorkspace, onNewSession,
     onOpenSession, onRemoveSession, config, showConfig, onToggleConfig, onConfigChange,
   } = props;
   const busy = streaming || remoteRunning;
@@ -86,6 +88,7 @@ export function Sidebar(props: Props) {
             collapsed={Boolean(collapsedGroups[group.path])}
             sessionId={sessionId}
             streaming={streaming}
+            pendingApprovals={pendingApprovals}
             onToggle={() => onToggleGroup(group.path)}
             onOpen={onOpenSession}
             onRemove={onRemoveSession}
@@ -109,6 +112,7 @@ type GroupProps = {
   collapsed: boolean;
   sessionId: string;
   streaming: boolean;
+  pendingApprovals: string[];
   onToggle: () => void;
   onOpen: (id: string) => void;
   onRemove: (id: string) => void;
@@ -116,7 +120,7 @@ type GroupProps = {
 
 /** 一个工作区分组:标题行 + 组内的会话列表 */
 function SessionGroup(props: GroupProps) {
-  const { group, isCurrent, collapsed, sessionId, streaming } = props;
+  const { group, isCurrent, collapsed, sessionId, streaming, pendingApprovals } = props;
   return (
     <section className={`workspace-group ${isCurrent ? "current" : ""}`}>
       <button
@@ -138,6 +142,7 @@ function SessionGroup(props: GroupProps) {
             session={s}
             active={s.session_id === sessionId}
             streaming={streaming}
+            awaiting={pendingApprovals.includes(s.session_id)}
             onOpen={props.onOpen}
             onRemove={props.onRemove}
           />
@@ -151,18 +156,25 @@ function SessionItem(props: {
   session: SessionMeta;
   active: boolean;
   streaming: boolean;
+  /** 这个会话有工具调用在等人工审批(它可能不是当前会话) */
+  awaiting: boolean;
   onOpen: (id: string) => void;
   onRemove: (id: string) => void;
 }) {
-  const { session, active, streaming } = props;
+  const { session, active, streaming, awaiting } = props;
   const title = session.title || "新会话";
   const running = session.status === "running";
   const stopped = session.status === "stopped";
+  const hint = awaiting
+    ? `${title}\n等待人工审批，点开处理`
+    : running
+      ? `${title}\n正在运行，点开看实时进度（多个会话可以同时跑）`
+      : title;
   return (
     <div
       className={`session-item ${active ? "active" : ""} ${running ? "running" : ""}`}
       onClick={() => props.onOpen(session.session_id)}
-      title={running ? `${title}\n正在运行，点开看实时进度（多个会话可以同时跑）` : title}
+      title={hint}
       aria-current={active ? "true" : undefined}
     >
       <div className="session-row">
@@ -181,8 +193,16 @@ function SessionItem(props: {
         </button>
       </div>
       <div className="session-meta">
-        {running && <span className="session-dot running" title="正在运行" />}
-        {stopped && <span className="session-dot stopped" title="有挂起任务，可继续运行" />}
+        {awaiting ? (
+          <span className="session-awaiting">待审批</span>
+        ) : (
+          <>
+            {running && <span className="session-dot running" title="正在运行" />}
+            {stopped && (
+              <span className="session-dot stopped" title="有挂起任务，可继续运行" />
+            )}
+          </>
+        )}
         <span className="session-time">{formatTime(session.updated_at)}</span>
       </div>
     </div>

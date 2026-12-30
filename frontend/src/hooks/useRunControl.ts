@@ -1,10 +1,14 @@
-/** 对已经开始的运行做控制:人工审批的批准/拒绝、继续、停止、主动压缩上下文。 */
+/** 对已经开始的运行做控制:人工审批的批准/拒绝、继续、停止、主动压缩上下文。
+ *
+ *  每个动作开头就 `store.slice()` 把这一轮绑到当时的会话桶上:用户中途切走,收尾
+ *  (streaming=false / 对齐历史)也仍然落在它自己的会话里,不会去动刚切过去的那个。
+ */
 
 import { approveStream, compactStream, fetchSession, resumeStream, stopRun } from "../api";
 import type { AgentEvent } from "../api";
 import { DEFAULT_CONTEXT } from "../constants";
 import { createEventHandler } from "./useChatRun";
-import type { ChatStore } from "./useChatStore";
+import type { ChatSlice, ChatStore } from "./useChatStore";
 import type { Part } from "../types";
 import { resumePausedTurns } from "../utils/turns";
 
@@ -22,42 +26,43 @@ export type RunControl = {
 export function useRunControl(store: ChatStore, scrollToBottom: () => void): RunControl {
   /** 人工审批:批准或拒绝待审批的工具调用(bash / write / edit) */
   const decide = async (approved: boolean) => {
-    const id = store.sessionIdRef.current;
-    const request = store.approval;
-    if (!id || !request || store.streaming || store.remoteRunning) return;
-    store.setApproval(null);
-    store.setBanner(null);
-    store.setCanResume(false);
-    store.setStopping(false);
-    store.setStreaming(true);
+    const slice = store.slice();
+    const id = slice.sessionId;
+    const request = slice.approval;
+    if (!id || !request || slice.streaming || slice.remoteRunning) return;
+    slice.setApproval(null);
+    slice.setBanner(null);
+    slice.setCanResume(false);
+    slice.setStopping(false);
+    slice.setStreaming(true);
     scrollToBottom(); // 用户主动操作:重新跟随到底部
 
     // 审批通过后工具才真正执行,后端会继续这一轮的后续步骤(新的助手回合)。
     // 待审批的卡片不清理:tool_end 会回来更新它的结果
-    store.applyTurns([...store.turnsRef.current, { role: "assistant", parts: [] }]);
+    slice.applyTurns([...slice.turnsRef.current, { role: "assistant", parts: [] }]);
 
     const parts: Part[] = [];
     const abort = new AbortController();
-    store.abortRef.current = abort;
+    slice.abortRef.current = abort;
 
     try {
       await approveStream(
         id,
         approved ? "approve" : "reject",
         request.id,
-        createEventHandler(store, parts),
+        createEventHandler(store, slice, parts),
         abort.signal,
       );
     } catch (err) {
       if ((err as Error).name !== "AbortError") {
-        store.setBanner(`审批失败: ${(err as Error).message}`);
+        slice.setBanner(`审批失败: ${(err as Error).message}`);
       }
     } finally {
-      if (store.abortRef.current === abort) {
-        store.abortRef.current = null;
-        store.setStreaming(false);
-        store.setStopping(false);
-        await store.syncActiveSession(id);
+      if (slice.abortRef.current === abort) {
+        slice.abortRef.current = null;
+        slice.setStreaming(false);
+        slice.setStopping(false);
+        await slice.syncFromServer();
         void store.refreshSessions();
       }
     }
@@ -65,108 +70,111 @@ export function useRunControl(store: ChatStore, scrollToBottom: () => void): Run
 
   /** 从 checkpoint 恢复被停止的运行 */
   const resume = async () => {
-    if (store.streaming || store.remoteRunning || !store.canResume || store.approval) return;
-    const id = store.sessionIdRef.current;
+    const slice = store.slice();
+    if (slice.streaming || slice.remoteRunning || !slice.canResume || slice.approval) return;
+    const id = slice.sessionId;
     if (!id) return;
-    store.setBanner(null);
-    store.setCanResume(false);
-    store.setStopping(false);
-    store.setStreaming(true);
+    slice.setBanner(null);
+    slice.setCanResume(false);
+    slice.setStopping(false);
+    slice.setStreaming(true);
     scrollToBottom(); // 用户主动操作:重新跟随到底部
 
     try {
       // 继续前先用 checkpoint 的真实历史对齐(补齐半截回答、避免重复卡片)
       const detail = await fetchSession(id);
-      if (store.sessionIdRef.current !== id) return;
+      if (slice.id !== id) return;
       if (!detail.can_resume) {
-        store.applyTurns(detail.turns);
-        store.applyDetail(detail);
-        store.setCanResume(false);
-        store.setStreaming(false);
-        store.setBanner("没有可恢复的中断点");
+        slice.applyTurns(detail.turns);
+        slice.applyDetail(detail);
+        slice.setCanResume(false);
+        slice.setStreaming(false);
+        slice.setBanner("没有可恢复的中断点");
         return;
       }
       if (detail.pending_approval) {
         // 挂起的是人工审批:交给弹窗处理,不要用 input=None 空转
-        store.applyTurns(detail.turns);
-        store.applyDetail(detail);
-        store.setApproval(detail.pending_approval);
-        store.setCanResume(true);
-        store.setStreaming(false);
+        slice.applyTurns(detail.turns);
+        slice.applyDetail(detail);
+        slice.setApproval(detail.pending_approval);
+        slice.setCanResume(true);
+        slice.setStreaming(false);
         return;
       }
-      store.applyTurns([...resumePausedTurns(detail.turns), { role: "assistant", parts: [] }]);
-      store.applyDetail(detail);
+      slice.applyTurns([...resumePausedTurns(detail.turns), { role: "assistant", parts: [] }]);
+      slice.applyDetail(detail);
     } catch (err) {
-      store.setStreaming(false);
-      store.setBanner(`恢复失败: ${(err as Error).message}`);
+      slice.setStreaming(false);
+      slice.setBanner(`恢复失败: ${(err as Error).message}`);
       return;
     }
 
     const parts: Part[] = [];
     const abort = new AbortController();
-    store.abortRef.current = abort;
+    slice.abortRef.current = abort;
 
     try {
-      await resumeStream(id, createEventHandler(store, parts), abort.signal);
+      await resumeStream(id, createEventHandler(store, slice, parts), abort.signal);
     } catch (err) {
       if ((err as Error).name !== "AbortError") {
-        store.setBanner(`恢复失败: ${(err as Error).message}`);
+        slice.setBanner(`恢复失败: ${(err as Error).message}`);
       }
     } finally {
-      if (store.abortRef.current === abort) {
-        store.abortRef.current = null;
-        store.setStreaming(false);
-        store.setStopping(false);
-        await store.syncActiveSession(id);
+      if (slice.abortRef.current === abort) {
+        slice.abortRef.current = null;
+        slice.setStreaming(false);
+        slice.setStopping(false);
+        await slice.syncFromServer();
         void store.refreshSessions();
       }
     }
   };
 
   const stop = async () => {
-    if (store.stopping) return;
-    store.setStopping(true);
+    const slice = store.slice();
+    if (slice.stopping) return;
+    slice.setStopping(true);
     try {
-      await stopRun(store.sessionIdRef.current);
+      await stopRun(slice.sessionId);
     } catch (err) {
-      store.setStopping(false);
-      store.setBanner(`停止失败: ${(err as Error).message}`);
+      slice.setStopping(false);
+      slice.setBanner(`停止失败: ${(err as Error).message}`);
     }
   };
 
   /** 主动压缩上下文:把旧消息换成摘要 */
   const compact = async () => {
-    const id = store.sessionIdRef.current;
-    if (!id || store.streaming || store.remoteRunning || store.compacting) return;
-    if (store.canResume) {
-      store.setBanner("该会话有未完成的任务，请先继续运行或停止后再压缩");
+    const slice = store.slice();
+    const id = slice.sessionId;
+    if (!id || slice.streaming || slice.remoteRunning || slice.compacting) return;
+    if (slice.canResume) {
+      slice.setBanner("该会话有未完成的任务，请先继续运行或停止后再压缩");
       return;
     }
     const focus = window.prompt("压缩重点（可留空）：例如「只保留与登录相关的改动」", "");
     if (focus === null) return; // 用户取消
 
-    store.setBanner(null);
-    store.setCompacting(true);
+    slice.setBanner(null);
+    slice.setCompacting(true);
     const abort = new AbortController();
-    store.abortRef.current = abort;
+    slice.abortRef.current = abort;
     try {
       await compactStream(
         id,
         focus.trim(),
-        (event) => applyCompactEvent(store, event),
+        (event) => applyCompactEvent(slice, event),
         abort.signal,
       );
     } catch (err) {
       if ((err as Error).name !== "AbortError") {
-        store.setBanner(`压缩失败: ${(err as Error).message}`);
+        slice.setBanner(`压缩失败: ${(err as Error).message}`);
       }
     } finally {
-      if (store.abortRef.current === abort) {
-        store.abortRef.current = null;
-        store.setCompacting(false);
+      if (slice.abortRef.current === abort) {
+        slice.abortRef.current = null;
+        slice.setCompacting(false);
         // 压缩改写了 checkpoint 里的历史(删除旧消息),刷新界面与上下文条
-        await store.syncActiveSession(id);
+        await slice.syncFromServer();
         void store.refreshSessions();
       }
     }
@@ -176,28 +184,28 @@ export function useRunControl(store: ChatStore, scrollToBottom: () => void): Run
 }
 
 /** 压缩流里的事件(只关心上下文占用与压缩结果) */
-function applyCompactEvent(store: ChatStore, event: AgentEvent) {
+function applyCompactEvent(slice: ChatSlice, event: AgentEvent) {
   switch (event.type) {
     case "context":
-      store.setContext((prev) => ({ ...(prev ?? DEFAULT_CONTEXT), ...event.context }));
-      if (event.usage) store.setUsage(event.usage);
+      slice.setContext((prev) => ({ ...(prev ?? DEFAULT_CONTEXT), ...event.context }));
+      if (event.usage) slice.setUsage(event.usage);
       break;
     case "compacting":
-      store.setBanner("正在压缩上下文…");
+      slice.setBanner("正在压缩上下文…");
       break;
     case "compaction":
-      store.setCompacting(false);
+      slice.setCompacting(false);
       if (event.skipped) {
-        store.setBanner("历史太短，没有可压缩的内容");
+        slice.setBanner("历史太短，没有可压缩的内容");
       } else {
-        store.setBanner(
+        slice.setBanner(
           `已压缩 ${event.summarized} 条旧消息，保留最近 ${event.kept} 条` +
             `（上下文 ${event.tokens_before} → ${event.tokens_after} tokens）`,
         );
       }
       break;
     case "error":
-      store.setBanner(event.content);
+      slice.setBanner(event.content);
       break;
   }
 }

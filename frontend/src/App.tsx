@@ -55,6 +55,8 @@ export default function App() {
         sessionId={store.sessionId}
         streaming={store.streaming}
         remoteRunning={store.remoteRunning}
+        // 后台会话等着人工审批时列表里要标出来(它自己不会跑到前台来)
+        pendingApprovals={store.pendingApprovals()}
         collapsedGroups={store.collapsedGroups}
         onToggleGroup={toggleGroup}
         onOpenWorkspace={() => sessions.setShowWorkspace(true)}

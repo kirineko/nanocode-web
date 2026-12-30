@@ -1,9 +1,22 @@
-/** 聊天页的状态容器:所有会话相关的 state / ref 集中在这里,动作 hook 通过它读写。 */
+/** 聊天页的状态容器:每个会话一份「状态桶」,动作 hook 通过它读写。
+ *
+ *  为什么按会话分桶(同屏多路流):一次可以有好几个会话同时在跑。切走时**不断开**流,
+ *  事件继续写进它自己的桶里,切回来立刻是最新内容 —— 以前只有一份全局 state,切走只能
+ *  掐断流、回来再靠 `/status` 轮询补齐(慢一步,还可能漏掉切换那一瞬间的 token)。
+ *
+ *  桶的两种取法:
+ *    - `store.xxx`  —— 当前激活那个桶的值/方法(界面读它);
+ *    - `store.slice(key)` / `store.slice()` —— 指定某个桶 / 当前激活桶的**固定句柄**。
+ *      流式事件处理函数拿的是这个:不管用户怎么切,事件都写回它自己的会话。
+ *
+ *  状态放在 ref 里的普通对象上,改完 `force()` 触发重渲染 —— 桶的数量是动态的,没法用
+ *  固定数量的 useState;流式 token 每秒几十次,走 reducer 也绕不出这个结构。
+ */
 
-import { useRef, useState } from "react";
-import type { Dispatch, MutableRefObject, SetStateAction } from "react";
+import { useReducer, useRef, useState } from "react";
+import type { Dispatch, SetStateAction } from "react";
 import { fetchSession, fetchSessions } from "../api";
-import { EMPTY_HISTORY, NEW_SESSION_EFFORT } from "../constants";
+import { EMPTY_HISTORY, NEW_SESSION_APPROVAL, NEW_SESSION_EFFORT } from "../constants";
 import { markAwaitingTurns, mergeIncrement } from "../utils/turns";
 import type {
   ApprovalRequest,
@@ -18,25 +31,79 @@ import type {
   Turn,
 } from "../types";
 
-export type ChatStore = {
-  // 对话内容与状态
+/** 草稿会话(还没发过消息、后端还没给 id)的 key 前缀。
+ *
+ *  为什么要区分草稿 key 和真实 session_id:草稿一旦发出消息,后端会回一个真实 id
+ *  (`meta` 事件),桶要搬过去(`rebind`)。如果所有草稿都用空串当 key,那「上一个草稿的
+ *  流还没收到 meta 就点了新会话」会让两个桶撞在同一个 key 上。所以每次新会话发一个新的
+ *  草稿 key;`sessionId` 对外仍然报空串(接口层靠它判断"新会话")。
+ */
+const DRAFT_PREFIX = "draft#";
+
+/** 这个 key 是不是还没建库的草稿会话 */
+export const isDraftKey = (key: string) => key.startsWith(DRAFT_PREFIX);
+
+const isDraft = isDraftKey;
+
+/** 只读的 ref(给消费方沿用 `xxxRef.current` 的老写法) */
+export type ReadRef<T> = { readonly current: T };
+
+/** 一个会话的状态桶 */
+export type SessionState = {
   turns: Turn[];
-  turnsRef: MutableRefObject<Turn[]>;
-  /** 用后端返回的整页历史替换当前窗口 */
-  applyTurns: (next: Turn[]) => void;
-  /** 在窗口前面插入更早的回合(「加载更早的消息」) */
-  prependTurns: (older: Turn[]) => void;
-  /** 合并一轮增量(新回合 + 回填到已有卡片的工具结果);没有变化就不动 state */
-  applyIncrement: (increment: { turns?: Turn[]; tool_results?: ToolResultUpdate[] }) => void;
-  /** 把某个工具卡片标成待审批(同一次挂起重复调用不会触发重渲染) */
-  markAwaiting: (toolCallId: string) => void;
   /** 已加载的历史窗口(seq 范围)+ 会话消息总数 */
   history: HistoryWindow;
-  historyRef: MutableRefObject<HistoryWindow>;
+  streaming: boolean;
+  stopping: boolean;
+  canResume: boolean;
+  remoteRunning: boolean;
+  approval: ApprovalRequest | null;
+  banner: string | null;
+  /** 上下文占用 / 本会话累计用量(缓存命中率) */
+  context: ContextUsage | null;
+  usage: SessionUsage | null;
+  summary: string;
+  compaction: CompactionInfo | null;
+  compacting: boolean;
+  /** 输入框草稿:切走再切回来不会丢 */
+  input: string;
+  // 会话级设置(后端 sessions 表里也是按会话存的,所以也进桶)
+  approvalRequired: boolean;
+  reasoningEffort: ReasoningEffort;
+  workspace: string;
+};
+
+const emptyState = (): SessionState => ({
+  turns: [],
+  history: EMPTY_HISTORY,
+  streaming: false,
+  stopping: false,
+  canResume: false,
+  remoteRunning: false,
+  approval: null,
+  banner: null,
+  context: null,
+  usage: null,
+  summary: "",
+  compaction: null,
+  compacting: false,
+  input: "",
+  approvalRequired: NEW_SESSION_APPROVAL,
+  reasoningEffort: NEW_SESSION_EFFORT,
+  workspace: "",
+});
+
+/** 一个桶上的读写接口:读的是桶里的当前值,`setX` 直接写回这个桶 */
+export type ChatSlice = {
+  /** 这个桶现在挂的 key(真实 session_id 或草稿 key) */
+  readonly id: string;
+  /** 这个桶对应的会话 id(草稿是空串 —— 接口层靠它判断"新会话") */
+  readonly sessionId: string;
+  turns: Turn[];
+  turnsRef: ReadRef<Turn[]>;
+  history: HistoryWindow;
+  historyRef: ReadRef<HistoryWindow>;
   setHistory: Dispatch<SetStateAction<HistoryWindow>>;
-  sessionId: string;
-  setSessionId: Dispatch<SetStateAction<string>>;
-  sessionIdRef: MutableRefObject<string>;
   streaming: boolean;
   setStreaming: Dispatch<SetStateAction<boolean>>;
   stopping: boolean;
@@ -49,10 +116,8 @@ export type ChatStore = {
   setApproval: Dispatch<SetStateAction<ApprovalRequest | null>>;
   banner: string | null;
   setBanner: Dispatch<SetStateAction<string | null>>;
-  // 上下文 / 压缩
   context: ContextUsage | null;
   setContext: Dispatch<SetStateAction<ContextUsage | null>>;
-  /** 本会话累计用量(缓存命中率):后端的 session_usage 累计,压缩不影响它 */
   usage: SessionUsage | null;
   setUsage: Dispatch<SetStateAction<SessionUsage | null>>;
   summary: string;
@@ -61,156 +126,442 @@ export type ChatStore = {
   setCompaction: Dispatch<SetStateAction<CompactionInfo | null>>;
   compacting: boolean;
   setCompacting: Dispatch<SetStateAction<boolean>>;
-  // 会话设置
+  input: string;
+  setInput: Dispatch<SetStateAction<string>>;
   approvalRequired: boolean;
   setApprovalRequired: Dispatch<SetStateAction<boolean>>;
   reasoningEffort: ReasoningEffort;
   setReasoning: Dispatch<SetStateAction<ReasoningEffort>>;
   workspace: string;
   setWorkspacePath: Dispatch<SetStateAction<string>>;
-  collapsedGroups: Record<string, boolean>;
-  setCollapsedGroups: Dispatch<SetStateAction<Record<string, boolean>>>;
-  // 会话列表
-  sessions: SessionMeta[];
-  setSessions: Dispatch<SetStateAction<SessionMeta[]>>;
-  refreshSessions: () => Promise<void>;
-  // 输入与附件
-  input: string;
-  setInput: Dispatch<SetStateAction<string>>;
-  // 其他 ref
-  abortRef: MutableRefObject<AbortController | null>;
-  // 公共动作
+  /** 这一轮流的中断句柄(切走不断流,所以它跟着桶走) */
+  abortRef: { current: AbortController | null };
+  /** 用后端返回的整页历史替换本桶的窗口 */
+  applyTurns: (next: Turn[]) => void;
+  /** 在窗口前面插入更早的回合(「加载更早的消息」) */
+  prependTurns: (older: Turn[]) => void;
+  /** 合并一轮增量(新回合 + 回填到已有卡片的工具结果);没有变化就不动 state */
+  applyIncrement: (increment: { turns?: Turn[]; tool_results?: ToolResultUpdate[] }) => void;
+  /** 把某个工具卡片标成待审批(同一次挂起重复调用不会触发重渲染) */
+  markAwaiting: (toolCallId: string) => void;
+  /** 用会话详情里的上下文/摘要/压缩记录/开关刷新本桶 */
   applyDetail: (detail: SessionDetail) => void;
   /** 轮询返回的状态里和上下文相关的那部分(不含历史与设置) */
   applyStatus: (status: {
     context: ContextUsage;
     summary: string;
     compaction: CompactionInfo | null;
+    usage?: SessionUsage;
   }) => void;
-  syncActiveSession: (expectedId: string) => Promise<void>;
+  /** 流结束后用后端流水对齐本桶已加载的窗口(从窗口第一条开始取,不重传没加载的部分) */
+  syncFromServer: () => Promise<void>;
+  /** 草稿桶拿到真实 session_id 之后:把桶搬过去(调用方是流式事件里的 `meta`) */
+  rebind: (newId: string) => void;
+};
+
+export type ChatStore = ChatSlice & {
+  /** 真实会话 id(草稿/未建库时是空串 —— 接口层就靠它判断"新会话") */
+  sessionId: string;
+  sessionIdRef: ReadRef<string>;
+  /** 当前激活桶的 key(草稿也是具体 key),切会话时用 */
+  activeKey: string;
+  /** 切到某个会话(真实 id 或草稿 key):只换激活的桶,不碰任何流 */
+  setActive: (key: string) => void;
+  /** 开一个新的空草稿并切过去,返回它的 key */
+  newDraft: () => string;
+  /** 取一个桶的句柄:不传 key = 取当前激活那个(固定在调用这一刻) */
+  slice: (key?: string) => ChatSlice;
+  /** 有工具调用在等待人工审批的会话 id(后台会话卡住时侧栏要看得见) */
+  pendingApprovals: () => string[];
+  // 全局(不属于某个会话)
+  collapsedGroups: Record<string, boolean>;
+  setCollapsedGroups: Dispatch<SetStateAction<Record<string, boolean>>>;
+  sessions: SessionMeta[];
+  setSessions: Dispatch<SetStateAction<SessionMeta[]>>;
+  refreshSessions: () => Promise<void>;
 };
 
 /** 建出聊天页的状态容器(组件顶层调用一次) */
 export function useChatStore(): ChatStore {
-  const [turns, setTurns] = useState<Turn[]>([]);
-  const [sessionId, setSessionId] = useState("");
-  const [streaming, setStreaming] = useState(false);
-  const [stopping, setStopping] = useState(false);
-  const [canResume, setCanResume] = useState(false);
-  const [remoteRunning, setRemoteRunning] = useState(false);
-  const [approval, setApproval] = useState<ApprovalRequest | null>(null);
-  const [banner, setBanner] = useState<string | null>(null);
+  // 桶存在 ref 上、改完 force():桶数量是动态的,没法用固定数量的 useState
+  const dataRef = useRef<Record<string, SessionState>>({});
+  const abortsRef = useRef<Record<string, AbortController | null>>({});
+  const draftSeqRef = useRef(0);
+  const activeKeyRef = useRef(`${DRAFT_PREFIX}0`);
+  const [, force] = useReducer((n: number) => n + 1, 0);
+
   const [sessions, setSessions] = useState<SessionMeta[]>([]);
-  const [approvalRequired, setApprovalRequired] = useState(false);
-  const [reasoningEffort, setReasoning] = useState<ReasoningEffort>(NEW_SESSION_EFFORT);
-  const [workspace, setWorkspacePath] = useState("");
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
-  const [input, setInput] = useState("");
-  const [context, setContext] = useState<ContextUsage | null>(null);
-  const [usage, setUsage] = useState<SessionUsage | null>(null);
-  const [summary, setSummary] = useState("");
-  const [compaction, setCompaction] = useState<CompactionInfo | null>(null);
-  const [compacting, setCompacting] = useState(false);
-  const [history, setHistory] = useState<HistoryWindow>(EMPTY_HISTORY);
 
-  const sessionIdRef = useRef("");
-  const turnsRef = useRef<Turn[]>([]);
-  const abortRef = useRef<AbortController | null>(null);
-  const historyRef = useRef<HistoryWindow>(EMPTY_HISTORY);
-  turnsRef.current = turns;
-  sessionIdRef.current = sessionId;
-  historyRef.current = history;
-
-  const applyTurns = (next: Turn[]) => {
-    turnsRef.current = next;
-    setTurns(next);
+  /** 读桶(没有就建一个空的) */
+  const read = (key: string): SessionState => {
+    const cur = dataRef.current[key];
+    if (cur) return cur;
+    const fresh = emptyState();
+    dataRef.current[key] = fresh;
+    return fresh;
   };
 
-  const prependTurns = (older: Turn[]) => {
-    if (older.length === 0) return;
-    applyTurns([...older, ...turnsRef.current]);
+  const write = (key: string, patch: Partial<SessionState>) => {
+    dataRef.current[key] = { ...read(key), ...patch };
+    force();
   };
 
-  const applyIncrement = (increment: {
-    turns?: Turn[];
-    tool_results?: ToolResultUpdate[];
-  }) => {
-    const next = mergeIncrement(turnsRef.current, increment);
-    if (next !== null) applyTurns(next);
+  /** 造一个字段 setter:`key` 用函数是因为草稿桶的 key 在 `rebind` 后会变 */
+  const field =
+    <K extends keyof SessionState>(key: () => string, name: K) =>
+    (value: SetStateAction<SessionState[K]>) => {
+      const k = key();
+      const prev = read(k)[name];
+      const next =
+        typeof value === "function"
+          ? (value as (cur: SessionState[K]) => SessionState[K])(prev)
+          : value;
+      write(k, { [name]: next } as Partial<SessionState>);
+    };
+
+  /** 造一个桶的句柄。`keyBox.key` 可变:`rebind` 之后同一个句柄改写新 key */
+  const makeSlice = (keyBox: { key: string }): ChatSlice => {
+    const k = () => keyBox.key;
+
+    const applyTurns = (next: Turn[]) => write(k(), { turns: next });
+
+    const slice: ChatSlice = {
+      get id() {
+        return k();
+      },
+      get sessionId() {
+        const key = k();
+        return isDraft(key) ? "" : key;
+      },
+      get turns() {
+        return read(k()).turns;
+      },
+      get turnsRef() {
+        return {
+          get current() {
+            return read(k()).turns;
+          },
+        };
+      },
+      get history() {
+        return read(k()).history;
+      },
+      get historyRef() {
+        return {
+          get current() {
+            return read(k()).history;
+          },
+        };
+      },
+      setHistory: field(k, "history"),
+      get streaming() {
+        return read(k()).streaming;
+      },
+      setStreaming: field(k, "streaming"),
+      get stopping() {
+        return read(k()).stopping;
+      },
+      setStopping: field(k, "stopping"),
+      get canResume() {
+        return read(k()).canResume;
+      },
+      setCanResume: field(k, "canResume"),
+      get remoteRunning() {
+        return read(k()).remoteRunning;
+      },
+      setRemoteRunning: field(k, "remoteRunning"),
+      get approval() {
+        return read(k()).approval;
+      },
+      setApproval: field(k, "approval"),
+      get banner() {
+        return read(k()).banner;
+      },
+      setBanner: field(k, "banner"),
+      get context() {
+        return read(k()).context;
+      },
+      setContext: field(k, "context"),
+      get usage() {
+        return read(k()).usage;
+      },
+      setUsage: field(k, "usage"),
+      get summary() {
+        return read(k()).summary;
+      },
+      setSummary: field(k, "summary"),
+      get compaction() {
+        return read(k()).compaction;
+      },
+      setCompaction: field(k, "compaction"),
+      get compacting() {
+        return read(k()).compacting;
+      },
+      setCompacting: field(k, "compacting"),
+      get input() {
+        return read(k()).input;
+      },
+      setInput: field(k, "input"),
+      get approvalRequired() {
+        return read(k()).approvalRequired;
+      },
+      setApprovalRequired: field(k, "approvalRequired"),
+      get reasoningEffort() {
+        return read(k()).reasoningEffort;
+      },
+      setReasoning: field(k, "reasoningEffort"),
+      get workspace() {
+        return read(k()).workspace;
+      },
+      setWorkspacePath: field(k, "workspace"),
+      abortRef: {
+        get current() {
+          return abortsRef.current[k()] ?? null;
+        },
+        set current(value) {
+          abortsRef.current[k()] = value;
+        },
+      },
+      applyTurns,
+      prependTurns: (older) => {
+        if (older.length === 0) return;
+        // 用桶里的最新值拼(不是渲染时闭包里的那份):流式 token 随时在改它
+        applyTurns([...older, ...read(k()).turns]);
+      },
+      applyIncrement: (increment) => {
+        const next = mergeIncrement(read(k()).turns, increment);
+        if (next !== null) applyTurns(next);
+      },
+      markAwaiting: (toolCallId) => {
+        const cur = read(k()).turns;
+        const next = markAwaitingTurns(cur, toolCallId);
+        if (next !== cur) applyTurns(next);
+      },
+      applyDetail: (detail) => {
+        write(k(), {
+          context: detail.context ?? null,
+          usage: detail.usage ?? null,
+          summary: detail.summary ?? "",
+          compaction: detail.compaction ?? null,
+          approvalRequired: Boolean(detail.approval_required),
+          ...(detail.reasoning_effort ? { reasoningEffort: detail.reasoning_effort } : {}),
+          ...(detail.workspace ? { workspace: detail.workspace } : {}),
+        });
+      },
+      applyStatus: (status) => {
+        write(k(), {
+          context: status.context ?? null,
+          summary: status.summary ?? "",
+          compaction: status.compaction ?? null,
+          ...(status.usage ? { usage: status.usage } : {}),
+        });
+      },
+      syncFromServer: async () => {
+        const id = k();
+        if (isDraft(id)) return; // 还没建库,没有可对齐的流水
+        try {
+          const firstSeq = read(id).history.first_seq;
+          const detail = await fetchSession(id, firstSeq > 0 ? { fromSeq: firstSeq } : {});
+          // 等接口的这段时间桶可能已经变了(rebind):别再写回去
+          if (k() !== id) return;
+          write(id, {
+            turns: detail.turns,
+            history: {
+              ...read(id).history,
+              total: detail.history.total,
+              first_seq: detail.history.first_seq || read(id).history.first_seq,
+              last_seq: detail.history.last_seq || read(id).history.last_seq,
+            },
+            canResume: detail.can_resume,
+            approval: detail.pending_approval ?? null,
+            remoteRunning: detail.status === "running",
+          });
+          slice.applyDetail(detail);
+        } catch {
+          // 会话可能已被删除或网络异常,保留当前界面内容
+        }
+      },
+      rebind: (newId) => {
+        const old = k();
+        if (old === newId) return;
+        const moved = dataRef.current[old];
+        if (moved) {
+          // 目标 key 上已有数据时保留它、只补空缺(正常是新会话,目标上是空的)
+          dataRef.current[newId] = { ...(dataRef.current[newId] ?? emptyState()), ...moved };
+          delete dataRef.current[old];
+        }
+        if (old in abortsRef.current) {
+          abortsRef.current[newId] = abortsRef.current[old];
+          delete abortsRef.current[old];
+        }
+        keyBox.key = newId;
+        // 用户此刻正看着这个草稿:激活的桶也跟到真实 id 上
+        if (activeKeyRef.current === old) activeKeyRef.current = newId;
+        force();
+      },
+    };
+    return slice;
   };
 
-  const markAwaiting = (toolCallId: string) => {
-    const next = markAwaitingTurns(turnsRef.current, toolCallId);
-    if (next !== turnsRef.current) applyTurns(next);
-  };
+
+  /** 当前激活桶的句柄:key 每次现取 activeKeyRef,所以它"跟着激活会话走" */
+  const active = makeSlice({
+    get key() {
+      return activeKeyRef.current;
+    },
+    set key(_value: string) {
+      // 激活桶的 key 只能由 setActive / newDraft / rebind 改
+    },
+  });
 
   const refreshSessions = async () => {
     await fetchSessions().then(setSessions).catch(() => {});
   };
 
-  /** 用会话详情里的上下文/摘要/压缩记录刷新本地状态 */
-  const applyDetail = (detail: SessionDetail) => {
-    setContext(detail.context ?? null);
-    setUsage(detail.usage ?? null);
-    setSummary(detail.summary ?? "");
-    setCompaction(detail.compaction ?? null);
-    setApprovalRequired(Boolean(detail.approval_required));
-    if (detail.reasoning_effort) setReasoning(detail.reasoning_effort);
-    if (detail.workspace) setWorkspacePath(detail.workspace);
+  const setActive = (key: string) => {
+    if (activeKeyRef.current === key) return;
+    activeKeyRef.current = key;
+    read(key);
+    force();
   };
 
-  /** 轮询返回的状态:只刷上下文/摘要/压缩记录,不动历史(历史走增量) */
-  const applyStatus = (status: {
-    context: ContextUsage;
-    summary: string;
-    compaction: CompactionInfo | null;
-    usage?: SessionUsage;
-  }) => {
-    setContext(status.context ?? null);
-    if (status.usage) setUsage(status.usage);
-    setSummary(status.summary ?? "");
-    setCompaction(status.compaction ?? null);
+  const newDraft = () => {
+    draftSeqRef.current += 1;
+    const key = `${DRAFT_PREFIX}${draftSeqRef.current}`;
+    dataRef.current[key] = {
+      ...emptyState(),
+      // 新会话沿用当前工作区(在"工作区 A"里点新会话,新会话就在 A 里)
+      workspace: read(activeKeyRef.current).workspace,
+    };
+    activeKeyRef.current = key;
+    force();
+    return key;
   };
 
-  /** 流结束后用后端流水对齐已加载的窗口(从窗口第一条开始取,不重传没加载的部分) */
-  const syncActiveSession = async (expectedId: string) => {
-    if (!expectedId || sessionIdRef.current !== expectedId) return;
-    try {
-      const firstSeq = historyRef.current.first_seq;
-      const detail = await fetchSession(
-        expectedId,
-        firstSeq > 0 ? { fromSeq: firstSeq } : {},
-      );
-      if (sessionIdRef.current !== expectedId) return;
-      applyTurns(detail.turns);
-      setHistory((cur) => ({
-        ...cur,
-        total: detail.history.total,
-        first_seq: detail.history.first_seq || cur.first_seq,
-        last_seq: detail.history.last_seq || cur.last_seq,
-      }));
-      applyDetail(detail);
-      setCanResume(detail.can_resume);
-      setApproval(detail.pending_approval ?? null);
-      setRemoteRunning(detail.status === "running");
-    } catch {
-      // 会话可能已被删除或网络异常,保留当前界面内容
-    }
-  };
+  const slice = (key?: string): ChatSlice => makeSlice({ key: key ?? activeKeyRef.current });
 
+  const pendingApprovals = () =>
+    Object.entries(dataRef.current)
+      .filter(([key, state]) => !isDraft(key) && state.approval !== null)
+      .map(([key]) => key);
+
+  const sessionIdOf = (key: string) => (isDraft(key) ? "" : key);
+
+  // 值必须写成 getter:要是把 active 展开({...active})就把当前值冻住了
   return {
-    turns, turnsRef, applyTurns, prependTurns, applyIncrement, markAwaiting,
-    history, historyRef, setHistory,
-    sessionId, setSessionId, sessionIdRef,
-    streaming, setStreaming, stopping, setStopping,
-    canResume, setCanResume, remoteRunning, setRemoteRunning,
-    approval, setApproval, banner, setBanner,
-    context, setContext, usage, setUsage, summary, setSummary, compaction, setCompaction,
-    compacting, setCompacting,
-    approvalRequired, setApprovalRequired, reasoningEffort, setReasoning,
-    workspace, setWorkspacePath, collapsedGroups, setCollapsedGroups,
-    sessions, setSessions, refreshSessions,
-    input, setInput, abortRef,
-    applyDetail, applyStatus, syncActiveSession,
+    get id() {
+      return active.id;
+    },
+    get sessionId() {
+      return active.sessionId;
+    },
+    get turns() {
+      return active.turns;
+    },
+    get turnsRef() {
+      return active.turnsRef;
+    },
+    get history() {
+      return active.history;
+    },
+    get historyRef() {
+      return active.historyRef;
+    },
+    get streaming() {
+      return active.streaming;
+    },
+    get stopping() {
+      return active.stopping;
+    },
+    get canResume() {
+      return active.canResume;
+    },
+    get remoteRunning() {
+      return active.remoteRunning;
+    },
+    get approval() {
+      return active.approval;
+    },
+    get banner() {
+      return active.banner;
+    },
+    get context() {
+      return active.context;
+    },
+    get usage() {
+      return active.usage;
+    },
+    get summary() {
+      return active.summary;
+    },
+    get compaction() {
+      return active.compaction;
+    },
+    get compacting() {
+      return active.compacting;
+    },
+    get input() {
+      return active.input;
+    },
+    get approvalRequired() {
+      return active.approvalRequired;
+    },
+    get reasoningEffort() {
+      return active.reasoningEffort;
+    },
+    get workspace() {
+      return active.workspace;
+    },
+    // 方法本身就是闭包(每次读写都现取激活 key),直接转发即可
+    setHistory: active.setHistory,
+    setStreaming: active.setStreaming,
+    setStopping: active.setStopping,
+    setCanResume: active.setCanResume,
+    setRemoteRunning: active.setRemoteRunning,
+    setApproval: active.setApproval,
+    setBanner: active.setBanner,
+    setContext: active.setContext,
+    setUsage: active.setUsage,
+    setSummary: active.setSummary,
+    setCompaction: active.setCompaction,
+    setCompacting: active.setCompacting,
+    setInput: active.setInput,
+    setApprovalRequired: active.setApprovalRequired,
+    setReasoning: active.setReasoning,
+    setWorkspacePath: active.setWorkspacePath,
+    abortRef: {
+      get current() {
+        return active.abortRef.current;
+      },
+      set current(value) {
+        active.abortRef.current = value;
+      },
+    },
+    applyTurns: active.applyTurns,
+    prependTurns: active.prependTurns,
+    applyIncrement: active.applyIncrement,
+    markAwaiting: active.markAwaiting,
+    applyDetail: active.applyDetail,
+    applyStatus: active.applyStatus,
+    syncFromServer: active.syncFromServer,
+    rebind: active.rebind,
+    sessionIdRef: {
+      get current() {
+        return sessionIdOf(activeKeyRef.current);
+      },
+    },
+    get activeKey() {
+      return activeKeyRef.current;
+    },
+    setActive,
+    newDraft,
+    slice,
+    pendingApprovals,
+    collapsedGroups,
+    setCollapsedGroups,
+    sessions,
+    setSessions,
+    refreshSessions,
   };
 }

@@ -77,37 +77,38 @@ export function useAppShell(store: ChatStore) {
     el.scrollTop = el.scrollHeight;
   }, [store.turns]);
 
-  // 打开的历史会话仍在后台运行时,轮询状态 + 增量消息(不重传整个历史),
-  // 结束后再用后端流水对齐一次窗口
+  // 当前会话是「后端在跑、本地没有流」时(刚打开一个后台运行的会话 / 刷新过页面),
+  // 轮询状态 + 增量消息(不重传整个历史),结束后再用后端流水对齐一次窗口。
+  // 本地有流的会话不走这条路:它的 token 是直接流进自己的桶里的。
   useEffect(() => {
     if (!store.remoteRunning || !store.sessionId) return;
     let stopped = false;
+    const slice = store.slice(); // 钉住发起轮询那一刻的会话
+    const id = slice.sessionId;
     const poll = () => {
-      const id = store.sessionIdRef.current;
-      if (!id) return;
-      fetchSessionStatus(id, store.historyRef.current.last_seq)
+      fetchSessionStatus(id, slice.historyRef.current.last_seq)
         .then((status) => {
-          if (stopped || store.sessionIdRef.current !== id) return;
-          store.applyIncrement({
+          if (stopped) return;
+          slice.applyIncrement({
             turns: status.turns,
             tool_results: status.tool_results,
           });
-          store.applyStatus(status);
-          store.setHistory((cur) => ({
+          slice.applyStatus(status);
+          slice.setHistory((cur) => ({
             ...cur,
             total: status.history.total,
             first_seq: cur.first_seq || status.history.first_seq,
             last_seq: Math.max(cur.last_seq, status.history.last_seq),
           }));
-          store.setCanResume(status.can_resume);
-          store.setApproval(status.pending_approval ?? null);
-          if (status.pending_approval) store.markAwaiting(status.pending_approval.id);
+          slice.setCanResume(status.can_resume);
+          slice.setApproval(status.pending_approval ?? null);
+          if (status.pending_approval) slice.markAwaiting(status.pending_approval.id);
           if (status.status !== "running") {
-            store.setRemoteRunning(false);
-            store.setStopping(false);
-            store.setBanner(null);
+            slice.setRemoteRunning(false);
+            slice.setStopping(false);
+            slice.setBanner(null);
             void store.refreshSessions();
-            void store.syncActiveSession(id);
+            void slice.syncFromServer();
           }
         })
         .catch(() => {});
