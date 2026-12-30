@@ -4,7 +4,10 @@
  *  按钮排在卡片底部一行(左📎、右发送),文本框随内容自动增高(最高 MAX_TEXTAREA_HEIGHT)。
  *
  *  焦点:一轮回答结束时(`busy` 由 true 变 false)自动把焦点还给文本框,好接着打下一句;
- *  但如果用户此刻正在别的地方打字(比如侧栏配置输入框),就不抢他的焦点。 */
+ *  但如果用户此刻正在别的地方打字(比如侧栏配置输入框),就不抢他的焦点。
+ *
+ *  `remoteRunning`(这个会话在后台跑、界面靠轮询看结果)时按钮也显示「停止」:
+ *  多会话并行之后,用户随时可能切到一个后台运行的会话上,不给停止就只能干等。 */
 
 import { useEffect, useRef } from "react";
 import type { ClipboardEvent, DragEvent, ReactNode } from "react";
@@ -132,7 +135,7 @@ export function Composer(props: Props) {
           <span className="composer-hint">
             {busy ? "生成中…" : "Enter 发送 · Shift+Enter 换行"}
           </span>
-          {props.streaming ? (
+          {props.streaming || props.remoteRunning ? (
             <button className="stop-btn" onClick={props.onStop} disabled={props.stopping}>
               {props.stopping ? "正在停止…" : "■ 停止"}
             </button>

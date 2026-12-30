@@ -162,7 +162,7 @@ function SessionItem(props: {
     <div
       className={`session-item ${active ? "active" : ""} ${running ? "running" : ""}`}
       onClick={() => props.onOpen(session.session_id)}
-      title={title}
+      title={running ? `${title}\n正在运行，点开看实时进度（多个会话可以同时跑）` : title}
       aria-current={active ? "true" : undefined}
     >
       <div className="session-row">

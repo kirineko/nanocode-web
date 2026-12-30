@@ -1,13 +1,18 @@
 """会话运行相关接口:发消息、停止、恢复、压缩、人工审批。"""
 
-import queue
 import threading
 
 from fastapi import APIRouter
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from graphcode import storage
-from graphcode.api.runtime import SESSIONS, SESSIONS_LOCK, Session, get_session
+from graphcode.api.runtime import (
+    SESSIONS,
+    SESSIONS_LOCK,
+    EventQueue,
+    Session,
+    get_session,
+)
 from graphcode.api.schemas import (
     ApproveRequest,
     ChatRequest,
@@ -27,7 +32,7 @@ router = APIRouter()
 # -------------------------------------------------------- 启动 worker 的公共流程
 def spawn_worker_locked(
     session: Session,
-    events: queue.Queue,
+    events: EventQueue,
     user_message: str | None,
     message: str | None = None,
     compact_request: dict | None = None,
@@ -71,7 +76,7 @@ def start_run(
     """
     if not session.lock.acquire(blocking=False):
         return conflict_response()
-    events: queue.Queue = queue.Queue()
+    events: EventQueue = EventQueue()
     try:
         if precondition is not None:
             problem = precondition()
@@ -115,7 +120,7 @@ def chat(req: ChatRequest):
 
     if not session.lock.acquire(blocking=False):
         return conflict_response()
-    events: queue.Queue = queue.Queue()
+    events: EventQueue = EventQueue()
     try:
         # 人工审批开关 / 思考强度 / 工作区:请求里带了就以它为准,没有就沿用会话当前值
         if req.approval_required is not None:

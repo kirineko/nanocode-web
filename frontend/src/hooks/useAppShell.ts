@@ -104,6 +104,7 @@ export function useAppShell(store: ChatStore) {
           if (status.pending_approval) store.markAwaiting(status.pending_approval.id);
           if (status.status !== "running") {
             store.setRemoteRunning(false);
+            store.setStopping(false);
             store.setBanner(null);
             void store.refreshSessions();
             void store.syncActiveSession(id);
@@ -119,13 +120,15 @@ export function useAppShell(store: ChatStore) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [store.remoteRunning, store.sessionId]);
 
-  // 侧栏里有后台运行的会话时,定时刷新列表状态
+  // 侧栏里有正在运行的会话时,定时刷新列表状态。
+  // 不再用 `store.streaming` 挡掉:多会话并行之后,前台正在流式接收的这个会话在跑,
+  // 后台另外还有会话也在跑/跑完 —— 侧栏的运行圆点得跟着变。
   useEffect(() => {
-    if (store.streaming || !store.sessions.some((s) => s.status === "running")) return;
+    if (!store.sessions.some((s) => s.status === "running")) return;
     const timer = window.setInterval(() => void store.refreshSessions(), 2500);
     return () => window.clearInterval(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [store.sessions, store.streaming]);
+  }, [store.sessions]);
 
   /** 默认工作区(后端启动目录):会话没存工作区时用它 */
   const defaultWorkspace = health?.cwd ?? "";

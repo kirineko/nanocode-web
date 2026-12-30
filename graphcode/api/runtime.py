@@ -1,8 +1,10 @@
 """API 层的运行时状态:进程内 Session 对象表、会话工作区、图配置。"""
 
+import queue
 import threading
 import uuid
 from dataclasses import dataclass, field
+from typing import Any
 
 from langchain_core.runnables import RunnableConfig
 
@@ -31,6 +33,23 @@ class Session:
     reasoning_effort: str = storage.DEFAULT_REASONING_EFFORT
     # 工作区(绝对路径;空串 = 用默认工作区),每次运行开始时设置
     workspace: str = ""
+
+
+class EventQueue(queue.Queue):
+    """worker → 前端的事件队列(无界)。
+
+    前端可能中途断开(切到另一个会话、关标签页),这时 worker 还会把这次运行跑完 ——
+    没人读的队列如果不收手,每轮几万个 token chunk 会一直堆着(实测一次长回答约 3 万个
+    事件)。所以流式生成器被关闭时置 `abandoned`,之后 `put` 全部丢弃:前端再连上是走
+    「轮询 /status + 按 seq 取新消息」那条路,不依赖这些事件。
+    """
+
+    abandoned: bool = False
+
+    def put(self, item: Any, block: bool = True, timeout: float | None = None) -> None:
+        if self.abandoned:
+            return
+        super().put(item, block, timeout)
 
 
 # 仅在当前进程内有效;重启后按 session_id 重新创建,历史由 checkpoint 提供

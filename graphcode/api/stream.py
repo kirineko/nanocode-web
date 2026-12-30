@@ -5,12 +5,12 @@ import queue
 
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from graphcode.api.runtime import SHUTDOWN, session_workspace
+from graphcode.api.runtime import SHUTDOWN, EventQueue, session_workspace
 from graphcode.settings import DEFAULT_CWD, MODEL
 
 
 def stream_response(
-    session_id: str, events: queue.Queue, workspace: str | None = None
+    session_id: str, events: EventQueue, workspace: str | None = None
 ) -> StreamingResponse:
     """把队列里的事件按 NDJSON 逐行推给前端(首行固定是 meta)。"""
 
@@ -23,15 +23,21 @@ def stream_response(
             "cwd": workspace if workspace is not None else session_workspace(session_id),
         }
         yield json.dumps(meta, ensure_ascii=False) + "\n"
-        # 带超时地取事件:服务退出时能及时结束生成器,让这条响应关闭
-        while not SHUTDOWN.is_set():
-            try:
-                event = events.get(timeout=0.2)
-            except queue.Empty:
-                continue
-            if event is None:
-                break
-            yield json.dumps(event, ensure_ascii=False) + "\n"
+        try:
+            # 带超时地取事件:服务退出时能及时结束生成器,让这条响应关闭
+            while not SHUTDOWN.is_set():
+                try:
+                    event = events.get(timeout=0.2)
+                except queue.Empty:
+                    continue
+                if event is None:
+                    break
+                yield json.dumps(event, ensure_ascii=False) + "\n"
+        finally:
+            # 走到这里有两种情况:worker 收尾发了 None(此时队列已经没用了),
+            # 或者前端断开被生成器关闭(切会话 / 关标签页)。两种都该停止堆积事件:
+            # 断开时 worker 还在跑,不收手队列会一直涨。见 runtime.EventQueue。
+            events.abandoned = True
 
     return StreamingResponse(stream(), media_type="application/x-ndjson")
 
