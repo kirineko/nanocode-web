@@ -37,41 +37,36 @@ body {
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 12px;
+  gap: 10px;
+  padding: 12px 10px 10px;
   background: var(--panel);
   border-right: 1px solid var(--border);
   overflow: hidden;
 }
 
-/* 侧栏顶部:工作区选择器 + 新会话(合成一块) */
-.workspace-block {
+/* 侧栏顶部:工作区选择器 + 新会话 */
+.sidebar-head {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 6px;
   flex-shrink: 0;
-  padding-bottom: 6px;
-  border-bottom: 1px solid var(--border);
 }
 
 .workspace-pick {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   background: var(--bg);
   color: var(--text);
   border: 1px solid var(--border);
-  border-radius: 6px;
-  padding: 7px 10px;
+  border-radius: 8px;
+  padding: 8px 10px;
   cursor: pointer;
-  font-size: 13px;
-  font-weight: 600;
   text-align: left;
 }
 
 .workspace-pick:hover:not(:disabled) {
   border-color: var(--accent);
-  color: var(--accent);
 }
 
 .workspace-pick:disabled {
@@ -80,16 +75,38 @@ body {
 }
 
 .workspace-pick-icon {
-  font-size: 12px;
+  font-size: 14px;
   line-height: 1;
+  flex-shrink: 0;
+}
+
+/* 两行:上面一行小字说明「工作区」,下面是目录名字(所以不抢视觉) */
+.workspace-pick-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.workspace-pick-caption {
+  font-size: 10px;
+  line-height: 1.2;
+  color: var(--muted);
+  letter-spacing: 0.02em;
 }
 
 .workspace-pick-name {
-  flex: 1;
-  min-width: 0;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.25;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.workspace-pick:hover:not(:disabled) .workspace-pick-name {
+  color: var(--accent);
 }
 
 .workspace-pick-arrow {
@@ -98,24 +115,27 @@ body {
   flex-shrink: 0;
 }
 
-/* 新会话:贴在工作区下面的轻量行(不再是厚边框大按钮) */
+/* 新会话:一个明确的主操作(虚线边框 + 悬停变实线/主色) */
 .new-chat-btn {
   display: flex;
   align-items: center;
-  gap: 6px;
+  justify-content: center;
+  gap: 5px;
   background: transparent;
-  border: 1px solid transparent;
-  border-radius: 6px;
-  padding: 6px 10px;
+  border: 1px dashed var(--border);
+  border-radius: 8px;
+  padding: 7px 10px;
   cursor: pointer;
-  font-size: 13px;
-  font-weight: 400;
-  text-align: left;
+  font-size: 12.5px;
+  text-align: center;
   color: var(--muted);
+  transition: border-color 0.12s ease, color 0.12s ease, background 0.12s ease;
 }
 
 .new-chat-btn:hover:not(:disabled) {
-  background: #eaeef2;
+  border-style: solid;
+  border-color: var(--accent);
+  background: var(--bg);
   color: var(--accent);
 }
 
@@ -133,11 +153,13 @@ body {
 .workspace-group {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 2px;
 }
 
 .workspace-group + .workspace-group {
-  margin-top: 6px;
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
 }
 
 .workspace-group-head {
@@ -150,7 +172,7 @@ body {
   border-radius: 6px;
   padding: 5px 6px;
   cursor: pointer;
-  font-size: 11.5px;
+  font-size: 11px;
   color: var(--muted);
   text-align: left;
 }
@@ -173,6 +195,7 @@ body {
   text-overflow: ellipsis;
   white-space: nowrap;
   font-weight: 600;
+  letter-spacing: 0.02em;
 }
 
 .workspace-group.current .group-name {
@@ -184,6 +207,7 @@ body {
   flex-shrink: 0;
   font-size: 10.5px;
   color: var(--muted);
+  font-variant-numeric: tabular-nums;
 }
 
 .group-empty {
@@ -194,24 +218,70 @@ body {
 
 .session-list {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 2px;
+  /* 细滚动条:默认的宽滚动条在 260px 的窄栏里太占地方 */
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--border) 80%, transparent) transparent;
+}
+
+.session-list::-webkit-scrollbar {
+  width: 6px;
+}
+
+.session-list::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--border) 80%, transparent);
+  border-radius: 3px;
+}
+
+.session-list::-webkit-scrollbar-thumb:hover {
+  background: var(--border);
 }
 
 .session-empty {
   color: var(--muted);
-  font-size: 13px;
+  font-size: 12px;
   text-align: center;
-  padding: 16px 0;
+  padding: 28px 8px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
 }
 
+.session-empty-mark {
+  font-size: 20px;
+  opacity: 0.55;
+}
+
+.session-empty-hint {
+  font-size: 11px;
+  color: var(--muted);
+  opacity: 0.8;
+}
+
+/* 会话卡片:左边 2px 竖线是「当前会话」的标记(不占额外高度) */
 .session-item {
+  position: relative;
   border-radius: 6px;
-  padding: 8px 10px;
+  padding: 7px 8px 7px 10px;
   cursor: pointer;
   border: 1px solid transparent;
+  transition: background 0.12s ease;
+}
+
+.session-item::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 6px;
+  bottom: 6px;
+  width: 2px;
+  border-radius: 1px;
+  background: transparent;
 }
 
 .session-item:hover {
@@ -223,48 +293,107 @@ body {
   border-color: var(--border);
 }
 
+.session-item.active::before {
+  background: var(--accent);
+}
+
+.session-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
 .session-title {
+  flex: 1;
+  min-width: 0;
   font-size: 13px;
+  line-height: 1.35;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.session-item.active .session-title {
+  font-weight: 600;
 }
 
 .session-meta {
   display: flex;
   align-items: center;
   gap: 6px;
-  margin-top: 4px;
+  margin-top: 3px;
   font-size: 11px;
   color: var(--muted);
 }
 
-.session-meta .tag {
-  color: var(--red);
+/* 运行中 / 待恢复:小圆点(比文字标签轻,列表扫得快) */
+.session-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--muted);
 }
 
-.session-meta .tag.running {
-  color: var(--accent);
+.session-dot.running {
+  background: var(--accent);
+  animation: session-dot-pulse 1.4s ease-in-out infinite;
+}
+
+.session-dot.stopped {
+  background: #d29922;
+}
+
+@keyframes session-dot-pulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(0.85);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .session-dot.running {
+    animation: none;
+  }
+}
+
+.session-time {
+  font-variant-numeric: tabular-nums;
 }
 
 .session-del {
-  margin-left: auto;
+  flex-shrink: 0;
   background: none;
   border: none;
   color: var(--muted);
   cursor: pointer;
-  font-size: 14px;
+  font-size: 15px;
   line-height: 1;
-  padding: 0 2px;
+  padding: 0 3px;
+  border-radius: 4px;
   visibility: hidden;
 }
 
-.session-item:hover .session-del {
+/* 平时不占视觉;悬停 / 当前会话 / 键盘聚焦时才露出来 */
+.session-item:hover .session-del,
+.session-item.active .session-del,
+.session-del:focus-visible {
   visibility: visible;
 }
 
-.session-del:hover:not(:disabled) {
+.session-item:hover .session-del:hover:not(:disabled) {
   color: var(--red);
+  background: color-mix(in srgb, var(--red) 10%, transparent);
+}
+
+.session-del:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
 }
 
 /* 主区域 */

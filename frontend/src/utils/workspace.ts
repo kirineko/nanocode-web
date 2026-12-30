@@ -44,11 +44,23 @@ export function groupByWorkspace(
     });
 }
 
-/** 会话列表里的时间显示:今天只显示时分,更早显示月日 */
+/** 会话列表里的时间显示:越近越精确,越远越模糊。
+ *
+ *  刚刚 → N 分钟前 → 今天 HH:mm → 昨天 → MM-DD。
+ *  为什么不用「统一显示时刻」:列表里绝大多数会话都是「很久以前」,都显示 HH:mm 反而看不出
+ *  哪个是刚聊过的;而今天之内的会话显示「3 分钟前」也比「12:47」更好判断。
+ */
 export function formatTime(seconds: number): string {
   const date = new Date(seconds * 1000);
-  const sameDay = date.toDateString() === new Date().toDateString();
-  return sameDay
-    ? date.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })
-    : date.toLocaleDateString("zh-CN", { month: "2-digit", day: "2-digit" });
+  const now = new Date();
+  const diffMs = now.getTime() - date.getTime();
+  if (diffMs < 60_000) return "刚刚";
+  if (diffMs < 3_600_000) return `${Math.floor(diffMs / 60_000)} 分钟前`;
+  if (date.toDateString() === now.toDateString()) {
+    return date.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" });
+  }
+  const yesterday = new Date(now);
+  yesterday.setDate(now.getDate() - 1);
+  if (date.toDateString() === yesterday.toDateString()) return "昨天";
+  return date.toLocaleDateString("zh-CN", { month: "2-digit", day: "2-digit" });
 }

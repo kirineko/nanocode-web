@@ -1,4 +1,13 @@
-/** 左侧边栏:工作区入口 + 新会话 + 按工作区归拢的会话列表 + 配置面板。 */
+/** 左侧边栏:工作区入口 + 新会话 + 按工作区归拢的会话列表 + 配置面板。
+ *
+ *  三层结构(从上到下):顶栏操作区(工作区 + 新会话)、可滚动的会话列表、底部配置。
+ *  视觉上的取舍:
+ *    - 会话卡片只有两行:标题 + (时间 · 状态点);点/时间都是 11px 灰字,不抢标题;
+ *    - 当前会话左侧加一条 2px 竖线(比整块描边更轻,也能在长列表里一眼扫到);
+ *    - 「运行中 / 待恢复」用小圆点而不是文字标签:列表要扫得快,文字标签会把行撑乱;
+ *    - 长标题在悬停时有 title 提示(列表宽度只有 260px,截断是必然的);
+ *    - 删除按钮只在悬停/选中/键盘聚焦时出现,平时不占视觉。
+ */
 
 import { ConfigPanel } from "./ConfigPanel";
 import type { ConfigView, SessionMeta } from "../types";
@@ -35,7 +44,7 @@ export function Sidebar(props: Props) {
   return (
     <aside className="sidebar">
       {/* 工作区 + 新会话:当前工作区常驻,完整路径只在悬停时提示 */}
-      <div className="workspace-block">
+      <div className="sidebar-head">
         <button
           className="workspace-pick"
           onClick={onOpenWorkspace}
@@ -43,8 +52,11 @@ export function Sidebar(props: Props) {
           title={`工作区: ${currentWorkspace}\n点击切换工作区`}
         >
           <span className="workspace-pick-icon">📁</span>
-          <span className="workspace-pick-name">
-            {currentWorkspace ? workspaceLabel(currentWorkspace) : "默认工作区"}
+          <span className="workspace-pick-text">
+            <span className="workspace-pick-caption">工作区</span>
+            <span className="workspace-pick-name">
+              {currentWorkspace ? workspaceLabel(currentWorkspace) : "默认工作区"}
+            </span>
           </span>
           <span className="workspace-pick-arrow">▾</span>
         </button>
@@ -53,12 +65,19 @@ export function Sidebar(props: Props) {
           onClick={onNewSession}
           title="在当前工作区里新建会话"
         >
-          <span className="new-chat-plus">＋</span> 新会话
+          <span className="new-chat-plus">＋</span>
+          <span>新会话</span>
         </button>
       </div>
 
       <div className="session-list">
-        {sessionsCount === 0 && <div className="session-empty">暂无历史会话</div>}
+        {sessionsCount === 0 && (
+          <div className="session-empty">
+            <span className="session-empty-mark">🗒</span>
+            <span>还没有会话</span>
+            <span className="session-empty-hint">在上面点「新会话」开始</span>
+          </div>
+        )}
         {groups.map((group) => (
           <SessionGroup
             key={group.path}
@@ -99,7 +118,7 @@ type GroupProps = {
 function SessionGroup(props: GroupProps) {
   const { group, isCurrent, collapsed, sessionId, streaming } = props;
   return (
-    <div className={`workspace-group ${isCurrent ? "current" : ""}`}>
+    <section className={`workspace-group ${isCurrent ? "current" : ""}`}>
       <button
         className="workspace-group-head"
         onClick={props.onToggle}
@@ -123,11 +142,11 @@ function SessionGroup(props: GroupProps) {
             onRemove={props.onRemove}
           />
         ))}
-    </div>
+    </section>
   );
 }
 
-/** 会话列表里的一项:标题 + 时间/状态标签 + 删除按钮 */
+/** 会话列表里的一项:标题 + 时间/状态点 + 删除按钮 */
 function SessionItem(props: {
   session: SessionMeta;
   active: boolean;
@@ -136,19 +155,22 @@ function SessionItem(props: {
   onRemove: (id: string) => void;
 }) {
   const { session, active, streaming } = props;
+  const title = session.title || "新会话";
+  const running = session.status === "running";
+  const stopped = session.status === "stopped";
   return (
     <div
-      className={`session-item ${active ? "active" : ""}`}
+      className={`session-item ${active ? "active" : ""} ${running ? "running" : ""}`}
       onClick={() => props.onOpen(session.session_id)}
+      title={title}
+      aria-current={active ? "true" : undefined}
     >
-      <div className="session-title">{session.title || "新会话"}</div>
-      <div className="session-meta">
-        <span>{formatTime(session.updated_at)}</span>
-        {session.status === "running" && <span className="tag running">运行中</span>}
-        {session.status === "stopped" && <span className="tag">待恢复</span>}
+      <div className="session-row">
+        <span className="session-title">{title}</span>
         <button
           className="session-del"
           title="删除会话"
+          aria-label={`删除会话:${title}`}
           onClick={(e) => {
             e.stopPropagation();
             props.onRemove(session.session_id);
@@ -157,6 +179,11 @@ function SessionItem(props: {
         >
           ×
         </button>
+      </div>
+      <div className="session-meta">
+        {running && <span className="session-dot running" title="正在运行" />}
+        {stopped && <span className="session-dot stopped" title="有挂起任务，可继续运行" />}
+        <span className="session-time">{formatTime(session.updated_at)}</span>
       </div>
     </div>
   );
