@@ -80,6 +80,7 @@ graphcode/storage/ (SQLite)
 | `compaction` | 压缩完成(压缩/保留条数、前后 token) |
 | `approval_request` | `bash`/`write`/`edit` 等待人工审批(`id` = tool_call_id、`name`、`args`) |
 | `stopped` | 本轮因用户暂停而挂起(`resumable=true` 表示可点「继续运行」恢复) |
+| `title` | 模型给这个会话起好标题了(`session_id`、`title`),前端直接改侧栏那一行 |
 | `error` / `done` | 错误提示 / 本轮结束 |
 
 `tool_start` 的去重(`api/worker.py: emit_tool_starts`):
@@ -421,6 +422,7 @@ worker 还要从它读出 reasoning 写进**界面历史流水**)。为什么放
 | `POST /api/workspace` | 切换会话的工作区(`{"session_id","workspace"}`,空串 = 默认工作区),下一轮生效 |
 | `GET /api/fs/dirs?path=` | 列出某目录下的子目录(给前端的「选择工作区」用),返回 `path` / `parent` / `dirs` |
 | `DELETE /api/sessions/{id}` | 删除会话,同时清掉其 checkpoint 状态与界面历史流水(运行中会先取消并等待 worker 收尾,避免记录复活) |
+| `POST /api/suggest` | 输入框的幽灵补全(`{"session_id","draft"}` → `{"suggestion"}`;失败/超时/太短一律返回空串) |
 
 ## 工作区
 
@@ -537,6 +539,80 @@ worker 还要从它读出 reasoning 写进**界面历史流水**)。为什么放
   历史里的思维链存在 `AIMessage.additional_kwargs.reasoning_content`,
   `GET /api/sessions/{id}` 会还原成 `{"kind":"reasoning","text":...}`;
 - 思考模式不支持 `temperature` 等采样参数(DeepSeek 侧会忽略,不会报错)。
+
+## AI 辅助(自动命名标题 + 输入框幽灵补全)
+
+两个都用**非思考的小模型调用**(`agent/llm.py: aux_model`)—— 不绑 tools、关思考、独立
+`max_tokens` + `timeout`。为什么另起一个函数而不是复用主模型的三样差异:
+
+- **不绑 tools**:工具 schema 占 1668 token,标题和补全这种几十字的活儿用不上;
+- **关思考**(`settings.AUX_REASONING_EFFORT = "none"`):实测同一句「17*23=?」,思考开着
+  `prompt_tokens=43 / completion_tokens=20`(其中 `reasoning_tokens=18`),关掉后是 `17 / 1`
+  —— 连请求都变短了(思考模式会额外塞一段格式要求)。顺便确认了输入区那个「思考:关」
+  选项是真的有效(`reasoning_effort="none"` 与文档里的 `{"thinking":{"type":"disabled"}}`
+  实测等价,都是 `reasoning_tokens=0`);
+- **独立上限**:补全绝不能长篇,也不能拖住输入框。
+
+两者都**不计入 `session_usage`** 的缓存命中率统计:它们的前缀和主请求完全不同(没绑 tools、
+system 也不一样),记进去只会把界面上那个 99% 拉下来,那不是缓存失效。
+
+配置面板(侧栏底部 ⚙)里各有一个开关,存在 localStorage,默认都开。
+
+### 自动命名会话标题
+
+建会话时 `touch_session` 就把标题设成首条用户消息的截断版(`derive_title`,`TITLE_MAX=60`),
+列表里立刻有字;第一轮跑起来后再用模型压成短标题(`AUTO_TITLE_MAX_CHARS=20`)替换:
+
+- **触发在 `api/worker.py: start_title_task`**:只在 `title == derive_title(user_message)` 时做
+  —— 用户手动改过名、已经命名过、或者这根本不是首轮(`/api/resume` 的 `user_message=None`)
+  都不动;
+- **另起线程,和本轮生成并行**:命名要发一次模型请求(实测 0.4~0.9s),同步做会给首屏回答
+  凭空加近一秒;并行跑的话答案还没吐完标题就已经回来了。收尾
+  `join(timeout=AUTO_TITLE_JOIN_TIMEOUT=2.0)`,超时就先发 `done`(标题下次刷新列表时出现);
+- 标题写好立刻广播 `{"type":"title","session_id","title"}`,前端 `useChatRun` 收到就直接改
+  `store.sessions` 里的那一行(不用等列表刷新);
+- `storage.set_title` **不动 `updated_at`**:那列是侧栏的排序键,改它会让列表在回答还没结束
+  时就跳一下;
+- 模型输出要洗(`naming.clean_title`):只取第一行、去引号、去「标题:/Title:」前缀、压空白、
+  超长截断 + `…`;命名失败/超时一律静默(保留截断标题,不弹 banner);
+- 开关:前端配置面板的勾选框 → `POST /api/chat` 的 `auto_title` → `Session.auto_title`
+  (不落库,每次请求都带)。
+
+### 输入框幽灵补全
+
+打字停顿后,把最近几轮对话 + 已经打的草稿发给模型,让它续写接下来该说的话,以灰字紧接在
+输入框内容后面(Tab / 光标在末尾按 `→` 接受,Esc 忽略)。
+
+**提示词的形状是刻意排的**(`agent/suggest.py`):**稳定前缀在前、每次变化的草稿在最后**
+
+```
+[SystemMessage: 固定指令 + 最近几轮对话]   ← 同一轮里每次都一样(命中前缀缓存,0.02 元/M)
+[HumanMessage: 用户已经打的字 + 「接着写」]  ← 每次都不一样(未命中价,1 元/M)
+```
+
+DeepSeek 的缓存按前缀匹配(见「DeepSeek 前缀缓存」),这样连打几个停顿只付「草稿那一小段」
+的未命中价:离线拿真实会话估过,上下文 ≈415 tokens、草稿 ≈10 tokens,命中后每次约 0.00013 元,
+最坏全未命中约 0.00055 元。上下文只送 human/ai 的**正文**(工具结果对「下一句想说什么」毫无
+帮助,而一个 grep 的结果就几千 token),用 `history.page(turns=SUGGEST_CONTEXT_TURNS=3)` 取
+最近 3 个提问,每条截 `SUGGEST_CONTEXT_CHARS=800`。
+
+- **`POST /api/suggest`**(`api/routes_aux.py`)刻意不拿 `session.lock`、不写任何东西:
+  这只是打字停顿时的一个建议,不能挡住正在跑的那一轮;失败/超时/草稿太短
+  (`SUGGEST_MIN_DRAFT=3`)/会话不存在一律返回空串,不报错;
+- 模型输出要洗(`suggest.clean_suggestion`):只取第一行、去引号、**剥掉模型复述的草稿前缀**、
+  截到 `SUGGEST_MAX_CHARS=60`(再长就是开始编答案了);
+- **前端(`hooks/useSuggestions.ts`)**:防抖 `SUGGEST_DEBOUNCE_MS=600`(一直打字时一个请求都
+  不发);切会话 / 发送 / 开始生成 / 草稿变了都立刻作废(响应回来时校验 `slice.input === draft`,
+  对不上就丢);`store.slice()` 钉住发起时的会话,响应写回它自己的桶(同屏多路流);
+  Esc 关掉的草稿记进 `dismissedRef`,同一个草稿不再问(接受之后也一样,等用户继续打字再问);
+  输入法组合中(`compositionstart/end`)跳过,免得拿拼音去问模型;
+- **显示(`components/Composer.tsx`)**:textarea 没法只给后半截上灰色,所以叠一个「镜像层」
+  `.composer-ghost` —— 已输入的文本透明(还是由 textarea 自己显示)、补全那段是灰字,字体 /
+  行高 / 内边距和 textarea 完全一致。踩过的坑:textarea 默认是 `inline-block`,底部有约 5px
+  的基线空隙,镜像层就比它高 5px(实测 26px vs 31px)—— 给它 `display: block` 之后两个盒子
+  四个边完全重合;文本超过 `MAX_TEXTAREA_HEIGHT` 后 textarea 内部滚动,镜像层要跟着同步
+  `scrollTop`;
+- 开关:配置面板的勾选框,关掉后前端根本不请求 `/api/suggest`。
 
 ## 上下文管理
 
@@ -749,7 +825,8 @@ DeepSeek API Key 有两种来源,**本地保存的优先,其次环境变量**:
 
 面板本身只有一行(⚙ 配置 · 状态圆点 · 已配置/环境变量/未配置),展开后是一个密码输入框 +
 「保存」和一个文字链接「检测环境变量」,不再铺开接口地址、完整文件路径等说明(路径放在按钮
-的悬停提示里)。
+的悬停提示里)。展开后下面还有两个 **AI 辅助开关**(输入框补全 / 自动命名会话标题,默认都开,
+存在 localStorage,见「AI 辅助」一节)。
 
 未配置 key 时:顶栏会显示红色「⚠ 缺少 API Key」按钮(点它展开配置面板),发消息时
 后端返回明确错误「未配置 DeepSeek API Key」;`web_search`/`web_fetch` 也复用同一个 key。
