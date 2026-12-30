@@ -288,7 +288,9 @@ body {
   border-bottom: 1px solid var(--border);
 }
 
-/* 左侧标题可压缩(min-width: 0 才能让里面的 badge 省略号生效),右侧占用条不换行 */
+/* 左侧标题可压缩(min-width: 0 才能让里面的 badge 省略号生效),右侧占用条不换行。
+   overflow: hidden 是必需的:右侧太宽时本块会被压成 0 宽,若 overflow 可见,
+   里面的品牌 logo 会溢出来压在右侧按钮上(窄窗口下就是这样重叠的) */
 .header-title {
   font-weight: 600;
   display: flex;
@@ -297,6 +299,7 @@ body {
   min-width: 0;
   flex: 1 1 auto;
   white-space: nowrap;
+  overflow: hidden;
 }
 
 .brand {
@@ -374,6 +377,71 @@ body {
   align-items: center;
   flex: 0 0 auto;
   gap: 6px;
+}
+
+/* DeepSeek 前缀缓存命中率:四档指示灯(99%+ / 97%+ / 90%+ / 90% 以下)。
+   命中 0.02 元/M、未命中 1 元/M,差 50 倍 —— 99% 与 90% 的花费差了近 5 倍,所以分档看 */
+.context-cache {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: 0 0 auto;
+  white-space: nowrap;
+  font-size: 11px;
+  line-height: 1;
+  color: var(--muted);
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 3px 7px;
+  cursor: default;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 圆点:哪一档一目了然(颜色 + 光晕) */
+.cache-led {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: 0 0 auto;
+  background: var(--muted);
+}
+
+/* 99% 以上:绿 + 柔光 */
+.context-cache.t99 {
+  color: var(--green);
+  border-color: color-mix(in srgb, var(--green) 45%, var(--border));
+}
+.context-cache.t99 .cache-led {
+  background: var(--green);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--green) 22%, transparent);
+}
+
+/* 97% ~ 99%:黄绿 */
+.context-cache.t97 {
+  color: #4d7c0f;
+  border-color: color-mix(in srgb, #4d7c0f 40%, var(--border));
+}
+.context-cache.t97 .cache-led {
+  background: #65a30d;
+}
+
+/* 90% ~ 97%:琥珀 */
+.context-cache.t90 {
+  color: #9a6700;
+  border-color: color-mix(in srgb, #d29922 50%, var(--border));
+}
+.context-cache.t90 .cache-led {
+  background: #d29922;
+}
+
+/* 90% 以下:红 */
+.context-cache.low {
+  color: var(--red);
+  border-color: color-mix(in srgb, var(--red) 45%, var(--border));
+}
+.context-cache.low .cache-led {
+  background: var(--red);
 }
 
 .context-meter {
@@ -460,7 +528,7 @@ body {
   border-color: var(--accent);
 }
 
-/* 顶栏右侧:占用条 + 人工审批开关,整组不参与压缩、不换行 */
+/* 顶栏右侧:占用条 + 缓存灯 + 服务 + 界面模式,整组不参与压缩、不换行 */
 .header-right {
   display: flex;
   align-items: center;
@@ -468,7 +536,7 @@ body {
   flex: 0 0 auto;
 }
 
-/* 人工审批开关(顶栏):与 .context-btn 一致的胶囊样式 */
+/* 人工审批开关(输入区工具条):与 .context-btn 一致的胶囊样式 */
 .approval-toggle {
   display: inline-flex;
   align-items: center;
@@ -564,7 +632,7 @@ body {
   background: rgba(9, 105, 218, 0.08);
 }
 
-/* 思考强度选择(顶栏):与 .context-btn / .approval-toggle 同款胶囊 */
+/* 思考强度选择(输入区工具条):与 .context-btn / .approval-toggle 同款胶囊 */
 .effort-select {
   display: inline-flex;
   align-items: center;
@@ -606,62 +674,190 @@ body {
   opacity: 0.5;
 }
 
-/* 摘要面板:定位在顶栏下方,浮在消息区之上 */
+/* 摘要面板:浮在消息区之上(挂在输入区工具条上,所以是向上弹) */
 .summary-panel {
   position: absolute;
   top: calc(100% + 8px);
   right: 0;
-  width: min(560px, 80vw);
-  max-height: 420px;
+  width: min(680px, 88vw);
+  max-height: min(60vh, 560px);
   display: flex;
   flex-direction: column;
   background: var(--bg);
   border: 1px solid var(--border);
-  border-radius: 10px;
-  box-shadow: 0 6px 24px rgba(31, 35, 40, 0.12);
+  border-radius: 12px;
+  box-shadow: 0 10px 34px rgba(31, 35, 40, 0.16);
   z-index: 20;
   overflow: hidden;
+}
+
+/* 挂在输入区(页面底部)时向上弹,不然会掉到窗口外面。
+   右对齐到「摘要 / 压缩」按钮那一组:面板宽 680px,从按钮往左展开,不会冲出窗口右边 */
+.summary-panel.up {
+  top: auto;
+  bottom: calc(100% + 8px);
+  left: auto;
+  right: 0;
 }
 
 .summary-head {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 8px 12px;
+  padding: 9px 10px 9px 14px;
   border-bottom: 1px solid var(--border);
-  font-size: 12px;
-  font-weight: 600;
   background: var(--panel);
+  flex: 0 0 auto;
 }
 
-.summary-meta {
-  font-weight: 400;
+.summary-title {
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+/* 压缩信息做成小胶囊:一眼看清「什么时候压的 / 压了多少 / token 前后」 */
+.summary-chips {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.summary-chip {
+  font-size: 11px;
+  line-height: 1;
   color: var(--muted);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 3px 7px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.summary-chip.muted {
+  color: color-mix(in srgb, var(--muted) 75%, transparent);
+}
+
+.summary-action {
+  margin-left: auto;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1;
+  border-radius: 10px;
+  padding: 4px 9px;
+  cursor: pointer;
+  white-space: nowrap;
+  flex: 0 0 auto;
+}
+
+.summary-action:hover {
+  color: var(--accent);
+  border-color: var(--accent);
 }
 
 .summary-close {
-  margin-left: auto;
   border: none;
   background: none;
   color: var(--muted);
-  font-size: 16px;
+  font-size: 18px;
   line-height: 1;
   cursor: pointer;
+  padding: 0 2px;
+  flex: 0 0 auto;
 }
 
 .summary-close:hover {
   color: var(--text);
 }
 
+/* 正文:Markdown 子集排版(不是 <pre> 原文了) */
 .summary-body {
-  margin: 0;
-  padding: 12px;
+  padding: 6px 16px 16px;
   overflow-y: auto;
-  font-family: inherit;
-  font-size: 12px;
-  line-height: 1.6;
-  white-space: pre-wrap;
+  font-size: 13px;
+  line-height: 1.7;
   word-break: break-word;
+  scrollbar-gutter: stable;
+}
+
+.summary-heading {
+  margin: 14px 0 6px;
+  font-weight: 700;
+  letter-spacing: 0.2px;
+  padding-left: 8px;
+  border-left: 3px solid color-mix(in srgb, var(--accent) 55%, transparent);
+}
+
+.summary-heading.level2 {
+  font-size: 12px;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+
+.summary-heading.level3 {
+  font-size: 12px;
+  color: var(--text);
+}
+
+.summary-body > .summary-heading:first-child {
+  margin-top: 10px;
+}
+
+.summary-paragraph {
+  margin: 6px 0;
+}
+
+.summary-list {
+  margin: 6px 0;
+  padding-left: 4px;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.summary-list li {
+  display: flex;
+  gap: 6px;
+}
+
+/* 无序列表的小圆点(有序列表自己带序号,不画点) */
+.summary-list:not(.ordered) li::before {
+  content: "•";
+  color: var(--muted);
+  flex: 0 0 auto;
+  line-height: 1.7;
+}
+
+.summary-marker {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  flex: 0 0 auto;
+}
+
+.summary-body code {
+  font-family:
+    ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+  font-size: 0.9em;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 0 4px;
+  word-break: break-all;
+}
+
+.summary-body strong {
+  font-weight: 650;
+}
+
+.summary-empty {
+  color: var(--muted);
+  margin: 16px 0;
 }
 
 /* 消息区 */
@@ -1194,33 +1390,94 @@ body {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 12px 16px;
+  padding: 10px 16px 12px;
   border-top: 1px solid var(--border);
-}
-
-.composer-main {
-  display: flex;
-  gap: 10px;
-}
-
-.composer textarea {
-  flex: 1;
-  resize: none;
   background: var(--bg);
-  color: var(--text);
+}
+
+/* 输入卡片:文本框 + 底部一行按钮,作为一个整体发亮(聚焦时描蓝边 + 一圈微光) */
+.composer-box {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  background: var(--bg);
   border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 10px 12px;
+  border-radius: 12px;
+  padding: 8px 8px 6px 12px;
+  transition:
+    border-color 0.12s ease,
+    box-shadow 0.12s ease;
+}
+
+.composer-box:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent);
+}
+
+/* 正在生成(输入框被禁用):卡片灰一点,提示现在不能输入 */
+.composer-box.busy {
+  background: var(--panel);
+}
+
+.composer-box textarea {
+  width: 100%;
+  resize: none;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--text);
+  padding: 2px 0;
   font: inherit;
   font-size: 14px;
+  line-height: 1.55;
+  max-height: 220px;
+  overflow-y: auto;
 }
 
-.composer textarea:focus {
-  outline: none;
-  border-color: var(--accent);
+.composer-box textarea::placeholder {
+  color: color-mix(in srgb, var(--muted) 80%, transparent);
 }
 
-/* 待发送的图片附件(输入区上方) */
+.composer-box textarea:disabled {
+  cursor: not-allowed;
+}
+
+/* 卡片底部一行:📎 | 提示文字 | 发送按钮 */
+.composer-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.composer-hint {
+  flex: 1 1 auto;
+  font-size: 11px;
+  color: color-mix(in srgb, var(--muted) 80%, transparent);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 输入区工具条:会话级设置与操作(人工审批 / 思考强度 / 压缩 / 摘要)。
+   这些原先挤在顶栏里,顶栏放不下会互相压住,挪到这里与输入区一起看更顺 */
+.session-tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-height: 24px;
+}
+
+/* 右侧(摘要 / 压缩)推到最右边,和左边的开关拉开距离 */
+.session-tools-right {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+/* 待发送的图片附件(输入卡片上方) */
 .attachments {
   display: flex;
   gap: 8px;
@@ -1269,49 +1526,59 @@ body {
   cursor: not-allowed;
 }
 
-.attach-btn {
-  background: var(--panel);
+/* 卡片里的图标按钮(📎):比胶囊按钮矮一点,和发送按钮等高 */
+.composer-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 28px;
+  background: transparent;
   color: var(--muted);
-  border: 1px solid var(--border);
+  border: 1px solid transparent;
   border-radius: 8px;
-  padding: 0 12px;
   cursor: pointer;
-  font-size: 15px;
+  font-size: 14px;
   line-height: 1;
 }
 
-.attach-btn:hover:not(:disabled) {
-  border-color: var(--accent);
+.composer-icon-btn:hover:not(:disabled) {
+  background: var(--panel);
+  border-color: var(--border);
 }
 
-.attach-btn:disabled {
-  opacity: 0.5;
+.composer-icon-btn:disabled {
+  opacity: 0.4;
   cursor: not-allowed;
+}
+
+.send-btn,
+.stop-btn {
+  flex: 0 0 auto;
+  height: 28px;
+  border: none;
+  border-radius: 8px;
+  padding: 0 16px;
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
 }
 
 .send-btn {
   background: var(--accent);
   color: #fff;
-  border: none;
-  border-radius: 8px;
-  padding: 0 20px;
-  cursor: pointer;
-  font-size: 14px;
 }
 
 .send-btn:disabled {
-  opacity: 0.5;
+  background: color-mix(in srgb, var(--accent) 45%, var(--border));
   cursor: not-allowed;
 }
 
 .stop-btn {
   background: var(--red);
   color: #fff;
-  border: none;
-  border-radius: 8px;
-  padding: 0 20px;
-  cursor: pointer;
-  font-size: 14px;
 }
 
 .stop-btn:hover {

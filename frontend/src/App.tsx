@@ -8,6 +8,7 @@ import { Composer } from "./components/Composer";
 import { HeaderBar } from "./components/HeaderBar";
 import { Sidebar } from "./components/Sidebar";
 import { JobsDrawer } from "./components/JobsDrawer";
+import { SessionTools } from "./components/SessionTools";
 import { WorkspacePicker } from "./components/WorkspacePicker";
 import { useAppShell } from "./hooks/useAppShell";
 import { useAttachments } from "./hooks/useAttachments";
@@ -35,7 +36,6 @@ export default function App() {
   // 后台任务(服务)抽屉:开关 + 角标计数(总数/运行中)
   const [showJobs, setShowJobs] = useState(false);
   const [jobCounts, setJobCounts] = useState({ total: 0, running: 0 });
-  const [showSummary, setShowSummary] = useState(false);
 
   // 侧栏的会话按工作区归拢(当前工作区排最前)
   const groups = useMemo(
@@ -75,19 +75,7 @@ export default function App() {
           onToggleJobs={() => setShowJobs((v) => !v)}
           sessionId={store.sessionId}
           context={store.context}
-          compacting={store.compacting}
-          compaction={store.compaction}
-          summary={store.summary}
-          showSummary={showSummary}
-          onToggleSummary={() => setShowSummary((v) => !v)}
-          onCompact={() => void control.compact()}
-          compactDisabled={store.streaming || store.remoteRunning}
-          approvalRequired={store.approvalRequired}
-          onToggleApproval={() => void sessions.toggleApproval()}
-          approvalPending={store.approval !== null}
-          reasoningEffort={store.reasoningEffort}
-          onChangeReasoning={(next) => void sessions.changeReasoning(next)}
-          remoteRunning={store.remoteRunning}
+          usage={store.usage}
           compactMode={shell.compactMode}
           onToggleCompactMode={() => shell.setCompactMode((value) => !value)}
         />
@@ -123,6 +111,22 @@ export default function App() {
           onRemoveImage={attachments.removeImage}
           onSend={() => void send()}
           onStop={() => void control.stop()}
+          tools={
+            <SessionTools
+              sessionId={store.sessionId}
+              approvalRequired={store.approvalRequired}
+              onToggleApproval={() => void sessions.toggleApproval()}
+              approvalPending={store.approval !== null}
+              reasoningEffort={store.reasoningEffort}
+              onChangeReasoning={(next) => void sessions.changeReasoning(next)}
+              remoteRunning={store.remoteRunning}
+              compacting={store.compacting}
+              compaction={store.compaction}
+              summary={store.summary}
+              onCompact={() => void control.compact()}
+              compactDisabled={store.streaming || store.remoteRunning}
+            />
+          }
         />
       </div>
 

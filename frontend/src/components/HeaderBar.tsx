@@ -1,8 +1,10 @@
-/** 顶栏:品牌、缺 Key 提示、服务抽屉按钮、上下文条、审批开关、思考强度、界面模式。 */
+/** 顶栏:只放「看一眼就知道状态」的东西 ——
+ *  品牌、缺 Key 提示、上下文占用条(含缓存灯)、服务抽屉、界面模式。
+ *  会话级设置(人工审批 / 思考强度 / 压缩 / 摘要)在输入区工具条 SessionTools 里。 */
 
 import { ContextBar } from "./ContextBar";
-import { EFFORT_HINTS, EFFORT_LABELS, PROCESS_LABEL_DONE } from "../constants";
-import type { CompactionInfo, ConfigView, ContextUsage, ReasoningEffort } from "../types";
+import { PROCESS_LABEL_DONE } from "../constants";
+import type { ConfigView, ContextUsage, SessionUsage } from "../types";
 
 type Props = {
   config: ConfigView | null;
@@ -11,26 +13,15 @@ type Props = {
   onToggleJobs: () => void;
   sessionId: string;
   context: ContextUsage | null;
-  compacting: boolean;
-  compaction: CompactionInfo | null;
-  summary: string;
-  showSummary: boolean;
-  onToggleSummary: () => void;
-  onCompact: () => void;
-  compactDisabled: boolean;
-  approvalRequired: boolean;
-  onToggleApproval: () => void;
-  approvalPending: boolean;
-  reasoningEffort: ReasoningEffort;
-  onChangeReasoning: (effort: ReasoningEffort) => void;
-  remoteRunning: boolean;
+  /** 本会话累计用量(缓存命中率):整个会话的聚合,不是最近一次请求 */
+  usage: SessionUsage | null;
   /** 界面模式:true = 精简(默认,只显示问答,中间过程折叠) */
   compactMode: boolean;
   onToggleCompactMode: () => void;
 };
 
 export function HeaderBar(props: Props) {
-  const { config, jobCounts, approvalPending } = props;
+  const { config, jobCounts } = props;
   return (
     <header className="header">
       <div className="header-title">
@@ -49,6 +40,7 @@ export function HeaderBar(props: Props) {
         )}
       </div>
       <div className="header-right">
+        {props.sessionId && <ContextBar context={props.context} usage={props.usage} />}
         <button
           className={`jobs-btn ${jobCounts.running > 0 ? "active" : ""}`}
           onClick={props.onToggleJobs}
@@ -63,35 +55,6 @@ export function HeaderBar(props: Props) {
             </span>
           )}
         </button>
-        {props.sessionId && (
-          <ContextBar
-            context={props.context}
-            compacting={props.compacting}
-            compaction={props.compaction}
-            summary={props.summary}
-            showSummary={props.showSummary}
-            onToggleSummary={props.onToggleSummary}
-            onCompact={props.onCompact}
-            disabled={props.compactDisabled}
-          />
-        )}
-        <ApprovalToggle
-          enabled={props.approvalRequired}
-          onToggle={props.onToggleApproval}
-          disabled={approvalPending}
-          hint={
-            approvalPending
-              ? "请先批准或拒绝等待中的工具调用"
-              : props.sessionId
-                ? undefined
-                : "发送第一条消息时会带上当前开关状态"
-          }
-        />
-        <EffortSelect
-          value={props.reasoningEffort}
-          onChange={props.onChangeReasoning}
-          disabled={props.remoteRunning}
-        />
         <UiModeToggle compact={props.compactMode} onToggle={props.onToggleCompactMode} />
       </div>
     </header>
@@ -155,67 +118,5 @@ function Logo({ size = 22 }: { size?: number }) {
       <circle cx="9.6" cy="22.2" r="2.7" fill="#ffffff" />
       <circle cx="23.6" cy="21.4" r="2.7" fill="#ffffff" />
     </svg>
-  );
-}
-
-/** 人工审批开关:开启后 bash / write / edit 执行前需弹窗批准 */
-function ApprovalToggle({
-  enabled,
-  onToggle,
-  disabled,
-  hint,
-}: {
-  enabled: boolean;
-  onToggle: () => void;
-  disabled?: boolean;
-  hint?: string;
-}) {
-  const title =
-    hint ??
-    (enabled
-      ? "已开启:执行 bash / write / edit 前需要你批准"
-      : "已关闭:bash / write / edit 直接执行,不弹审批");
-
-  return (
-    <button
-      className={`approval-toggle ${enabled ? "on" : ""}`}
-      onClick={onToggle}
-      disabled={disabled}
-      title={title}
-      aria-pressed={enabled}
-    >
-      <span className="approval-toggle-track">
-        <span className="approval-toggle-knob" />
-      </span>
-      <span className="approval-toggle-label">{`人工审批 ${enabled ? "开" : "关"}`}</span>
-    </button>
-  );
-}
-
-/** 思考强度下拉(顶栏胶囊) */
-function EffortSelect(props: {
-  value: ReasoningEffort;
-  onChange: (effort: ReasoningEffort) => void;
-  disabled: boolean;
-}) {
-  return (
-    <label
-      className="effort-select"
-      title={`思考强度:${EFFORT_HINTS[props.value]}(下一轮生效)`}
-    >
-      <span>思考</span>
-      <select
-        value={props.value}
-        onChange={(e) => props.onChange(e.target.value as ReasoningEffort)}
-        disabled={props.disabled}
-        aria-label="思考强度"
-      >
-        {(Object.keys(EFFORT_LABELS) as ReasoningEffort[]).map((key) => (
-          <option key={key} value={key} title={EFFORT_HINTS[key]}>
-            {EFFORT_LABELS[key]}
-          </option>
-        ))}
-      </select>
-    </label>
   );
 }
