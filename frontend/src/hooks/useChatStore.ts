@@ -67,6 +67,8 @@ export type SessionState = {
   compacting: boolean;
   /** 输入框草稿:切走再切回来不会丢 */
   input: string;
+  /** 输入框的幽灵补全(紧接在草稿后面显示的那段灰字);空串 = 没有 */
+  suggestion: string;
   // 会话级设置(后端 sessions 表里也是按会话存的,所以也进桶)
   approvalRequired: boolean;
   reasoningEffort: ReasoningEffort;
@@ -88,6 +90,7 @@ const emptyState = (): SessionState => ({
   compaction: null,
   compacting: false,
   input: "",
+  suggestion: "",
   approvalRequired: NEW_SESSION_APPROVAL,
   reasoningEffort: NEW_SESSION_EFFORT,
   workspace: "",
@@ -128,6 +131,9 @@ export type ChatSlice = {
   setCompacting: Dispatch<SetStateAction<boolean>>;
   input: string;
   setInput: Dispatch<SetStateAction<string>>;
+  /** 输入框的幽灵补全(灰字,紧接在草稿后面) */
+  suggestion: string;
+  setSuggestion: Dispatch<SetStateAction<string>>;
   approvalRequired: boolean;
   setApprovalRequired: Dispatch<SetStateAction<boolean>>;
   reasoningEffort: ReasoningEffort;
@@ -306,6 +312,10 @@ export function useChatStore(): ChatStore {
         return read(k()).input;
       },
       setInput: field(k, "input"),
+      get suggestion() {
+        return read(k()).suggestion;
+      },
+      setSuggestion: field(k, "suggestion"),
       get approvalRequired() {
         return read(k()).approvalRequired;
       },
@@ -516,6 +526,9 @@ export function useChatStore(): ChatStore {
     get input() {
       return active.input;
     },
+    get suggestion() {
+      return active.suggestion;
+    },
     get approvalRequired() {
       return active.approvalRequired;
     },
@@ -539,6 +552,7 @@ export function useChatStore(): ChatStore {
     setCompaction: active.setCompaction,
     setCompacting: active.setCompacting,
     setInput: active.setInput,
+    setSuggestion: active.setSuggestion,
     setApprovalRequired: active.setApprovalRequired,
     setReasoning: active.setReasoning,
     setWorkspacePath: active.setWorkspacePath,

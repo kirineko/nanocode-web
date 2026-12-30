@@ -2,7 +2,15 @@
 
 import { useEffect, useRef, useState } from "react";
 import { fetchConfig, fetchHealth, fetchSessionStatus } from "../api";
-import { BOTTOM_THRESHOLD, readCompactMode, saveCompactMode } from "../constants";
+import {
+  AUTO_TITLE_KEY,
+  BOTTOM_THRESHOLD,
+  SUGGEST_KEY,
+  readCompactMode,
+  readFlag,
+  saveCompactMode,
+  saveFlag,
+} from "../constants";
 import type { ChatStore } from "./useChatStore";
 import type { ConfigView, Health, Turn } from "../types";
 
@@ -14,10 +22,21 @@ export function useAppShell(store: ChatStore) {
   // 界面模式:精简(默认,只显示问答,中间过程折叠)/ 详细(全部展开);
   // 存在 localStorage 里,刷新后保持
   const [compactMode, setCompactMode] = useState<boolean>(readCompactMode);
+  // AI 辅助功能开关(配置面板里那两个勾选框):都是全局偏好,默认开
+  const [suggestEnabled, setSuggestEnabled] = useState<boolean>(() => readFlag(SUGGEST_KEY));
+  const [autoTitleEnabled, setAutoTitleEnabled] = useState<boolean>(() =>
+    readFlag(AUTO_TITLE_KEY),
+  );
 
   useEffect(() => {
     saveCompactMode(compactMode);
   }, [compactMode]);
+  useEffect(() => {
+    saveFlag(SUGGEST_KEY, suggestEnabled);
+  }, [suggestEnabled]);
+  useEffect(() => {
+    saveFlag(AUTO_TITLE_KEY, autoTitleEnabled);
+  }, [autoTitleEnabled]);
 
   const chatRef = useRef<HTMLElement | null>(null);
   const atBottomRef = useRef(true);
@@ -156,5 +175,9 @@ export function useAppShell(store: ChatStore) {
     prependTurns,
     compactMode,
     setCompactMode,
+    suggestEnabled,
+    setSuggestEnabled,
+    autoTitleEnabled,
+    setAutoTitleEnabled,
   };
 }

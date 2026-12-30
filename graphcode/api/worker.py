@@ -5,6 +5,7 @@
 """
 
 import queue
+import threading
 import uuid
 from typing import Any, cast
 
@@ -14,6 +15,7 @@ from langgraph.types import Command
 
 from graphcode import jobs, storage
 from graphcode.agent import agent as agent_graph
+from graphcode.agent import naming
 from graphcode.agent.graph import RECURSION_LIMIT
 from graphcode.api.runtime import SESSIONS, SESSIONS_LOCK, Session, config_for
 from graphcode.api.snapshot import (
@@ -37,7 +39,7 @@ from graphcode.common.runtime import (
     set_workspace,
 )
 from graphcode.common.text import message_text, user_content
-from graphcode.settings import CANCELLED_TOOL_RESULT
+from graphcode.settings import AUTO_TITLE_JOIN_TIMEOUT, CANCELLED_TOOL_RESULT
 
 
 # ---------------------------------------------------------------- 事件翻译
@@ -242,6 +244,48 @@ def run_stream(
     return interrupted
 
 
+# ---------------------------------------------------------------- 自动命名标题
+def start_title_task(session: Session, events: queue.Queue, user_message: str | None):
+    """第一轮对话开始时,另起线程让模型给会话起个短标题(和本轮生成并行)。
+
+    只在「刚建的会话」上做:建会话时 `touch_session` 已经把标题设成首条消息的截断版,
+    所以这里判断 `title == derive_title(user_message)` —— 用户手动改过名、模型已经
+    命过名、或者这根本不是首轮(比如恢复运行 user_message=None),都不动。
+
+    为什么用线程而不是在这一轮里同步调:命名要发一次模型请求(实测 0.4~0.9s),
+    同步做会给首屏回答凭空加近一秒延迟;并行跑的话答案还没吐完标题就已经回来了。
+    返回线程(没触发就 None),收尾时 join 一下即可。
+    """
+    message = (user_message or "").strip()
+    if not session.auto_title or not message:
+        return None
+    meta = storage.get_session(session.session_id)
+    if meta is None:
+        return None
+    derived = storage.derive_title(message)
+    if not derived or meta.get("title") != derived:
+        return None  # 标题已经不是「首条消息截断版」了:不是第一轮 / 用户改过名
+
+    def work() -> None:
+        try:
+            title = naming.generate_title(message)
+        except Exception:
+            return  # 命名只是锦上添花:失败就保留截断标题,不打扰用户
+        if not title:
+            return
+        # 这段时间里会话可能被删了、或标题被改过:只在还等于截断版时才覆盖
+        cur = storage.get_session(session.session_id)
+        if cur is None or cur.get("title") != derived:
+            return
+        storage.set_title(session.session_id, title)
+        # 立刻推给前端:侧栏在新会话的答案还没吐完时就换成新标题了
+        events.put({"type": "title", "session_id": session.session_id, "title": title})
+
+    thread = threading.Thread(target=work, name="auto-title", daemon=True)
+    thread.start()
+    return thread
+
+
 # ---------------------------------------------------------------- 线程入口
 def agent_worker(
     session: Session,
@@ -275,6 +319,14 @@ def agent_worker(
         jobs.set_session(session.session_id),
     ]
     interrupted = False
+    # 第一轮就顺带起个线程让模型命名会话(和本轮生成并行,不占首屏时间)。
+    # 这里在 try 之前,所以自己兜住异常:要是抛出去,finally 里的解锁就不会执行,
+    # 这个会话会永远卡在「正在运行」。
+    title_thread = None
+    try:
+        title_thread = start_title_task(session, events, user_message)
+    except Exception:
+        pass
     try:
         # 升级前就存在的会话只有 checkpoint:先把旧消息补进界面历史流水,再追加这次的新消息
         ensure_history(session.session_id)
@@ -305,6 +357,10 @@ def agent_worker(
         reset_reasoning_effort(tokens[2])
         reset_workspace(tokens[3])
         jobs.reset_session(tokens[4])
+        # 命名线程通常在答案还没吐完时就结束了;这里等一会儿,让 title 事件排在 done 前,
+        # 也让「流结束后前端刷新会话列表」能拿到新标题(超时就先收尾,标题下次刷新再出现)
+        if title_thread is not None:
+            title_thread.join(timeout=AUTO_TITLE_JOIN_TIMEOUT)
         stopped = session.stop_event.is_set()
         pending = finish_session(session)
         if stopped or interrupted:

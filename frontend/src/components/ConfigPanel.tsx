@@ -1,4 +1,5 @@
-/** 左侧边栏底部的「配置」面板:填 DeepSeek API Key(或检测环境变量)。 */
+/** 左侧边栏底部的「配置」面板:填 DeepSeek API Key(或检测环境变量)
+ *  + AI 辅助功能的开关(输入框补全 / 自动命名会话标题)。 */
 
 import { useEffect, useRef, useState } from "react";
 import { clearApiKey, detectEnvKey, saveApiKey } from "../api";
@@ -11,10 +12,25 @@ type Props = {
   onToggle: () => void;
   /** 配置变化后通知外层(顶栏的「缺少 API Key」提示据此更新) */
   onChange: (config: ConfigView) => void;
+  /** 输入框幽灵补全的开关(默认开) */
+  suggestEnabled: boolean;
+  onToggleSuggest: (value: boolean) => void;
+  /** 自动命名会话标题的开关(默认开) */
+  autoTitleEnabled: boolean;
+  onToggleAutoTitle: (value: boolean) => void;
 };
 
 /** 左侧边栏底部的「配置」面板:一行状态 + 一个输入框 */
-export function ConfigPanel({ config, open, onToggle, onChange }: Props) {
+export function ConfigPanel({
+  config,
+  open,
+  onToggle,
+  onChange,
+  suggestEnabled,
+  onToggleSuggest,
+  autoTitleEnabled,
+  onToggleAutoTitle,
+}: Props) {
   const actions = useConfigActions(onChange);
   const [showKey, setShowKey] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -107,6 +123,32 @@ export function ConfigPanel({ config, open, onToggle, onChange }: Props) {
           {actions.notice && (
             <div className={`config-message ${actions.notice.kind}`}>{actions.notice.text}</div>
           )}
+
+          <div className="config-assist">
+            <span className="config-assist-head">AI 辅助（非思考的小模型调用）</span>
+            <label
+              className="config-check"
+              title="打字停顿后，用模型续写你接下来的话（灰字）。Tab / → 接受，Esc 忽略。关掉后不再请求模型。"
+            >
+              <input
+                type="checkbox"
+                checked={suggestEnabled}
+                onChange={(e) => onToggleSuggest(e.target.checked)}
+              />
+              <span>输入框补全</span>
+            </label>
+            <label
+              className="config-check"
+              title="第一轮对话开始时让模型给会话起个短标题（覆盖按首条消息截断的那个）。"
+            >
+              <input
+                type="checkbox"
+                checked={autoTitleEnabled}
+                onChange={(e) => onToggleAutoTitle(e.target.checked)}
+              />
+              <span>自动命名会话标题</span>
+            </label>
+          </div>
         </div>
       )}
     </div>

@@ -142,6 +142,8 @@ def chat(req: ChatRequest):
                 if req.reasoning_effort in REASONING_EFFORTS
                 else storage.DEFAULT_REASONING_EFFORT
             )
+        if req.auto_title is not None:
+            session.auto_title = bool(req.auto_title)
         session.workspace = workspace
         # 落库要在起线程**之前**做完(见 spawn_worker_locked 的锁契约):起线程之后锁
         # 就归 worker 了,那里再抛异常没法安全收尾。touch_session 先建记录(标题取首条

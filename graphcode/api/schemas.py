@@ -38,6 +38,14 @@ class ChatRequest(BaseModel):
     images: list[str] = Field(default_factory=list)
     # 工作区目录(可空):空串 = 默认工作区,不给 = 沿用会话当前值
     workspace: str | None = None
+    # 是否允许用模型给这个会话自动起标题(可空 = 用 settings.AUTO_TITLE 的默认值)
+    auto_title: bool | None = None
+
+
+class SuggestRequest(BaseModel):
+    session_id: str = Field(default="", max_length=100)
+    # 输入框里已经打出来的内容(前端按它请求续写)
+    draft: str = Field(default="", max_length=4000)
 
 
 class SessionRequest(BaseModel):

@@ -2,7 +2,7 @@
 
 import { chatStream } from "../api";
 import type { AgentEvent } from "../api";
-import { CANCELLED_RESULT, DEFAULT_CONTEXT, TOKEN_FLUSH_MS } from "../constants";
+import { AUTO_TITLE_KEY, CANCELLED_RESULT, DEFAULT_CONTEXT, TOKEN_FLUSH_MS, readFlag } from "../constants";
 import { isDraftKey } from "./useChatStore";
 import type { ChatSlice, ChatStore } from "./useChatStore";
 import type { Part, ToolPart } from "../types";
@@ -180,6 +180,14 @@ export function createEventHandler(store: ChatStore, slice: ChatSlice, parts: Pa
         slice.setCompacting(false);
         slice.setBanner(event.content);
         break;
+      case "title":
+        // 模型给这个会话起好标题了:直接改侧栏列表里的那一行(不用等列表刷新)
+        store.setSessions((cur) =>
+          cur.map((s) =>
+            s.session_id === event.session_id ? { ...s, title: event.title } : s,
+          ),
+        );
+        break;
       case "done":
         slice.setCompacting(false);
         break;
@@ -245,6 +253,8 @@ export function useChatRun(
           approvalRequired: slice.approvalRequired,
           reasoningEffort: slice.reasoningEffort,
           workspace: slice.workspace,
+          // 配置面板里的开关(全局偏好,所以每次发消息都现读一次)
+          autoTitle: readFlag(AUTO_TITLE_KEY),
         },
         (event) => {
           gotEvent = true;

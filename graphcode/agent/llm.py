@@ -19,6 +19,7 @@ from graphcode.agent.tools import tools
 from graphcode.common.instructions import load_instructions
 from graphcode.common.runtime import current_reasoning_effort, is_cancelled, workspace
 from graphcode.settings import (
+    AUX_REASONING_EFFORT,
     BASH_TIMEOUT,
     DEFAULT_REASONING_EFFORT,
     MODEL,
@@ -29,19 +30,19 @@ from graphcode.settings import (
 # 模型客户端按「当前生效的 API Key」延迟构造并缓存:key 来自 config.effective_api_key()
 # (网页端配置面板保存的值优先,其次环境变量 DEEPSEEK_API_KEY)。这样在网页端换 key
 # 立刻生效,不用重启服务;同一个 key 仍然复用同一个客户端实例。
-_models: dict[tuple[str, str, int | None], Any] = {}
+_models: dict[tuple[str, str, int | None, float | None], Any] = {}
 _models_lock = threading.Lock()
 
 
-def chat_model(max_tokens: int | None = None):
-    """按当前生效的 API Key 取聊天模型(同 key/base 复用缓存)"""
+def chat_model(max_tokens: int | None = None, timeout: float | None = None):
+    """按当前生效的 API Key 取聊天模型(同 key/base/max_tokens/timeout 复用缓存)"""
     key = config.effective_api_key()
     if not key:
         raise RuntimeError(
             "未配置 DeepSeek API Key:请在左侧「配置」面板填写,"
             f"或设置环境变量 {config.ENV_KEY}"
         )
-    cache_key = (key, config.api_base(), max_tokens)
+    cache_key = (key, config.api_base(), max_tokens, timeout)
     with _models_lock:
         cached = _models.get(cache_key)
         if cached is None:
@@ -51,6 +52,8 @@ def chat_model(max_tokens: int | None = None):
             }
             if max_tokens is not None:
                 kwargs["max_tokens"] = max_tokens
+            if timeout is not None:
+                kwargs["timeout"] = timeout
             cached = init_chat_model(MODEL, **kwargs)
             # key 变了以后旧实例不会被命中,这里顺手清掉,免得缓存无限增长
             for stale in [k for k in _models if k[0] != key]:
@@ -90,6 +93,25 @@ def summary_model():
     if effort in REASONING_EFFORTS and effort != DEFAULT_REASONING_EFFORT:
         return bound.bind(reasoning_effort=effort)
     return bound
+
+
+def aux_model(max_tokens: int, timeout: float | None = None):
+    """辅助小调用(会话标题 / 输入框补全)用的模型:不绑工具、关思考、独立上限。
+
+    三处都和主请求不同,所以要单独一个函数:
+    - **不绑 tools**:工具 schema 占 1668 token,标题、补全这种几十字的活儿用不上;
+    - **关思考**(settings.AUX_REASONING_EFFORT):实测「17*23=?」这一句,思考开着
+      prompt_tokens=43 / completion_tokens=20(其中 reasoning_tokens=18),关掉后是
+      17 / 1 —— 关思考连接进来的提示词都短了(思考模式会多塞一段格式要求);
+    - **独立 max_tokens + timeout**:辅助调用绝不能长篇,也不能拖住主流程。
+
+    也因为前缀和主请求完全不同(没有 tools、system 也不一样),这些调用**不计入**
+    session_usage 的缓存命中率统计 —— 记进去只会把界面上那个 99% 拉下来,而这本来就
+    是不同的前缀,不是缓存没生效。
+    """
+    return chat_model(max_tokens=max_tokens, timeout=timeout).bind(
+        reasoning_effort=AUX_REASONING_EFFORT
+    )
 
 
 def thread_id(run_config: RunnableConfig | None) -> str:

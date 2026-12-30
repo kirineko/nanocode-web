@@ -35,6 +35,11 @@ type Props = {
   showConfig: boolean;
   onToggleConfig: () => void;
   onConfigChange: (config: ConfigView) => void;
+  /** AI 辅助功能开关(配置面板里的两个勾选框) */
+  suggestEnabled: boolean;
+  onToggleSuggest: (value: boolean) => void;
+  autoTitleEnabled: boolean;
+  onToggleAutoTitle: (value: boolean) => void;
 };
 
 export function Sidebar(props: Props) {
@@ -42,7 +47,7 @@ export function Sidebar(props: Props) {
     groups, sessionsCount, currentWorkspace, sessionId, streaming, remoteRunning,
     pendingApprovals, streamingIds, collapsedGroups, onToggleGroup, onOpenWorkspace,
     onNewSession, onOpenSession, onRemoveSession, config, showConfig, onToggleConfig,
-    onConfigChange,
+    onConfigChange, suggestEnabled, onToggleSuggest, autoTitleEnabled, onToggleAutoTitle,
   } = props;
   const busy = streaming || remoteRunning;
 
@@ -104,6 +109,10 @@ export function Sidebar(props: Props) {
         open={showConfig}
         onToggle={onToggleConfig}
         onChange={onConfigChange}
+        suggestEnabled={suggestEnabled}
+        onToggleSuggest={onToggleSuggest}
+        autoTitleEnabled={autoTitleEnabled}
+        onToggleAutoTitle={onToggleAutoTitle}
       />
     </aside>
   );

@@ -7,10 +7,16 @@
  *  但如果用户此刻正在别的地方打字(比如侧栏配置输入框),就不抢他的焦点。
  *
  *  `remoteRunning`(这个会话在后台跑、界面靠轮询看结果)时按钮也显示「停止」:
- *  多会话并行之后,用户随时可能切到一个后台运行的会话上,不给停止就只能干等。 */
+ *  多会话并行之后,用户随时可能切到一个后台运行的会话上,不给停止就只能干等。
+ *
+ *  **幽灵补全**(`suggestion`):文本框下面叠一层「镜像层」(`.composer-ghost`)——
+ *  已输入的文本透明、补全的那段是灰字,看起来就像字已经在那儿了。为什么用镜像层而不是
+ *  直接改 textarea 的值:textarea 没法只给后半截上灰色,Tab 接受时要真的写进输入框。
+ *  键盘:Tab / →(光标在末尾)接受,Esc 忽略。
+ */
 
-import { useEffect, useRef } from "react";
-import type { ClipboardEvent, DragEvent, ReactNode } from "react";
+import { useEffect, useRef, useState } from "react";
+import type { ClipboardEvent, DragEvent, MutableRefObject, ReactNode } from "react";
 import { MAX_ATTACHMENTS } from "../constants";
 import type { PendingImage } from "../hooks/useAttachments";
 
@@ -20,6 +26,12 @@ const MAX_TEXTAREA_HEIGHT = 220;
 type Props = {
   input: string;
   setInput: (value: string) => void;
+  /** 幽灵补全:紧接在草稿后面显示的灰字(空串 = 没有) */
+  suggestion: string;
+  onAcceptSuggestion: () => void;
+  onDismissSuggestion: () => void;
+  /** 输入法正在组合(拼音)时的标志:组合中不显示补全、也不拿它去问模型 */
+  composingRef: MutableRefObject<boolean>;
   images: PendingImage[];
   streaming: boolean;
   stopping: boolean;
@@ -39,6 +51,10 @@ export function Composer(props: Props) {
   const busy = props.streaming || props.remoteRunning;
   const canSend = (Boolean(props.input.trim()) || props.images.length > 0) && !props.remoteRunning;
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const ghostRef = useRef<HTMLDivElement | null>(null);
+  // 输入法组合中(打拼音还没选字):这时候的草稿是拼音,不该拿去补全
+  const [composing, setComposing] = useState(false);
+  const showGhost = Boolean(props.suggestion) && !busy && !composing;
 
   // 内容变化时把高度调到刚好装下(先归零再量 scrollHeight,才能跟着缩小回去)
   useEffect(() => {
@@ -89,27 +105,65 @@ export function Composer(props: Props) {
       )}
 
       <div className={`composer-box ${busy ? "busy" : ""}`}>
-        <textarea
-          ref={textareaRef}
-          value={props.input}
-          onChange={(e) => props.setInput(e.target.value)}
-          onPaste={props.onPaste}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-              e.preventDefault();
-              props.onSend();
+        <div className="composer-input">
+          {/* 幽灵补全的镜像层:已输入的文本透明(由下面的 textarea 显示),补全那段是灰字。
+              字体/行高/内边距必须和 textarea 完全一致,否则灰字会错位。 */}
+          {showGhost && (
+            <div className="composer-ghost" aria-hidden="true" ref={ghostRef}>
+              <span>{props.input}</span>
+              <span className="composer-ghost-rest">{props.suggestion}</span>
+            </div>
+          )}
+          <textarea
+            ref={textareaRef}
+            value={props.input}
+            onChange={(e) => props.setInput(e.target.value)}
+            onPaste={props.onPaste}
+            onScroll={(e) => {
+              // 文本超过 MAX_TEXTAREA_HEIGHT 后 textarea 会内部滚动:镜像层得跟着滚
+              const ghost = ghostRef.current;
+              if (ghost) ghost.scrollTop = e.currentTarget.scrollTop;
+            }}
+            onCompositionStart={() => {
+              props.composingRef.current = true;
+              setComposing(true);
+            }}
+            onCompositionEnd={() => {
+              props.composingRef.current = false;
+              setComposing(false);
+            }}
+            onKeyDown={(e) => {
+              const el = e.currentTarget;
+              const atEnd = el.selectionStart === el.value.length && el.selectionEnd === el.value.length;
+              // 有补全时:Tab / 光标在末尾按 → 接受,Esc 忽略(输入法组合中不拦)
+              if (showGhost && !e.nativeEvent.isComposing) {
+                if ((e.key === "Tab" && !e.shiftKey) || (e.key === "ArrowRight" && atEnd)) {
+                  e.preventDefault();
+                  props.onAcceptSuggestion();
+                  return;
+                }
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  props.onDismissSuggestion();
+                  return;
+                }
+              }
+              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                props.onSend();
+              }
+            }}
+            placeholder={
+              props.remoteRunning
+                ? "该会话正在后台运行…"
+                : props.images.length > 0
+                  ? "给图片补充说明(可留空),Enter 发送"
+                  : "输入消息,Enter 发送,Shift+Enter 换行;可粘贴/拖拽图片"
             }
-          }}
-          placeholder={
-            props.remoteRunning
-              ? "该会话正在后台运行…"
-              : props.images.length > 0
-                ? "给图片补充说明(可留空),Enter 发送"
-                : "输入消息,Enter 发送,Shift+Enter 换行;可粘贴/拖拽图片"
-          }
-          rows={1}
-          disabled={busy}
-        />
+            rows={1}
+            disabled={busy}
+          />
+        </div>
 
         <div className="composer-bar">
           <button
@@ -133,7 +187,11 @@ export function Composer(props: Props) {
             }}
           />
           <span className="composer-hint">
-            {busy ? "生成中…" : "Enter 发送 · Shift+Enter 换行"}
+            {busy
+              ? "生成中…"
+              : showGhost
+                ? "Tab / → 接受补全 · Esc 忽略"
+                : "Enter 发送 · Shift+Enter 换行"}
           </span>
           {props.streaming || props.remoteRunning ? (
             <button className="stop-btn" onClick={props.onStop} disabled={props.stopping}>

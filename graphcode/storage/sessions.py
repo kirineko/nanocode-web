@@ -89,6 +89,15 @@ def set_workspace(session_id: str, workspace: str) -> None:
     _update(session_id, "workspace", workspace)
 
 
+def set_title(session_id: str, title: str) -> None:
+    """改会话标题(模型自动命名的结果)。会话不存在时忽略(比如刚被删掉)。
+
+    刻意不动 `updated_at`:那列是「最近活动时间」,侧栏按它排序 —— 命名只是补个名字,
+    改它会让列表在第一轮回答还没结束时就跳一下。
+    """
+    _update(session_id, "title", title)
+
+
 def _update(session_id: str, column: str, value) -> None:
     with _lock, _conn:
         _conn.execute(

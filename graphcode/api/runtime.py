@@ -11,7 +11,7 @@ from langchain_core.runnables import RunnableConfig
 from graphcode import storage
 from graphcode.agent.graph import RECURSION_LIMIT
 from graphcode.common.runtime import ApprovalSwitch
-from graphcode.settings import DEFAULT_CWD
+from graphcode.settings import AUTO_TITLE, DEFAULT_CWD
 
 
 @dataclass
@@ -31,6 +31,9 @@ class Session:
     reasoning_effort: str = storage.DEFAULT_REASONING_EFFORT
     # 工作区(绝对路径;空串 = 用默认工作区),每次运行开始时设置
     workspace: str = ""
+    # 是否允许用模型自动起标题(前端配置面板的开关,随 /api/chat 一起带上来;
+    # 不落库:每次请求都会带,没带就沿用这里的默认值)
+    auto_title: bool = AUTO_TITLE
 
 
 class EventQueue(queue.Queue):

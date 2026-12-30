@@ -1,7 +1,7 @@
 /** 页面装配:侧栏 + 顶栏 + 消息区 + 输入区 + 各类弹窗/抽屉。
  *  状态与动作在 hooks/ 里,视图在 components/ 里,这里只负责连线。 */
 
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { ApprovalModal } from "./components/ApprovalModal";
 import { ChatArea } from "./components/ChatArea";
 import { Composer } from "./components/Composer";
@@ -16,6 +16,7 @@ import { useChatRun } from "./hooks/useChatRun";
 import { useChatStore } from "./hooks/useChatStore";
 import { useRunControl } from "./hooks/useRunControl";
 import { useSessions } from "./hooks/useSessions";
+import { useSuggestions } from "./hooks/useSuggestions";
 import { hasOlderHistory } from "./constants";
 import { groupByWorkspace } from "./utils/workspace";
 
@@ -32,6 +33,9 @@ export default function App() {
   );
   const send = useChatRun(store, attachments.images, attachments.setImages, shell.scrollToBottom);
   const control = useRunControl(store, shell.scrollToBottom);
+  // 输入法正在组合(拼音)时的标志:Composer 里改它,补全请求据此跳过
+  const composingRef = useRef(false);
+  const suggest = useSuggestions(store, shell.suggestEnabled, composingRef);
 
   // 后台任务(服务)抽屉:开关 + 角标计数(总数/运行中)
   const [showJobs, setShowJobs] = useState(false);
@@ -69,6 +73,10 @@ export default function App() {
         showConfig={shell.showConfig}
         onToggleConfig={() => shell.setShowConfig((v) => !v)}
         onConfigChange={shell.setConfig}
+        suggestEnabled={shell.suggestEnabled}
+        onToggleSuggest={shell.setSuggestEnabled}
+        autoTitleEnabled={shell.autoTitleEnabled}
+        onToggleAutoTitle={shell.setAutoTitleEnabled}
       />
 
       <div className="main">
@@ -104,6 +112,10 @@ export default function App() {
         <Composer
           input={store.input}
           setInput={(value) => store.setInput(value)}
+          suggestion={store.suggestion}
+          onAcceptSuggestion={suggest.accept}
+          onDismissSuggestion={suggest.dismiss}
+          composingRef={composingRef}
           images={attachments.images}
           streaming={store.streaming}
           stopping={store.stopping}

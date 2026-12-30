@@ -31,6 +31,7 @@ from graphcode.storage.sessions import (
     list_sessions,
     set_approval_required,
     set_reasoning_effort,
+    set_title,
     set_workspace,
     touch_session,
 )

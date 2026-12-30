@@ -12,7 +12,13 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from graphcode.api import routes_chat, routes_config, routes_jobs, routes_sessions
+from graphcode.api import (
+    routes_aux,
+    routes_chat,
+    routes_config,
+    routes_jobs,
+    routes_sessions,
+)
 
 # graphcode/api/app.py → graphcode/api → graphcode → 项目根目录
 PACKAGE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -69,7 +75,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-for module in (routes_config, routes_sessions, routes_chat, routes_jobs):
+for module in (routes_config, routes_sessions, routes_chat, routes_jobs, routes_aux):
     app.include_router(module.router)
 
 DIST_DIR = find_dist()

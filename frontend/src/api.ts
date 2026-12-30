@@ -44,6 +44,8 @@ export type AgentEvent =
     }
   | { type: "stopped"; resumable?: boolean }
   | { type: "error"; content: string }
+  /** 模型给会话自动起好了标题(侧栏里那一行直接换掉,不用等列表刷新) */
+  | { type: "title"; session_id: string; title: string }
   | { type: "done" };
 
 // ------------------------------------------------------------------ 通用请求
@@ -139,6 +141,8 @@ export type ChatPayload = {
   reasoningEffort: ReasoningEffort;
   /** 工作区目录(绝对路径;空串 = 默认工作区) */
   workspace: string;
+  /** 是否允许用模型给这个会话自动起标题(配置面板里的开关) */
+  autoTitle: boolean;
 };
 
 /** 发起一轮对话(后端流式返回事件) */
@@ -156,10 +160,28 @@ export async function chatStream(
       approval_required: payload.approvalRequired,
       reasoning_effort: payload.reasoningEffort,
       workspace: payload.workspace,
+      auto_title: payload.autoTitle,
     },
     onEvent,
     signal,
   );
+}
+
+/** 输入框的幽灵补全:把已经打的草稿交给后端续写一段(失败一律当没有) */
+export async function fetchSuggestion(
+  sessionId: string,
+  draft: string,
+  signal?: AbortSignal,
+): Promise<string> {
+  const res = await fetch("/api/suggest", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ session_id: sessionId, draft }),
+    signal,
+  });
+  if (!res.ok) return "";
+  const data = (await res.json()) as { suggestion?: string };
+  return data.suggestion ?? "";
 }
 
 /** 从 checkpoint 恢复被停止的运行 */

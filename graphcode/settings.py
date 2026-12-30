@@ -89,6 +89,29 @@ PATH_GUARD = True
 PATH_GUARD_TOOLS = {"write", "edit", "delete"}
 PATH_GUARD_EXTRA_ROOTS: tuple[str, ...] = ()
 
+# ---- AI 辅助调用(见 agent/llm.py: aux_model)----
+# 标题命名、输入框补全这类小调用一律:不绑工具、关思考、独立 max_tokens + timeout。
+# 为什么关思考:实测同一句「17*23=?」,思考开着 prompt_tokens=43 / completion_tokens=20
+# (其中 reasoning_tokens=18),关掉后是 17 / 1 —— 关思考连接进来的提示词都变短了
+# (思考模式会额外塞一段格式说明)。所以这些调用也**不计入** session_usage。
+AUX_REASONING_EFFORT = "none"
+
+# 自动命名会话标题(前端有开关,默认开):建会话时先按首条消息截断出一个标题(立刻有字),
+# 第一轮跑起来后再用模型压成短标题替换。只在标题还等于那个截断标题时才覆盖 ——
+# 用户手动改过名、或已经命名过的会话都不动。
+AUTO_TITLE = True
+AUTO_TITLE_MAX_TOKENS = 24  # 标题只有十几个字,不需要更多输出
+AUTO_TITLE_MAX_CHARS = 20  # 侧栏宽 260px,再长也只会被截断
+AUTO_TITLE_JOIN_TIMEOUT = 2.0  # 收尾最多等命名线程多久(实测一次调用 ≈0.4~0.9s)
+
+# 输入框幽灵补全(POST /api/suggest;前端按开关决定要不要请求)
+SUGGEST_MAX_TOKENS = 40  # 补全最多几十个字,再多就是模型开始编答案了
+SUGGEST_MAX_CHARS = 60  # 返回前再截一次(模型偶尔不听 max_tokens 的劝)
+SUGGEST_MIN_DRAFT = 3  # 草稿太短不补:一两个字猜不准,还白发一次请求
+SUGGEST_CONTEXT_TURNS = 3  # 带最近几个提问当上下文(用提问数而不是条数:工具调用占大头)
+SUGGEST_CONTEXT_CHARS = 800  # 上下文里每条消息最多送多少字符
+SUGGEST_TIMEOUT = 6.0  # 补全最多等多久:超时当作没有,不能拖累输入框
+
 # 项目说明书(见 common/instructions.py):工作区根目录的 AGENTS.md + 全局的
 # ~/.graphcode/AGENTS.md,注入 system 提示词。这名字跟 agents.md 规范一致。
 AGENTS_FILE = "AGENTS.md"

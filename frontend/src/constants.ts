@@ -116,3 +116,34 @@ export function saveCompactMode(compact: boolean): void {
     // 忽略
   }
 }
+
+// ---------------------------------------------------------------- AI 辅助功能的开关
+
+/** 输入框幽灵补全(默认开):关掉后就不再请求 /api/suggest */
+export const SUGGEST_KEY = "graphcode.ui.suggest";
+/** 自动命名会话标题(默认开):随 /api/chat 一起带给后端 */
+export const AUTO_TITLE_KEY = "graphcode.ui.autoTitle";
+
+/** 读一个布尔开关:没存过(或 localStorage 不可用)时用默认值 */
+export function readFlag(key: string, fallback = true): boolean {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw === null ? fallback : raw !== "0";
+  } catch {
+    return fallback;
+  }
+}
+
+/** 存一个布尔开关(写不了就只对本次页面生效) */
+export function saveFlag(key: string, value: boolean): void {
+  try {
+    localStorage.setItem(key, value ? "1" : "0");
+  } catch {
+    // 忽略
+  }
+}
+
+/** 补全请求的防抖:停顿这么久才去问模型(一直打字时一个请求都不发) */
+export const SUGGEST_DEBOUNCE_MS = 600;
+/** 草稿太短不补(与后端的 SUGGEST_MIN_DRAFT 一致;前端先挡一道省一次请求) */
+export const SUGGEST_MIN_DRAFT = 3;
