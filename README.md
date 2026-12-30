@@ -941,6 +941,9 @@ uv publish                               # 需要 UV_PUBLISH_TOKEN(pypi-...)
 实现要点:
 
 - 每个 job 用 `start_new_session=True` 独立成进程组,所以 `npm run dev` 派生的 `node`/`vite` 子进程能一起收掉(SIGTERM → 等 5s → SIGKILL);
+- `terminate_process` 判断的是**整个进程组**是否还活着(`killpg(pgid, 0)`),不是只看组长
+  `proc.poll()`:组长 shell 退出后,`&` 留下的后台子进程还在同组里占着 stdout/stderr 管道,
+  以前组长一退就直接 return,这些子孙永远收不掉(见下面 `bash` 的死锁);
 - stdout+stderr 合并后由读线程持续收进**有界环形缓冲**(`jobs.MAX_LOG_CHARS`,默认 200K 字符),
   既不会把上下文塞爆,也不会因为没人读管道让子进程写阻塞;
 - 进程秒退(端口占用、命令写错)会在 `job_start` 的启动观察期内被抓到,直接把退出码和输出回给模型;
@@ -1000,6 +1003,14 @@ Web 端(顶栏「▶ 服务」按钮 + 右侧抽屉):
   `path` 匹配;支持 `{a,b}`(用 `wcmatch`)。
 - **bash 的 `timeout`**:以前 30s 写死,45 秒的测试会被直接杀掉、只能改 `job_start`;
   现在按次传,上限 600s(仍建议常驻进程用 `job_start`)。
+- **bash 退出时清理整个进程组,且不在读线程活着时 close 管道**:模型常写
+  `chrome ... & sleep 4; curl ...` 这种「后台起进程再查一下」的命令。组长 shell 跑完就退了,
+  但 `&` 的子 shell/Chrome 还留在同组里占着 stdout/stderr 管道 —— 读线程等不到 EOF,
+  主线程 `pipe.close()` 又去等读线程持有的缓冲锁(`_io_TextIOWrapper_close →
+  _enter_buffered_busy`),worker 线程永久死锁,前端一直转圈、点「停止」也只显示「正在停止…」。
+  现在不管命令怎么结束(正常/超时/取消)都 `terminate_process` 清掉整组子孙,`close()` 只在
+  读线程已退出时调用。实测修复后:带后台残留的命令 0.27s 返回、取消 0.33s 返回、`timeout=1`
+  1.01s 返回,且都不留 `sleep` 孤儿进程。
 - **`ls` / `delete`**:以前只能 `bash ls` / `bash rm`。`delete` 在 `APPROVAL_TOOLS` 里,
   开了人工审批要用户点头(弹窗额外写一句「删除后无法恢复」)。
 
