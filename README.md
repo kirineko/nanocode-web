@@ -110,26 +110,55 @@ checkpoint 互不相干,同一个进程里可以同时跑。实测 3 个会话�
 - 前端以前干脆不让切:`useSessions.openSession` 开头 `if (store.streaming) return`,而
   `newSession` 会先 `POST /api/stop` 把后台那轮停掉。
 
-现在改成「切走 = 只断前端连接,不停后端」:
+现在改成「**同屏多路流**:切走只是把界面切到另一个会话,连接、事件、状态全都不动」(见下一节)。
 
-- `useSessions.ts: detachStream()` —— 先把 `abortRef` 置空再 `abort()`。为什么先置空:
-  `useChatRun` / `useRunControl` 的收尾都靠「`abortRef.current === 我自己`」判断自己还是不是
-  最新的请求,置空后旧流的 finally 静默跳过,不会拿上一个会话的收尾去覆盖刚切过来的状态。
-  后端 worker 线程完全不受影响,照常跑完并把消息写进 `messages` 表;
-- 切回来时 `GET /api/sessions/{id}` 返回 `status=running` → 前端进 `remoteRunning` 模式,走
-  已有的 `/status?after_seq=<窗口末条>` 1.5s 轮询,只拉增量;
+### 同屏多路流(前端按会话分桶)
+
+「切走不断流」要成立,前端就不能只有一份全局 state —— 不然后台那个会话的 token 往哪写?
+所以 `hooks/useChatStore.ts` 改成了**按会话 id 分桶**:turns / 历史窗口 / streaming / 审批请求 /
+上下文与用量 / 输入框草稿 / 会话级开关……每个会话一份 `SessionState`,互不干扰。
+
+两种取法:
+
+| 写法 | 拿到什么 | 谁在用 |
+|---|---|---|
+| `store.xxx` | **当前激活**那个桶的值/方法 | 界面组件(消息区、输入区、顶栏) |
+| `store.slice(key)` / `store.slice()` | 指定会话 / 当前激活会话的**固定句柄** | 流式事件处理函数(绑死发起那一轮) |
+
+- `createEventHandler(store, slice, parts)` 里所有读写都走 `slice`(只有全局的
+  `refreshSessions` 走 store):事件永远写回发起那一轮的会话,用户中途切走也不会串台;
+- 所以 `useChatRun.send` / `useRunControl` 的 `decide` / `resume` / `compact` / `stop` 都是开头
+  `const slice = store.slice()` 把这一轮钉住;`useSessions` 里改开关、切工作区同理;
+- **草稿会话**(还没发过消息、后端还没给 id)用 `draft#N` 当 key,`sessionId` 对外仍报空串
+  (接口层靠它判断"新会话")。为什么不用空串:上一个草稿的流还没收到 `meta` 就点「新会话」,
+  两个桶会撞在同一个 key 上。`meta` 回来时 `slice.rebind(真实 id)` 把桶搬过去,句柄跟着改用
+  新 key,激活的会话也跟着走;
+- 状态存在 ref 上的普通对象里,改完 `force()` 触发重渲染 —— 桶的数量是动态的,没法用固定
+  数量的 `useState`(桶的 setter 都是「现取 key 再写」的闭包,所以 `store.setX` 转发即可);
+- `openSession` 只有**本地没有内容**的会话才去 `GET /api/sessions/{id}`:自己刚聊过/正在流式
+  接收的会话直接切过去 —— 重新拉历史会把本地的实时内容覆盖掉;
+- 后端在跑、本地没有流的情况(刚刷新过页面、或从别的端续上)仍然走 `remoteRunning` +
+  `/status?after_seq=<窗口末条>` 的 1.5s 增量轮询,两种路互不冲突;
 - 侧栏的运行圆点靠 2.5s 一次 `refreshSessions`,以前 `store.streaming` 为真时不做,现在不挡
   (不然「前台在跑的那个」会把「后台在跑的另一个」的状态刷新一起憋住);
 - `remoteRunning` 的会话输入区也显示「■ 停止」:并行之后用户随时可能站在一个后台运行的会话上,
   不给停止就只能干等;
-- 删除会话的拦截放宽成「不许删正在前台流式接收的那个」,后台运行中的可以删(后端先置
-  `deleted` 再请求停止,收尾时不会把记录写回来)。
+- 后台会话卡在人工审批上时,侧栏那张卡片会显示「待审批」(它的 `approval` 在自己的桶里,只有
+  切过去才会弹窗 —— 不标出来它就无声地一直等着);
+- 删除会话的拦截放宽成「不许删正在流式接收的那个」,后台运行中的可以删(后端先置 `deleted`
+  再请求停止,收尾时不会把记录写回来)。
 
 顺带修掉一个只在并行下才暴露的浪费:前端断开后 worker 还在跑,而 `events` 是无界队列 —— 没人读
 的 token 事件会一直堆(一次长回答约 3 万个事件)。`api/runtime.py: EventQueue` 在流式生成器被
 关闭时置 `abandoned`,之后 `put` 全部丢弃;前端再连上是靠 `/status` 轮询,不依赖这些事件。
 实测:读到 `meta` 就断开连接 → 1.6s 后队列 `qsize()==0`、worker 正常跑完、历史照常落库、
 会话锁也释放了。
+
+验证(临时脚本,已删):用 vitest + jsdom 起了真的 React 渲染,8 条断言全过 —— 切走之后往旧
+会话写不会污染新会话、草稿跟着会话走、会话级设置分桶、新会话是空桶且不动上一个会话、
+`meta` 触发的 `rebind` 把桶搬过去且激活会话跟着走、两个草稿不撞 key、事件处理函数写的永远是
+自己绑定的那个桶、草稿不进「待审批」列表;另外用无头 Chrome 点侧栏第二项,确认切换后标题和
+消息区都换过来了(App 没崩、没有 vite 报错层)。
 
 ## 人工审计(工具审批)
 
