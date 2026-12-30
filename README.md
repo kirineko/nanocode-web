@@ -15,7 +15,8 @@ graphcode/
 ├─ launch.py        `graphcode` 命令入口:起 Web 服务(随机端口 + 自动开浏览器)/ `chat` 走终端
 ├─ cli.py           终端交互(REPL:对话、/c、/compact)
 ├─ common/          通用:runtime.py(按线程隔离的停止信号/审批/思考强度/工作区)、paths.py(工具与审批共用的路径解析)、
-│                   text.py(截断、content 解析、token 估算)、artifacts.py(超大工具输出落盘)
+│                   text.py(截断、content 解析、token 估算)、artifacts.py(超大工具输出落盘)、
+│                   instructions.py(AGENTS.md 项目说明书注入)
 ├─ storage/         db.py(连接/表结构/checkpoint 清理)、sessions.py(会话表读写)、
 │                   history.py(界面历史流水:只追加、分页、增量)
 ├─ jobs/            job.py(Job 模型/端口探测/杀进程组)、manager.py(JobManager + 单例 JOBS + 会话归属)
@@ -369,6 +370,34 @@ worker 还要从它读出 reasoning 写进**界面历史流水**)。为什么放
 - `grep`/`glob` 的结果路径仍相对工作区显示;模型若给了工作区之外的绝对路径,会原样显示(不再报错);
 - 命令行模式始终用启动目录(`settings.DEFAULT_CWD`),不参与会话级设置。
 
+## 项目说明书(AGENTS.md)
+
+工作区根目录放一个 `AGENTS.md`,内容会被注入 **system 提示词**(每轮都带),模型不用自己去翻:
+
+```markdown
+# 这个项目的几条约定
+
+- 跑测试:`uv run pytest -q`
+- 代码风格:单引号、行宽 100
+- 目录:`graphcode/` 后端、`frontend/` 前端
+```
+
+- 两份文件:全局 `~/.graphcode/AGENTS.md`(所有工作区共用,写在前面)+ 工作区的
+  `<workspace>/AGENTS.md`(更具体,写在后面);都有就都注入,每份带一行来源路径;
+- 注入在 system 提示词的 `## Project instructions (AGENTS.md)` 段里,位置是**基础说明之后、
+  压缩摘要之前**:说明书是稳定的一段,放在会变的摘要前面,前缀缓存才不会被白白改掉;
+- **HTML 注释 `<!-- ... -->` 会被剥掉** —— 写给自己看的备注不该占模型的上下文;围栏代码块与
+  行内代码里的 `<!--` 保留原样(那多半是文档在讲 HTML);
+- 整段最多 `settings.AGENTS_MAX_CHARS`(8000 字符),超了截断并在末尾说明(别悄悄少半截);
+- 按 `(路径, mtime, size)` 缓存:改完立刻生效,不用重启服务;文件不存在时**一个字都不加**
+  (不然会白改前缀、让整个会话的缓存冷掉);
+- 它属于缓存前缀的一部分(跟摘要段、`Working directory` 一样):改了内容 = 这个会话的
+  DeepSeek 前缀缓存冷一次;
+- 实现在 `common/instructions.py`,`build_system_prompt()` 调用 `load_instructions()` ——
+  `llm_call`、分叉摘要(`compact.summarize`)、上下文估量(`usage.context_usage`)都走同一个
+  函数,所以三处的提示词永远一致;
+- 读不了(权限/当成目录)就当没有,不会让对话失败。
+
 ## 图片输入与思考强度
 
 `deepseek-flash` 支持**图片输入**和**思考模式**(可调思考强度),两者都已接入。
@@ -710,6 +739,7 @@ uv publish                               # 需要 UV_PUBLISH_TOKEN(pypi-...)
 - 图片输入:选图 / 粘贴 / 拖拽,跟着消息一起发给模型(见下文「图片输入与思考强度」)
 - 思考强度:输入区工具条的会话级下拉(`关` / `低` / `高` / `最高`),思维链以可折叠块实时展示
 - 工作区选择:侧栏顶部的工作区选择器 + 会话按工作区归拢,每个会话可在自己的目录里工作(见下文「工作区」)
+- 项目说明书:`<工作区>/AGENTS.md`(和全局的 `~/.graphcode/AGENTS.md`)自动注入系统提示词,按项目调教 agent(见下文「项目说明书」)
 - 8 个编码工具:执行命令、列目录、读/写/编辑/删除文件、正则搜索、glob 匹配(见下文「工具」)
 - 2 个联网工具:`web_search` 搜索、`web_fetch` 抓取网页正文(Markdown),见下文「联网工具」
 - 后台服务:Agent 用 `job_start` 起常驻进程(`npm run dev` / `uvicorn` 等),顶栏「▶ 服务」抽屉里看日志、停止、重启(见下文「后台任务(服务)」)
