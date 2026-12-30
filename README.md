@@ -14,12 +14,14 @@ graphcode/
 ├─ config.py        API Key 配置(~/.graphcode/config.json)
 ├─ launch.py        `graphcode` 命令入口:起 Web 服务(随机端口 + 自动开浏览器)/ `chat` 走终端
 ├─ cli.py           终端交互(REPL:对话、/c、/compact)
-├─ common/          通用:runtime.py(按线程隔离的停止信号/审批/思考强度/工作区)、text.py(截断、content 解析、token 估算)
+├─ common/          通用:runtime.py(按线程隔离的停止信号/审批/思考强度/工作区)、paths.py(工具与审批共用的路径解析)、
+│                   text.py(截断、content 解析、token 估算)、artifacts.py(超大工具输出落盘)
 ├─ storage/         db.py(连接/表结构/checkpoint 清理)、sessions.py(会话表读写)、
 │                   history.py(界面历史流水:只追加、分页、增量)
 ├─ jobs/            job.py(Job 模型/端口探测/杀进程组)、manager.py(JobManager + 单例 JOBS + 会话归属)
 ├─ agent/           graph.py(状态/节点/路由/组图)、llm.py(模型客户端 + 系统提示词 + llm_call)、
-│                   history.py(历史切分与修复)、usage.py(上下文计量)、compact.py(压缩 + 摘要)、
+│                   history.py(历史切分与修复)、permissions.py(审批的两条规则:工具名级开关 + 路径级守卫)、
+│                   usage.py(上下文计量)、compact.py(压缩 + 摘要)、
 │                   tools/{files,shell,web,background}.py
 └─ api/             app.py(装配)、schemas.py、runtime.py(Session 表)、snapshot.py(读快照 + 流水转 turns)、
                     stream.py(NDJSON 响应)、worker.py(跑图 + 事件翻译 + 写流水 + 收尾)、
@@ -92,6 +94,41 @@ graphcode/storage/ (SQLite)
 (`ls` / `read` / `grep` / `glob` / `web_search` / `web_fetch`)永远不审批,避免打扰。要审批的工具由
 `settings.APPROVAL_TOOLS` 定义。
 
+### 两条规则(工具名级 + 路径级)
+
+闸门只有**一个** `interrupt()` 调用点(`agent/graph.py` 的 `tool_node`),「弹不弹」由
+`agent/permissions.py: approval_request(name, args)` **一次判定完**并返回 `{rule: ...}`:
+
+| 规则 | `rule` | 触发条件 | 看开关吗 |
+|---|---|---|---|
+| 工具名级 | `"tool"` | 开关打开 + 工具在 `APPROVAL_TOOLS` 里 | 看 |
+| 路径级 | `"path"` | `write` / `edit` / `delete` 的 `path` 解析后落在**允许的根之外** | **不看**(它守的就是开关关着的时候) |
+
+为什么只能有一个 interrupt 调用点:LangGraph 按调用顺序把 `Command(resume=...)` 的值配给
+`interrupt()`,分两处写就会出现「判定变了 → resume 的值没人消费 → 用户的「拒绝」被悄悄丢弃」。
+所以判定必须是纯函数(只看工具名、`path` 参数、会话开关、工作区),恢复时重算得到同一结果;
+相应地有两条纪律:**有待审批时不许改工作区**(`/api/workspace` 会拒绝)、**不许关开关**
+(`/api/approval-mode` 会拒绝)。
+
+路径级的细节(`agent/permissions.py`):
+
+- **允许的根**:工作区 + 系统临时目录(`/tmp`、`$TMPDIR`)+ 本应用的输出落盘目录
+  `~/.graphcode/artifacts`,再加 `settings.PATH_GUARD_EXTRA_ROOTS`;
+  - 为什么必须豁免临时目录:真实 4 个会话里 356 次越界有 **355 次是模型往 `/tmp` 写临时分析脚本**,
+    不豁免就等于天天弹窗;豁免之后 4 个会话只会弹 1 次(`/opt/homebrew/...`);
+- **比较前必须 `resolve()`**:否则 `../x` 和「工作区里指向外面的符号链接」都能绕过
+  (`ws/link/new.txt`,link→外部目录);工作区自己也可能是符号链接,所以两侧都 resolve;
+- **工具与审批用同一套解析**(`common/paths.py: target_path`):绝对路径直接用、相对路径拼工作区,
+  `~` 先展开(踩过的坑:`Path(ws, "~/.zshrc").expanduser()` 不展开,文件被写进 `ws/~/` 目录);
+- 只在**写**操作上做:读/搜索的越界在真实数据里几乎没有(豁免 /tmp 后 1 次),而它们要判定
+  「搜索范围可能碰到规则子树」—— 实测 `glob(pattern="/etc/*")` 直接无视工作区列出 `/etc`,
+  得为它单独做一套锚点/重叠判定,等真需要再说;
+- **挡不住 `bash`**:`bash` 没有 `path` 参数,可以 `cat`/`rm` 任何文件。这条守卫的目标是
+  「模型用 `write`/`edit`/`delete` 悄悄改工作区外的文件」,不构成沙箱;
+- 整条守卫可以关:`settings.PATH_GUARD = False`(没有 UI,只在代码里改)。
+- 弹窗里 `rule === "path"` 时顶部显示一行警告 + 外面的那个绝对路径
+  (`target`),终端模式的 `describe_approval` 也打印它 —— 说不清为什么被拦,用户只能盲点。
+
 ### 开关
 
 - 输入区工具条(输入框下方)的「人工审批」开关是**会话级**的,状态存在 `sessions.approval_required`;
@@ -103,12 +140,13 @@ graphcode/storage/ (SQLite)
 
 ### 闸门
 
-- 开关打开时,`tool_node` 在执行前调用 `interrupt({reason:"approval", tool_call_id, name, args})`,
+- 判定为要批准时,`tool_node` 在执行前调用
+  `interrupt({reason:"approval", tool_call_id, name, args, rule, target?})`,
   **未批准前工具不会执行**,也不产生任何副作用;
 - 前端收到 `approval_request` 事件后弹出审批窗口(命令原文 / 写入内容 / old→new diff),
   点「批准执行」或「拒绝」;
-  - 弹窗内容只由「工具名 + args」决定,所以有两个坑要防:`APPROVAL_TOOLS` 里有 4 个工具
-    (`bash` / `write` / `edit` / **`job_start`**),以前只写了前三个分支,`job_start`
+  - 弹窗内容只由「工具名 + args」决定,所以有两个坑要防:`APPROVAL_TOOLS` 里有 5 个工具
+    (`bash` / `write` / `edit` / `delete` / **`job_start`**),以前只写了前三个分支,`job_start`
     掉进 edit 的模板里 → 空路径 + 空 diff,一整个空白弹窗;
   - args 的键名也不一定对得上工具签名:实测本库 1244 次 `bash` 调用里有 **549 次(44%)**
     传的是 `command` 而不是 `cmd`(模型把工具描述里的 "shell command" 当成了键名)。
@@ -121,11 +159,12 @@ graphcode/storage/ (SQLite)
   `error: tool call rejected by user (未通过人工审批)` 的 `ToolMessage`,让模型换个做法继续;
 - 审批挂起点同样存在 SQLite 的 checkpoint 里:刷新页面、重启服务后仍能看到并处理待审批,
   `GET /api/sessions/{id}` 的 `pending_approval` 字段就是它;
-- 一批里有多个审批工具时逐个询问;每次新的 `bash`/`write`/`edit` 都会重新询问(审批结论不会被记住);
+- 一批里有多个审批工具时逐个询问;每次新的 `bash`/`write`/`edit`/`delete` 都会重新询问(审批结论不会被记住);
 - 待审批时也可以直接发新消息(前端会确认),等于放弃这次审批,挂起的工具调用不会执行;
 - **安全约束**:checkpoint 里已有待审批挂起时,`/api/approve` 与 `/api/resume` 的这次运行
   一定强制开启闸门,保证已经记录的决定被消费——否则关掉开关后点「拒绝」会被悄悄丢弃
-  (实测过:那样命令会被执行)。
+  (实测过:那样命令会被执行);同理,待审批期间 `/api/workspace` 会拒绝切换工作区
+  (路径级的判定依赖工作区,换了以后重新判定的结果会不一样);
 
 ## 持久化
 
@@ -627,7 +666,7 @@ uv publish                               # 需要 UV_PUBLISH_TOKEN(pypi-...)
   (呼吸灯 + 阶段状态 + 3 行实时预览);顶栏「精简 / 详细」按钮切换(见下文「界面模式」)
 - Token 级流式展示模型回复
 - 工具调用卡片:命令/参数、运行状态、可折叠输出
-- 人工审批:输入区工具条的会话级开关(默认关闭),打开后执行 `bash`/`write`/`edit`/`delete` 前弹窗确认,批准后才真正执行,拒绝则回传错误让模型换个做法(见下文「人工审计」)
+- 人工审批:输入区工具条的会话级开关(默认关闭),打开后执行 `bash`/`write`/`edit`/`delete` 前弹窗确认,批准后才真正执行,拒绝则回传错误让模型换个做法;**另外 `write`/`edit`/`delete` 的目标落在工作区之外时始终要批准**(路径级守卫,与开关无关)(见下文「人工审计」)
 - 图片输入:选图 / 粘贴 / 拖拽,跟着消息一起发给模型(见下文「图片输入与思考强度」)
 - 思考强度:输入区工具条的会话级下拉(`关` / `低` / `高` / `最高`),思维链以可折叠块实时展示
 - 工作区选择:侧栏顶部的工作区选择器 + 会话按工作区归拢,每个会话可在自己的目录里工作(见下文「工作区」)
