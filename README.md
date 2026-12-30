@@ -82,6 +82,16 @@ graphcode/storage/ (SQLite)
 | `stopped` | 本轮因用户暂停而挂起(`resumable=true` 表示可点「继续运行」恢复) |
 | `error` / `done` | 错误提示 / 本轮结束 |
 
+`tool_start` 的去重(`api/worker.py: emit_tool_starts`):
+
+- 一次模型调用可能一口气给多个 tool_call,`llm_call` 节点结束时**全部**广播 `tool_start`;
+- 同一个 `id` 只广播一次:本次运行已广播过的、以及运行开始时 checkpoint 里已有的消息(重放)都跳过
+  —— 用 `announced_ai_ids`(从 `replay_ai_ids` 打底)记录;
+- 为什么必须记:`llm_call` 的 update 里**不只是**新回复 —— 旧工具参数截短 / 工具结果替身会把被改过的
+  **旧消息**一起写回状态(同 id 原位替换)。那些旧消息的 `tool_start` 早就发过了,再发一遍会让前端
+  把已经跑完的卡片重新标成 `running`(而且永远等不到 `tool_end`),折叠块标题就一直显示那个旧工具
+  (实测症状:标题卡在「工具调用中 `write`」,而预览行全是后来的 `bash`)。
+
 停止/恢复基于 LangGraph checkpointer(`graphcode/storage/db.py` 中的 `SqliteSaver`)与 `interrupt()`:
 - `POST /api/stop` 暂停当前运行:正在执行的工具(如 bash 进程组)会被真正中止;通过 `interrupt()` 把当前挂起点写入 checkpoint,被中止的工具不产生结果,等待恢复后重新执行(若工具在暂停信号到达前已经跑完,则照常提交其真实结果,恢复时不会重复执行)。
 - `POST /api/resume` 以 `input=None` 从最后一个挂起点继续运行:继续执行未完成的工具调用或重新生成被暂停的模型回复。没有挂起任务时返回错误「没有可恢复的中断点」,不修改会话状态。
