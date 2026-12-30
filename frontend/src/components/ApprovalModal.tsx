@@ -1,4 +1,4 @@
-/** 人工审批弹窗:bash / write / edit / job_start 必须批准后才能执行。
+/** 人工审批弹窗:bash / write / edit / delete / job_start 必须批准后才能执行。
  *
  *  弹窗内容完全由「工具名 + args」决定,所以有两个坑要挡住:
  *   1. 以前只写了 bash / write / edit 三个分支,`job_start` 掉进 edit 的分支,
@@ -17,6 +17,7 @@ const REQUIRED_ARGS: Record<string, string[]> = {
   bash: ["cmd"],
   write: ["path", "content"],
   edit: ["path", "old_text", "new_text"],
+  delete: ["path"],
   job_start: ["cmd"],
 };
 
@@ -70,7 +71,7 @@ function Value(props: { value: string; className?: string; prefix?: string }) {
   );
 }
 
-/** 人工审批弹窗：bash / write / edit / job_start 必须批准后才能执行 */
+/** 人工审批弹窗：bash / write / edit / delete / job_start 必须批准后才能执行 */
 export function ApprovalModal({
   request,
   busy,
@@ -126,6 +127,13 @@ export function ApprovalModal({
               {args.replace_all === true && (
                 <div className="approval-note">替换所有匹配项</div>
               )}
+            </>
+          ) : request.name === "delete" ? (
+            <>
+              <div className="approval-path">{path || "（未指定路径）"}</div>
+              <div className="approval-note">
+                删除后无法恢复（目录会连同里面的内容一起删除）
+              </div>
             </>
           ) : (
             // job_start 以及以后新增的任何工具:参数原样列出来,不做「猜字段」的渲染

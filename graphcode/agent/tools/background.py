@@ -10,7 +10,7 @@ from langchain.tools import tool
 
 from graphcode import jobs
 from graphcode.common.runtime import is_cancelled, workspace
-from graphcode.common.text import truncate
+from graphcode.common.text import truncate_output
 from graphcode.settings import CANCELLED_TOOL_RESULT
 
 
@@ -56,8 +56,9 @@ def job_start(cmd: str, name: str = "") -> str:
         head += f" (port {job.port})"
     first = job.tail(jobs.STARTUP_LOG_LINES).strip()
     if job.status != "running":
-        return truncate(
-            f"error: {head} but it exited immediately with code {job.exit_code}\n{first}"
+        return truncate_output(
+            f"error: {head} but it exited immediately with code {job.exit_code}\n{first}",
+            "job_start",
         )
     body = f"{head}\npid={job.pid}"
     if first:
@@ -66,7 +67,7 @@ def job_start(cmd: str, name: str = "") -> str:
         f"\n\nIt keeps running in the background. "
         f"Use job_logs('{job.id}') / job_stop('{job.id}') / job_list() to manage it."
     )
-    return truncate(body)
+    return truncate_output(body, "job_start")
 
 
 @tool
@@ -77,7 +78,7 @@ def job_list() -> str:
     items = jobs.JOBS.list(jobs.current_session())
     if not items:
         return "no background jobs"
-    return truncate("\n".join(_job_summary(job) for job in items))
+    return truncate_output("\n".join(_job_summary(job) for job in items), "job_list")
 
 
 @tool
@@ -101,7 +102,9 @@ def job_logs(job_id: str, lines: int = 50) -> str:
         + (f" exit={job.exit_code}" if job.exit_code is not None else "")
         + "]"
     )
-    return truncate(f"job {job.id} {status} {job.name}\n{text or '(no output yet)'}")
+    return truncate_output(
+        f"job {job.id} {status} {job.name}\n{text or '(no output yet)'}", "job_logs"
+    )
 
 
 @tool

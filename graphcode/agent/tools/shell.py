@@ -7,20 +7,40 @@ import time
 from langchain.tools import tool
 
 from graphcode.common.runtime import is_cancelled, workspace
-from graphcode.common.text import truncate
+from graphcode.common.text import truncate_output
 from graphcode.jobs import terminate_process
-from graphcode.settings import BASH_TIMEOUT, CANCELLED_TOOL_RESULT
+from graphcode.settings import (
+    BASH_TIMEOUT,
+    BASH_TIMEOUT_MAX,
+    CANCELLED_TOOL_RESULT,
+)
 
 
 @tool
-def bash(cmd: str) -> str:
-    """Run a shell command and return its combined stdout/stderr.
+def bash(cmd: str, timeout: int = BASH_TIMEOUT) -> str:
+    """Run a shell command and return its combined stdout/stderr with the exit code.
+
+    Usage:
+    - The parameter name is `cmd` (a single shell command string).
+    - The working directory is already the workspace; avoid `cd` (chain with
+      `&&` instead) so the directory stays stable.
+    - `timeout` defaults to 30s (max 600s). For anything long-running — dev
+      servers, watchers, `tail -f` — use `job_start` instead: bash waits for the
+      command to finish and kills it at the timeout.
+    - Output over ~30K chars is truncated in the middle; the full output is
+      saved to a file and its path is given in the result (read it or grep it).
 
     Args:
         cmd: The shell command to execute
+        timeout: Seconds before the command is killed (default 30, max 600)
     """
     if is_cancelled():
         return CANCELLED_TOOL_RESULT
+    try:
+        limit = int(timeout)
+    except (TypeError, ValueError):
+        limit = BASH_TIMEOUT
+    limit = max(1, min(limit, BASH_TIMEOUT_MAX))
     try:
         # start_new_session:让命令及子进程处于独立进程组,停止时可以整组杀掉
         proc = subprocess.Popen(
@@ -51,7 +71,7 @@ def bash(cmd: str) -> str:
     out_thread.start()
     err_thread.start()
 
-    deadline = time.monotonic() + BASH_TIMEOUT
+    deadline = time.monotonic() + limit
     cancelled = False
     timed_out = False
     while proc.poll() is None:
@@ -77,9 +97,12 @@ def bash(cmd: str) -> str:
     if cancelled:
         return CANCELLED_TOOL_RESULT
     if timed_out:
-        return f"error: command timed out after {BASH_TIMEOUT}s"
+        return (
+            f"error: command timed out after {limit}s"
+            f" (use a larger timeout, or job_start for long-running commands)"
+        )
 
     output = "".join(out_chunks) + "".join(err_chunks)
     if proc.returncode != 0:
         output = f"[exit code {proc.returncode}]\n{output}"
-    return truncate(output.strip() or "(empty)")
+    return truncate_output(output.strip() or "(empty)", "bash")

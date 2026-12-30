@@ -131,4 +131,10 @@ def delete_session(session_id: str) -> bool:
         pass  # checkpointer 侧没有该 thread 时可能报错,忽略
     history.delete(session_id)
     usage.delete(session_id)
+    try:
+        from graphcode.common import artifacts
+
+        artifacts.clear_session(session_id)  # 工具输出落盘的文件也随之清掉
+    except Exception:
+        pass
     return existed

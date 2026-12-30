@@ -83,7 +83,11 @@ def tool_node(state: dict):
             # 否则下一轮请求模型 API 会返回 400
             return {
                 "messages": [
-                    ToolMessage(content=REJECTED_TOOL_RESULT, tool_call_id=tool_call["id"])
+                    ToolMessage(
+                        content=REJECTED_TOOL_RESULT,
+                        tool_call_id=tool_call["id"],
+                        name=name,
+                    )
                 ]
             }
 
@@ -107,7 +111,11 @@ def tool_node(state: dict):
             {"reason": "stopped by user", "node": "tool_node", "tool_call_id": tool_call["id"]}
         )
 
-    return {"messages": [ToolMessage(content=observation, tool_call_id=tool_call["id"])]}
+    return {
+        "messages": [
+            ToolMessage(content=observation, tool_call_id=tool_call["id"], name=name)
+        ]
+    }
 
 
 def limit_node(state: dict):
@@ -118,7 +126,9 @@ def limit_node(state: dict):
     """
     last_message = state["messages"][-1]
     results = [
-        ToolMessage(content=SKIPPED_TOOL_RESULT, tool_call_id=call["id"])
+        ToolMessage(
+            content=SKIPPED_TOOL_RESULT, tool_call_id=call["id"], name=call.get("name")
+        )
         for call in last_message.tool_calls
     ]
     return {"messages": [*results, AIMessage(content=STEP_LIMIT_NOTICE)]}

@@ -33,9 +33,11 @@ export const MAX_ATTACHMENTS = 6;
 /** 工具图标:工具卡片、过程预览、审批弹窗共用一张表(按名字查,查不到用 ⚙️) */
 export const TOOL_ICONS: Record<string, string> = {
   bash: "$",
+  ls: "📁",
   read: "📄",
   write: "✏️",
   edit: "✂️",
+  delete: "🗑",
   grep: "🔍",
   glob: "🗂",
   web_search: "🌐",

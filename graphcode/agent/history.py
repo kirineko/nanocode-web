@@ -1,9 +1,14 @@
-"""消息历史的切分与修复:压缩边界、工具配对、挂起调用查找。"""
+"""消息历史的切分与修复:压缩边界、工具配对、挂起调用查找、旧工具结果替身。"""
+
+from typing import cast
 
 from langchain.messages import AIMessage, AnyMessage, HumanMessage, ToolMessage
 
-from graphcode.common.text import estimate_message_tokens
+from graphcode.common.text import estimate_message_tokens, message_text
 from graphcode.settings import (
+    EVICT_PREVIEW_CHARS,
+    EVICT_TOOL_RESULT_KEEP_TOKENS,
+    EVICT_TOOL_RESULT_TOKENS,
     INTERRUPTED_TOOL_RESULT,
     KEEP_RECENT_MESSAGES,
     KEEP_RECENT_TOKENS,
@@ -39,7 +44,9 @@ def ensure_tool_results(messages: list[AnyMessage]) -> list[AnyMessage]:
                 result = tool_results.get(call["id"])
                 if result is None:
                     result = ToolMessage(
-                        content=INTERRUPTED_TOOL_RESULT, tool_call_id=call["id"]
+                        content=INTERRUPTED_TOOL_RESULT,
+                        tool_call_id=call["id"],
+                        name=call.get("name"),
                     )
                 repaired.append(result)
             i = j
@@ -51,6 +58,77 @@ def ensure_tool_results(messages: list[AnyMessage]) -> list[AnyMessage]:
         repaired.append(msg)
         i += 1
     return repaired
+
+
+def _evict_stub(text: str, label: str) -> str:
+    """一条工具结果的替身:头尾预览 + 完整内容的落盘路径。落盘失败就只留预览。"""
+    try:
+        from graphcode.common import artifacts
+        from graphcode.jobs import current_session
+
+        path = artifacts.save(text, label, current_session())
+        where = (
+            f"full output saved to {path} — "
+            f"use read(path, offset, limit) or grep to inspect it"
+        )
+    except Exception:
+        where = "the full output is no longer available"
+    omitted = len(text) - EVICT_PREVIEW_CHARS * 2
+    return (
+        f"... [earlier {label} output elided to save context: {len(text)} chars total, "
+        f"{omitted} chars omitted; {where}] ...\n"
+        f"{text[:EVICT_PREVIEW_CHARS]}\n"
+        f"... [elided] ...\n"
+        f"{text[-EVICT_PREVIEW_CHARS:]}"
+    )
+
+
+def evict_old_tool_results(
+    messages: list[AnyMessage],
+    *,
+    budget: int = EVICT_TOOL_RESULT_TOKENS,
+    keep_budget: int = EVICT_TOOL_RESULT_KEEP_TOKENS,
+) -> tuple[list[AnyMessage], list[AnyMessage]]:
+    """把较早的、过大的工具结果换成头尾预览(完整内容落盘)。
+
+    为什么要有这一层:整段摘要(compact)代价大 —— 要调模型生成摘要,而且会把整个
+    前缀换掉(DeepSeek 的前缀缓存直接冷掉)。工具结果才是上下文增长的大头,先做一层
+    廉价的裁剪:只把「较早的」结果缩成预览,最近的结果原样保留。
+
+    预算带滞后:所有工具结果合计超过 `budget` 才动手,一动就把总量砍到 `keep_budget`
+    以下 —— 一次替换一整批,而不是每轮都动一点:每动一次就换掉一次前缀,缓存就冷一次。
+
+    返回 (新消息列表, 被替换的消息列表)。被替换的消息保留原 id,所以用 add_messages
+    写回状态时是原位替换(不会挪到末尾),模型看到的顺序不变。
+    """
+    tool_indices = [i for i, msg in enumerate(messages) if isinstance(msg, ToolMessage)]
+    total = sum(estimate_message_tokens(messages[i]) for i in tool_indices)
+    if total <= budget:
+        return messages, []
+
+    remaining = total
+    updated: dict[int, ToolMessage] = {}
+    for i in tool_indices:  # 从最旧往新替换,直到总量降到 keep_budget 以下
+        if remaining <= keep_budget:
+            break
+        msg = messages[i]
+        if not msg.id:
+            continue  # 没有 id 就没法原位替换(写回时会被当成新消息追加),跳过
+        text = message_text(msg.content)
+        if len(text) <= EVICT_PREVIEW_CHARS * 2:
+            continue  # 本来就没多少内容,换成预览没有意义
+        stub = _evict_stub(text, msg.name or "tool")
+        if len(stub) >= len(text):
+            continue  # 替身没比原文短,不值得换
+        replaced = cast(ToolMessage, msg.model_copy(update={"content": stub}))
+        remaining -= estimate_message_tokens(msg)
+        remaining += estimate_message_tokens(replaced)
+        updated[i] = replaced
+
+    if not updated:
+        return messages, []
+    new_messages = [updated.get(i, msg) for i, msg in enumerate(messages)]
+    return new_messages, list(updated.values())
 
 
 def pending_tool_call(messages: list[AnyMessage]):

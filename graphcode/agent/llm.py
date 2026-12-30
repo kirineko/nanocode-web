@@ -10,7 +10,7 @@ from langchain_core.runnables import RunnableConfig
 from langgraph.types import interrupt
 
 from graphcode import config, storage
-from graphcode.agent.history import ensure_tool_results
+from graphcode.agent.history import ensure_tool_results, evict_old_tool_results
 from graphcode.agent.tools import tools
 from graphcode.common.runtime import current_reasoning_effort, is_cancelled, workspace
 from graphcode.settings import (
@@ -131,9 +131,14 @@ def llm_call(state: dict, config: RunnableConfig | None = None):
     if is_cancelled():
         interrupt({"reason": "stopped by user", "node": "llm_call"})
 
+    messages = ensure_tool_results(state["messages"])
+    # 较早的超大工具结果换成头尾预览(完整内容落盘):省上下文、推迟整段摘要。
+    # 被替换的消息要写回状态(同 id 原位替换),否则每次调用都重算、前缀每轮都变。
+    messages, evicted = evict_old_tool_results(messages)
+
     prompt = [
         SystemMessage(content=build_system_prompt(state.get("summary") or ""))
-    ] + ensure_tool_results(state["messages"])
+    ] + messages
 
     # 自己消费流式 chunk:每个 chunk 之间检查停止信号,用户暂停时立即关闭流并 interrupt,
     # 不会继续跑完整个模型输出;累积出的消息保留流式 chunk 的 id,避免重复发送 token。
@@ -170,7 +175,8 @@ def llm_call(state: dict, config: RunnableConfig | None = None):
         # 累计进会话用量:界面的「本会话缓存命中率」用它(旧消息的 usage 会被压缩删掉)
         record_usage(config, acc.usage_metadata)
 
-    return {"messages": [response], "llm_calls": llm_calls}
+    # evicted 与 response 一起写回:同 id 的消息原位替换,新回复追加在末尾
+    return {"messages": [*evicted, response], "llm_calls": llm_calls}
 
 
 def build_system_prompt(summary: str = "") -> str:
@@ -178,7 +184,7 @@ def build_system_prompt(summary: str = "") -> str:
     prompt = (
         "You are a coding agent. You help the user read, write and refactor code.\n"
         f"Working directory: {workspace()}\n"
-        "Prefer read/grep/glob to understand code before editing.\n"
+        "Prefer ls/read/grep/glob to understand code before editing.\n"
         "Use edit for precise changes; verify with bash (e.g. run tests) when useful.\n"
         "Use web_search for up-to-date or external information (library docs, releases, error\n"
         "messages, API references) and web_fetch to read a specific page in full. Cite the\n"

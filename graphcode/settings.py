@@ -11,8 +11,21 @@ DEFAULT_REASONING_EFFORT = "high"  # 与 DeepSeek 的默认一致
 # 工作区与工具输出约束
 DEFAULT_CWD = os.getcwd()  # 默认工作区:进程启动目录;web 端可按会话指定别的目录
 MAX_OUTPUT = 30_000  # 工具输出最大字符数,防止撑爆上下文
-BASH_TIMEOUT = 30  # bash 命令超时(秒)
+BASH_TIMEOUT = 30  # bash 命令默认超时(秒)
+BASH_TIMEOUT_MAX = 600  # bash 的 timeout 参数上限(秒)
+GREP_MAX_MATCHES = 200  # grep 默认最多返回多少条命中(超了会提示缩小范围)
+GREP_MAX_MATCHES_LIMIT = 1000  # grep 的 max_count 参数上限
+GLOB_MAX_RESULTS = 2000  # glob 最多返回多少个路径
 IGNORE_DIRS = {".git", "__pycache__", "node_modules", ".venv", "venv", "dist", "build"}
+
+# 历史里旧工具结果的「替身」:整段摘要代价大(要调模型 + 换掉整个前缀),
+# 先用廉价办法把较早的超大工具结果换成头尾预览(完整内容落盘,给路径)。
+# 预算带滞后:总工具结果超过 EVICT_TOOL_RESULT_TOKENS 才动手,一动就把总量砍到
+# EVICT_TOOL_RESULT_KEEP_TOKENS 以下 —— 一次替换一整批,避免每轮都改前缀
+# (改前缀会让 DeepSeek 的前缀缓存整个冷掉)。
+EVICT_TOOL_RESULT_TOKENS = 80_000
+EVICT_TOOL_RESULT_KEEP_TOKENS = 40_000
+EVICT_PREVIEW_CHARS = 1_500  # 替身保留的头尾各多少字符
 
 # 界面历史分页。两种单位:
 #   - 按记录条数(详细模式):一次读 HISTORY_PAGE_MESSAGES 条(一条 AI 消息 + 它的工具结果
@@ -58,7 +71,7 @@ WEB_RETRY_BACKOFF = 1.5  # 重试退避基数(秒),第 n 次等 BACKOFF * 2**n
 MAX_LLM_CALLS = 200
 
 # 人工审批:这些工具会改文件或执行命令,可以要求用户批准后才执行
-APPROVAL_TOOLS = {"bash", "write", "edit", "job_start"}
+APPROVAL_TOOLS = {"bash", "write", "edit", "delete", "job_start"}
 
 # 工具结果里的固定文案(前后端都按它们判断取消/拒绝/中断)
 CANCELLED_TOOL_RESULT = "error: cancelled by user"

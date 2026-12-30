@@ -15,7 +15,7 @@ from langchain.tools import tool
 
 from graphcode import config
 from graphcode.common.runtime import is_cancelled
-from graphcode.common.text import truncate
+from graphcode.common.text import truncate_output
 from graphcode.settings import (
     CANCELLED_TOOL_RESULT,
     WEB_RETRIES,
@@ -158,7 +158,7 @@ def web_search(
             lines.append(f"   summary: {item['summary']}")
         if need_content and item.get("content"):
             lines.append(f"   content: {item['content']}")
-    return truncate("\n".join(lines))
+    return truncate_output("\n".join(lines), "web_search")
 
 
 def _item_meta(item: dict) -> list[str]:
@@ -197,4 +197,4 @@ def web_fetch(url: str) -> str:
         return f"error: no content could be extracted from {url}"
     title = (data.get("title") or "").strip()
     header = f"# {title}\n{url}" if title else url
-    return truncate(f"{header}\n\n{content}")
+    return truncate_output(f"{header}\n\n{content}", "web_fetch")
