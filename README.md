@@ -303,6 +303,17 @@ checkpoint(连同它们的 `writes` 记录),删掉的都是不会再被读的旧
 长会话仍在增长的部分是**当前状态本身**(消息越多每份快照越大),这部分由上下文压缩
 (`settings.AUTO_COMPACT_RATIO`)控制。
 
+### 写 checkpoint 前剥掉思考内容(`reasoning_content`)
+
+DeepSeek 的思考内容只给界面看,**从不发给模型**(实测 `_get_request_payload` 里没有它),
+却跟着 `additional_kwargs` 一起存在每份快照里。实测 45 行 checkpoint 有 43 行带着它,
+占消息内容的 26%(582KB 里 204KB、1.15MB 里 351KB)≈ 14MB 白占 × 10 份快照。
+
+`storage/db.py` 的 `ReasoningFreeSqliteSaver` 在 `put()` 之前把 `messages` 通道里的
+`reasoning_content` 剥掉(用 `model_copy` 而不是原地删:同一个对象还在图里跑,
+worker 还要从它读出 reasoning 写进**界面历史流水**)。为什么放在 checkpointer 这一层:
+消息产出时不能删(流水要它),真正落盘的那一刻才是合适的时机。
+
 会话相关接口:
 
 | 接口 | 说明 |
@@ -440,6 +451,12 @@ checkpoint(连同它们的 `writes` 记录),删掉的都是不会再被读的旧
 其他细节:
 
 - 摘要调用是独立的模型调用(`agent.llm.summary_model`,`max_tokens=settings.SUMMARY_MAX_TOKENS=4000`),不走 `llm_call`,因此不计入 `MAX_LLM_CALLS` 步数预算,也不会把摘要文本推给前端当 token;
+- **压缩掉的历史原文会落盘**:`_offload_history` 把这次被摘要替换的消息追加进
+  `~/.graphcode/artifacts/<session>/conversation_history.md`(每次压缩一段),`compaction.history_path`
+  记下路径,`llm_call` 把它拼进 system prompt 的 `## Compacted history (full text)` 段 —— 摘要是有损的,
+  有了路径模型可以自己用 `read`/`grep` 把被压掉的细节翻回来(以前压缩是**彻底丢弃**:界面流水还在,
+  但模型看不到)。落盘必须在 `summarize` **之后**:分叉摘要要求请求前缀与主请求一致,若提前写出来,
+  system 提示词里就会多一段路径说明,前缀对不上、缓存白费;
 - 送进摘要的单条消息按 `SUMMARY_MSG_MAX_CHARS=8000`(保留头尾)截断,总量按 `SUMMARY_INPUT_MAX_CHARS=240K` 截断,避免摘要请求本身就超窗口;
 - 摘要调用自己消费流式 chunk 并轮询停止信号,压缩途中点停止同样能立刻中断;
 - 步数预算改用 `state.llm_calls` 计数(`should_continue`),不再数消息条数——否则压缩删掉消息会把本轮的步数预算清零。
@@ -447,23 +464,46 @@ checkpoint(连同它们的 `writes` 记录),删掉的都是不会再被读的旧
   压缩后 checkpoint 里只剩「摘要 + 最近若干条」,但界面上往回翻仍能看到完整对话;
   摘要文本可在输入区工具条的「📝 摘要」查看(面板向上弹出)。
 
+### 历史修复(为什么每次请求前都要补 ToolMessage)
+
+`agent/history.py: ensure_tool_results` 在 `llm_call` 组装 prompt 前跑一遍,修两类不合法历史
+——模型 API 对这两类都会直接返回 400(`An assistant message with 'tool_calls' must be followed
+by tool messages`):
+
+1. **工具调用没有结果**:运行在 `tool_node` 中途被停止/抛错时,checkpoint 里可能只剩
+   `AIMessage(tool_calls)`;补一条 `INTERRUPTED_TOOL_RESULT`。孤立的 `ToolMessage` 直接丢掉。
+2. **`invalid_tool_calls`(模型把 arguments 写成坏 JSON)**:`_convert_message_to_dict` 会把它们
+   **混在 `tool_calls` 里**发给模型,所以它们同样必须有配对的 `ToolMessage` —— 补一条
+   `MALFORMED_TOOL_RESULT`(文案与「被中断」分开,免得模型以为工具跑过一半)。
+   以前只遍历 `msg.tool_calls`,这类调用没人补结果,下一轮请求必然 400。
+
 ### 工具输出落盘与「旧结果替身」
 
 `MAX_OUTPUT`(30K 字符)原来是把中段**永久丢弃**:模型想看被丢掉的那段只能重跑命令(有副作用
-的命令还不能重跑)。现在分两层:
+的命令还不能重跑)。现在分三层:
 
 1. **单次输出过大 → 落盘**(`common/text.py: truncate_output`):完整内容写进
    `~/.graphcode/artifacts/<session>/<label>-<hash>.txt`(内容寻址,重复落盘幂等),工具结果里
    只留头尾 + 路径 + 一句「用 `read(path, offset, limit)` 或 `grep` 看剩下的」。落盘失败(磁盘/权限)
    退回中段截断,不让工具因此报错。删除会话时该目录一并清掉。
-2. **较早的超大结果 → 替身**(`agent/history.py: evict_old_tool_results`,在 `llm_call` 组装
-   prompt 之前):把所有 `ToolMessage` 里较早的、大块的换成「头尾预览 + 路径」。
-   **带滞后的预算**:所有工具结果合计超过 `EVICT_TOOL_RESULT_TOKENS`(80K token)才动手,一动就
-   砍到 `EVICT_TOOL_RESULT_KEEP_TOKENS`(40K)以下 —— 一次替换一整批,不是每轮动一点。
-   为什么带滞后:每改一次前缀,DeepSeek 的前缀缓存就整个冷掉(见下文),小步频改比整段摘要还亏。
+2. **较早的超大工具「参数」→ 截短**(`agent/history.py: shrink_old_tool_args`):`write` 的
+   `content`、`edit` 的 `old_text`/`new_text` 都在 `AIMessage.tool_calls` 里,压缩前一直全量
+   留在上下文。实测三个真实会话的当前上下文:工具参数占 **21% / 44% / 26%**(最大头是
+   `write.content`,一个会话累计 12 万 token),比工具结果还猛。单个字符串参数截到
+   `EVICT_ARG_MAX_CHARS`(2000 字符)+ 一句说明;预算 `EVICT_TOOL_ARG_TOKENS`(60K)→
+   `EVICT_TOOL_ARG_KEEP_TOKENS`(20K),同样带滞后。
+   - **只截已经有 `ToolMessage` 结果的调用**:待执行的调用把参数截了,工具就会收到残缺参数。
+3. **较早的超大工具「结果」→ 替身**(`agent/history.py: evict_old_tool_results`):把较早的
+   `ToolMessage` 换成「头尾预览 + 落盘路径」。预算 `EVICT_TOOL_RESULT_TOKENS`(80K)→
+   `EVICT_TOOL_RESULT_KEEP_TOKENS`(40K)。
 
-被替换的消息**保留原 id** 写回状态(`add_messages` 同 id 原位替换),所以模型看到的顺序不变。
-这一层的目的是推迟整段摘要 —— 摘要要调模型、还要换掉整个前缀,比这里贵得多。
+两层的预算都**带滞后**:合计超过阈值才动手,一动就砍到 keep 以下 —— 一次替换一整批,不是每轮
+动一点。为什么带滞后:每改一次前缀,DeepSeek 的前缀缓存就整个冷掉(见下文),小步频改比整段
+摘要还亏。
+
+被改动的消息**保留原 id** 写回状态(`add_messages` 同 id 原位替换),所以模型看到的顺序不变。
+界面历史流水(`messages` 表)里记的是原文(`INSERT OR IGNORE`,同 key 不会覆盖)。
+这两层的目的是推迟整段摘要 —— 摘要要调模型、还要换掉整个前缀,比这里贵得多。
 
 ### DeepSeek 前缀缓存(怎么提高命中率)
 
@@ -808,7 +848,7 @@ Web 端(顶栏「▶ 服务」按钮 + 右侧抽屉):
 |---|---|---|
 | `bash(cmd, timeout=30)` | 执行 shell 命令 | `timeout` 默认 30s、上限 600s;输出超 `MAX_OUTPUT` 落盘 |
 | `ls(path=".")` | 列目录(目录名带 `/`) | |
-| `read(path, offset=1, limit=2000)` | 读文本文件 | 第一行是状态头 `@@ lines A-B of TOTAL \| next offset N @@` |
+| `read(path, offset=1, limit=2000)` | 读文本文件 | 第一行是状态头 `@@ lines A-B of TOTAL \| next offset N @@`;一页还受 `MAX_OUTPUT` 字符预算限制 |
 | `write(path, content)` | 写/覆盖整份文件 | 不需要先读 |
 | `edit(path, old_text, new_text, replace_all=False)` | 精确替换 | `old_text` 必须是原文(别带行号/状态头) |
 | `delete(path)` | 删文件或目录(递归) | 不可恢复,在 `APPROVAL_TOOLS` 里 |
@@ -821,6 +861,12 @@ Web 端(顶栏「▶ 服务」按钮 + 右侧抽屉):
 
 - **read 的状态头**:给 `next offset` 模型不用自己算下一页从第几行开始;状态头之前的任何说明都
   不属于文件内容 —— `edit` 的 `old_text` 不能带行号前缀也不能带状态头(docstring 写清楚了)。
+- **read 的一页受字符预算约束,而且状态头不能撒谎**(`read_window`):一页同时受 `limit`(行数)和
+  `MAX_OUTPUT`(字符数)限制,按行累加、放不下就在**完整行边界**停,头里报真实的 `end` 与
+  `next offset`,末尾补一句「stopped at line N … output size limit」。以前是先取 `limit` 行再交给
+  `truncate_output`,中段被挖掉后头里还写着「lines 1-1200」(假的),而且那份内容还白写一份
+  artifact(内容是带行号文本,再 `read` 回来会叠行号)。单行本身就超预算时只给它开头一段,
+  头里写 `truncated mid-line | N of M chars` —— 没有任何 offset 能取到剩下的部分。
 - **read 的边界反馈**:空文件 / `offset` 越界 / `limit < 1` 各给明确报错(以前一律 `(empty)`,
   分不清是空文件还是越界)。
 - **grep 三种输出模式**:`content`(默认,`path:line: 文本`)、`files_with_matches`、`count`;
