@@ -122,13 +122,18 @@ class JobManager:
         job = self.get(job_id)
         if job is None:
             return None, "job 不存在"
-        if job.status != "running" or job.proc is None:
-            return job, ""  # 已经结束了,幂等返回
-        # 先改状态,避免读线程把它标成「自己结束」
-        job.status = "stopped"
+        # 状态的读-改必须在 job.lock 里:pump_job 的收尾也是在锁里判 status 再改写。
+        # 之前这里不持锁,两边一交错就能把已经停掉的 job 又标回「自己结束」并写进
+        # 被 kill 的退出码。terminate_process 会等几秒,pump_job 还要拿这把锁写日志,
+        # 所以不能全程持有 —— 只在改状态的那两小段持锁。
+        with job.lock:
+            if job.status != "running" or job.proc is None:
+                return job, ""  # 已经结束了,幂等返回
+            job.status = "stopped"
         terminate_process(job.proc)
-        job.exit_code = job.proc.returncode
-        job.ended_at = time.time()
+        with job.lock:
+            job.exit_code = job.proc.returncode
+            job.ended_at = time.time()
         return job, ""
 
     def restart(self, job_id: str) -> tuple[Job | None, str]:

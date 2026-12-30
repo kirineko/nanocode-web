@@ -12,7 +12,7 @@ from typing import Any
 
 MAX_LOG_CHARS = 200_000  # 每个 job 保留的日志字符上限(环形缓冲,超出丢最旧的)
 MAX_JOBS = 32  # 登记表上限,超出时先淘汰最老的已结束 job
-STOP_TIMEOUT = 5.0  # SIGTERM 后等多久再 SIGKILL(秒)
+STOP_TIMEOUT = 3.0  # SIGTERM 后等多久再 SIGKILL(秒);太长会让点「停止」的人干等
 STARTUP_PROBE_SECONDS = 1.2  # 启动后观察这么久,用来捕获「秒退」并抓首批日志
 STARTUP_LOG_LINES = 20  # 启动时回给模型的首批日志行数
 
@@ -78,7 +78,8 @@ def terminate_process(proc: subprocess.Popen, timeout: float = STOP_TIMEOUT) -> 
     if proc.poll() is not None and not group_alive():
         return
     signal_group(signal.SIGTERM)
-    deadline = time.monotonic() + min(timeout, 3.0)
+    # 上限就是 STOP_TIMEOUT:调用方传更大的值也不会等更久(停止要快,不能拖住接口)
+    deadline = time.monotonic() + min(timeout, STOP_TIMEOUT)
     while (proc.poll() is None or group_alive()) and time.monotonic() < deadline:
         if proc.poll() is None:
             try:
