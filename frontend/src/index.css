@@ -830,6 +830,10 @@ body {
   border-radius: 8px;
   background: var(--panel);
   overflow: hidden;
+  /* 消息区是纵向 flex 滚动容器:flex 子项默认 flex-shrink:1,而 overflow:hidden 又把
+     auto 最小高度算成 0,结果块会被压成只剩边框的 2px 细线(看起来「完全没有样式」)。
+     必须显式禁止收缩 */
+  flex: 0 0 auto;
 }
 
 .process-head {

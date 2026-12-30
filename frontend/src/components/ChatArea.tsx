@@ -10,6 +10,7 @@ import {
   type Exchange,
   groupExchanges,
   processStateText,
+  processTitle,
   reuseExchanges,
 } from "../utils/exchanges";
 
@@ -103,7 +104,8 @@ const ExchangeView = memo(function ExchangeView({ exchange }: { exchange: Exchan
   );
 });
 
-/** 中间过程的折叠块:呼吸灯 + 步数指示器 + 状态;展开后是原有的思考块与工具卡片 */
+/** 中间过程的折叠块:呼吸灯 + 步数指示器 + 状态;展开后是原有的思考块与工具卡片。
+ *  标题文案取自 constants 的 PROCESS_LABEL_RUNNING / PROCESS_LABEL_DONE */
 const ProcessFold = memo(function ProcessFold({ exchange }: { exchange: Exchange }) {
   const [open, setOpen] = useState(false);
   const { steps, status } = exchange;
@@ -116,10 +118,10 @@ const ProcessFold = memo(function ProcessFold({ exchange }: { exchange: Exchange
         className="process-head"
         onClick={() => setOpen((value) => !value)}
         aria-expanded={open}
-        title={open ? "收起中间过程" : "展开中间过程(思考与工具调用)"}
+        title={open ? "收起" : "展开查看思考过程与工具调用"}
       >
         <span className={`process-dot ${live ? "live" : ""}`} aria-hidden />
-        <span className="process-title">中间过程</span>
+        <span className="process-title">{processTitle(exchange)}</span>
         {steps > 0 && (
           <span className="process-steps" title={`共 ${steps} 次工具调用`}>
             {steps} 步

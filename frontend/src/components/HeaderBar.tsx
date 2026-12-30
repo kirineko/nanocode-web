@@ -1,7 +1,7 @@
 /** 顶栏:品牌、缺 Key 提示、服务抽屉按钮、上下文条、审批开关、思考强度、界面模式。 */
 
 import { ContextBar } from "./ContextBar";
-import { EFFORT_HINTS, EFFORT_LABELS } from "../constants";
+import { EFFORT_HINTS, EFFORT_LABELS, PROCESS_LABEL_DONE } from "../constants";
 import type { CompactionInfo, ConfigView, ContextUsage, ReasoningEffort } from "../types";
 
 type Props = {
@@ -107,7 +107,7 @@ function UiModeToggle({ compact, onToggle }: { compact: boolean; onToggle: () =>
       aria-pressed={compact}
       title={
         compact
-          ? "精简模式:只显示问题与最终答案,中间过程折叠(点击切换到详细模式)"
+          ? `精简模式:只显示问题与最终答案,其余收进「${PROCESS_LABEL_DONE}」(点击切换到详细模式)`
           : "详细模式:显示全部思考过程与工具调用(点击切换到精简模式)"
       }
     >

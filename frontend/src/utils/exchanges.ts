@@ -7,6 +7,7 @@
  */
 
 import type { Part, TextPart, ToolPart, Turn } from "../types";
+import { PROCESS_LABEL_DONE, PROCESS_LABEL_RUNNING } from "../constants";
 
 export type ExchangeStatus = "running" | "awaiting" | "paused" | "cancelled" | "done";
 
@@ -151,11 +152,17 @@ function sameExchange(a: Exchange, b: Exchange): boolean {
   return a.process.every((turn, i) => turn === b.process[i]);
 }
 
-/** 过程块右侧的状态文案(空串 = 不显示,例如正常跑完) */
+/** 折叠块标题:运行中「生成中…」,其余(完成/暂停/取消)「生成过程」 */
+export function processTitle(exchange: Exchange): string {
+  return exchange.status === "running" ? PROCESS_LABEL_RUNNING : PROCESS_LABEL_DONE;
+}
+
+/** 折叠块右侧的状态文案(空串 = 不显示,例如正常跑完,或刚在等模型输出、标题已经是「生成中…」) */
 export function processStateText(exchange: Exchange): string {
   switch (exchange.status) {
     case "running":
-      return exchange.runningTool ? `正在执行 ${exchange.runningTool}` : "运行中…";
+      // 标题已经写了「生成中…」,这里只补上具体在跑哪个工具
+      return exchange.runningTool ? `正在执行 ${exchange.runningTool}` : "";
     case "awaiting":
       return "等待人工审批";
     case "paused":
