@@ -21,7 +21,7 @@ _COLUMNS = (
 
 
 def derive_title(message: str) -> str:
-    """取首条用户消息的第一行作为标题,过长截断。"""
+    """用首条用户消息当标题:空白(含换行)压成单个空格,过长截断。"""
     text = " ".join(message.split())
     if len(text) <= TITLE_MAX:
         return text

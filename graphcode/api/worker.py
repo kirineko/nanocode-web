@@ -14,7 +14,8 @@ from langgraph.types import Command
 
 from graphcode import jobs, storage
 from graphcode.agent import agent as agent_graph
-from graphcode.api.runtime import RECURSION_LIMIT, SESSIONS, SESSIONS_LOCK, Session, config_for
+from graphcode.agent.graph import RECURSION_LIMIT
+from graphcode.api.runtime import SESSIONS, SESSIONS_LOCK, Session, config_for
 from graphcode.api.snapshot import (
     approval_payload,
     context_brief,

@@ -27,11 +27,6 @@ def middle_truncate(text: str, limit: int) -> str:
     return f"{head}\n... [truncated {len(text) - limit} chars] ...\n{tail}"
 
 
-def truncate(text: str) -> str:
-    """截断过长的输出,保留头尾"""
-    return middle_truncate(text, MAX_OUTPUT)
-
-
 def truncate_output(text: str, label: str = "output") -> str:
     """工具输出超过 MAX_OUTPUT 时:完整内容落盘,只返回头尾预览 + 文件路径。
 

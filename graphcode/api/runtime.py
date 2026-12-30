@@ -13,8 +13,6 @@ from graphcode.agent.graph import RECURSION_LIMIT
 from graphcode.common.runtime import ApprovalSwitch
 from graphcode.settings import DEFAULT_CWD
 
-# 兜底保护,不是主控制手段:main loop 由 settings.MAX_LLM_CALLS 在 limit_node 处收尾。
-
 
 @dataclass
 class Session:
