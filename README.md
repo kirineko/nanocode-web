@@ -50,7 +50,7 @@ graphcode/api/ (FastAPI)
    │  agent.agent.stream(stream_mode=["messages","updates"])
    ▼
 graphcode/agent/graph.py (LangGraph StateGraph: llm_call ⇄ tool_node)
-   本地工具: bash / read / write / edit / grep / glob
+   本地工具: bash / ls / read / write / edit / delete / grep / glob
    联网工具: web_search / web_fetch (DeepSeek 工具 API)
    后台服务: job_start / job_list / job_logs / job_stop  → jobs.JOBS
 
@@ -88,8 +88,8 @@ graphcode/storage/ (SQLite)
 
 ## 人工审计(工具审批)
 
-`bash` / `write` / `edit` 会改动文件或执行任意命令,可以要求**先由用户批准才能执行**;只读工具
-(`read` / `grep` / `glob` / `web_search` / `web_fetch`)永远不审批,避免打扰。要审批的工具由
+`bash` / `write` / `edit` / `delete` 会改动文件或执行任意命令,可以要求**先由用户批准才能执行**;只读工具
+(`ls` / `read` / `grep` / `glob` / `web_search` / `web_fetch`)永远不审批,避免打扰。要审批的工具由
 `settings.APPROVAL_TOOLS` 定义。
 
 ### 开关
@@ -408,6 +408,24 @@ checkpoint(连同它们的 `writes` 记录),删掉的都是不会再被读的旧
   压缩后 checkpoint 里只剩「摘要 + 最近若干条」,但界面上往回翻仍能看到完整对话;
   摘要文本可在输入区工具条的「📝 摘要」查看(面板向上弹出)。
 
+### 工具输出落盘与「旧结果替身」
+
+`MAX_OUTPUT`(30K 字符)原来是把中段**永久丢弃**:模型想看被丢掉的那段只能重跑命令(有副作用
+的命令还不能重跑)。现在分两层:
+
+1. **单次输出过大 → 落盘**(`common/text.py: truncate_output`):完整内容写进
+   `~/.graphcode/artifacts/<session>/<label>-<hash>.txt`(内容寻址,重复落盘幂等),工具结果里
+   只留头尾 + 路径 + 一句「用 `read(path, offset, limit)` 或 `grep` 看剩下的」。落盘失败(磁盘/权限)
+   退回中段截断,不让工具因此报错。删除会话时该目录一并清掉。
+2. **较早的超大结果 → 替身**(`agent/history.py: evict_old_tool_results`,在 `llm_call` 组装
+   prompt 之前):把所有 `ToolMessage` 里较早的、大块的换成「头尾预览 + 路径」。
+   **带滞后的预算**:所有工具结果合计超过 `EVICT_TOOL_RESULT_TOKENS`(80K token)才动手,一动就
+   砍到 `EVICT_TOOL_RESULT_KEEP_TOKENS`(40K)以下 —— 一次替换一整批,不是每轮动一点。
+   为什么带滞后:每改一次前缀,DeepSeek 的前缀缓存就整个冷掉(见下文),小步频改比整段摘要还亏。
+
+被替换的消息**保留原 id** 写回状态(`add_messages` 同 id 原位替换),所以模型看到的顺序不变。
+这一层的目的是推迟整段摘要 —— 摘要要调模型、还要换掉整个前缀,比这里贵得多。
+
 ### DeepSeek 前缀缓存(怎么提高命中率)
 
 DeepSeek 的**上下文硬盘缓存**对所有请求默认开启,规则和 Anthropic/OpenAI 的提示缓存不一样,值得单独说:
@@ -609,11 +627,11 @@ uv publish                               # 需要 UV_PUBLISH_TOKEN(pypi-...)
   (呼吸灯 + 阶段状态 + 3 行实时预览);顶栏「精简 / 详细」按钮切换(见下文「界面模式」)
 - Token 级流式展示模型回复
 - 工具调用卡片:命令/参数、运行状态、可折叠输出
-- 人工审批:输入区工具条的会话级开关(默认关闭),打开后执行 `bash`/`write`/`edit` 前弹窗确认,批准后才真正执行,拒绝则回传错误让模型换个做法(见下文「人工审计」)
+- 人工审批:输入区工具条的会话级开关(默认关闭),打开后执行 `bash`/`write`/`edit`/`delete` 前弹窗确认,批准后才真正执行,拒绝则回传错误让模型换个做法(见下文「人工审计」)
 - 图片输入:选图 / 粘贴 / 拖拽,跟着消息一起发给模型(见下文「图片输入与思考强度」)
 - 思考强度:输入区工具条的会话级下拉(`关` / `低` / `高` / `最高`),思维链以可折叠块实时展示
 - 工作区选择:侧栏顶部的工作区选择器 + 会话按工作区归拢,每个会话可在自己的目录里工作(见下文「工作区」)
-- 6 个编码工具:执行命令、读/写/编辑文件、正则搜索、glob 匹配
+- 8 个编码工具:执行命令、列目录、读/写/编辑/删除文件、正则搜索、glob 匹配(见下文「工具」)
 - 2 个联网工具:`web_search` 搜索、`web_fetch` 抓取网页正文(Markdown),见下文「联网工具」
 - 后台服务:Agent 用 `job_start` 起常驻进程(`npm run dev` / `uvicorn` 等),顶栏「▶ 服务」抽屉里看日志、停止、重启(见下文「后台任务(服务)」)
 - 暂停/续跑:停止会真正中止当前工具并保留挂起点,点「继续运行」从断点继续;挂起状态随 SQLite 持久化,重启服务后也可恢复
@@ -743,6 +761,40 @@ Web 端(顶栏「▶ 服务」按钮 + 右侧抽屉):
 `http://127.0.0.1:<port> ↗` 链接、展开的日志(1s 轮询,新日志自动滚到底),以及自己手动启动
 服务的输入框。顶栏按钮上的角标显示「运行中/总数」。
 
+## 工具
+
+`graphcode/agent/tools/`:
+
+| 工具 | 作用 | 关键参数 |
+|---|---|---|
+| `bash(cmd, timeout=30)` | 执行 shell 命令 | `timeout` 默认 30s、上限 600s;输出超 `MAX_OUTPUT` 落盘 |
+| `ls(path=".")` | 列目录(目录名带 `/`) | |
+| `read(path, offset=1, limit=2000)` | 读文本文件 | 第一行是状态头 `@@ lines A-B of TOTAL \| next offset N @@` |
+| `write(path, content)` | 写/覆盖整份文件 | 不需要先读 |
+| `edit(path, old_text, new_text, replace_all=False)` | 精确替换 | `old_text` 必须是原文(别带行号/状态头) |
+| `delete(path)` | 删文件或目录(递归) | 不可恢复,在 `APPROVAL_TOOLS` 里 |
+| `grep(pattern, path=".", include="*", output_mode="content", max_count=200, ignore_case=False)` | 正则搜索 | 三种输出模式;`max_count` 默认 200 |
+| `glob(pattern, path=".")` | 按名字找文件(按 mtime 倒序) | 不含 `/` 的模式匹配**任意深度**;支持 `{a,b}` |
+| `web_search` / `web_fetch` | 见下文「联网工具」 | |
+| `job_start` / `job_list` / `job_logs` / `job_stop` | 见下文「后台任务(服务)」 | |
+
+几个刻意的设计(用真实会话的数据定下来的):
+
+- **read 的状态头**:给 `next offset` 模型不用自己算下一页从第几行开始;状态头之前的任何说明都
+  不属于文件内容 —— `edit` 的 `old_text` 不能带行号前缀也不能带状态头(docstring 写清楚了)。
+- **read 的边界反馈**:空文件 / `offset` 越界 / `limit < 1` 各给明确报错(以前一律 `(empty)`,
+  分不清是空文件还是越界)。
+- **grep 三种输出模式**:`content`(默认,`path:line: 文本`)、`files_with_matches`、`count`;
+  `max_count` 超了在末尾明说 `... stopped after N results`。实测无上限的 grep 一次能吃掉几万
+  token(还会把自动压缩提前触发)。
+- **glob 的深度语义**:`*.py` 匹配**任意深度** —— 模型写 glob 时想的是递归,pathlib 的
+  `root.glob("*.py")` 只匹配顶层,模型只好再补一次 `**/*.py` 白跑一轮。含 `/` 的模式相对
+  `path` 匹配;支持 `{a,b}`(用 `wcmatch`)。
+- **bash 的 `timeout`**:以前 30s 写死,45 秒的测试会被直接杀掉、只能改 `job_start`;
+  现在按次传,上限 600s(仍建议常驻进程用 `job_start`)。
+- **`ls` / `delete`**:以前只能 `bash ls` / `bash rm`。`delete` 在 `APPROVAL_TOOLS` 里,
+  开了人工审批要用户点头(弹窗额外写一句「删除后无法恢复」)。
+
 ## 联网工具
 
 两个工具都调用 DeepSeek 工具 API,复用模型用的 `DEEPSEEK_API_KEY`(根地址默认 `https://api.deepseek.com`,可用 `DEEPSEEK_API_BASE` 覆盖)。
@@ -753,7 +805,7 @@ Web 端(顶栏「▶ 服务」按钮 + 右侧抽屉):
 | `web_fetch` | `POST /v1/tools/fetch` | `url`(HTTP/HTTPS,≤8192 字符) |
 
 - `web_search` 返回每条结果的标题、URL、站点、发布时间、权威性、排序分、`snippet`(短摘要)与 `summary`(长摘要,给模型阅读);`need_content=true` 时附带正文,输出量明显变大。
-- `web_fetch` 返回 `title` + Markdown 正文,整体按 `settings.MAX_OUTPUT` 截断。
+- `web_fetch` 返回 `title` + Markdown 正文(超过 `settings.MAX_OUTPUT` 时截断,完整内容落盘,见「工具输出落盘与旧结果替身」)。
 - 图片搜索(`text_to_image` / `image_to_image`)未暴露给模型。
 - 请求在后台线程执行,主线程轮询停止信号:点停止可立即返回(不必等请求超时);后台请求随超时/进程结束收尾。
 - 按文档建议对 HTTP 408 / 429 / 5xx 退避重试(`settings.WEB_RETRIES`,默认 2 次,仅只读请求重试);402 余额不足直接报错。
