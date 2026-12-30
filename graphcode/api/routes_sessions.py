@@ -135,6 +135,8 @@ def session_detail(
         "context": state["context"],
         "summary": state["summary"],
         "compaction": state["compaction"],
+        # 本会话累计用量(缓存命中率):{calls, input_tokens, cache_hit_tokens, output_tokens, hit_rate}
+        "usage": state["usage"],
     }
 
 
@@ -181,6 +183,7 @@ def session_status(session_id: str, after_seq: int = 0):
         "context": state["context"],
         "summary": state["summary"],
         "compaction": state["compaction"],
+        "usage": state["usage"],
         "turns": turns,
         "tool_results": tool_results,
         "history": {

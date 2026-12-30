@@ -28,12 +28,26 @@ HISTORY_MAX_MESSAGES = 500  # 单次请求最多返回多少条(防止前端传�
 CONTEXT_WINDOW = 1_000_000  # deepseek-flash 上下文窗口(官方文档 1M tokens)
 AUTO_COMPACT_RATIO = 0.4  # 用到窗口的 40% 时自动压缩历史
 KEEP_RECENT_MESSAGES = 10  # 自动压缩后原样保留的最近消息条数(按完整分组切)
-KEEP_RECENT_TOKENS = 150_000  # 自动压缩后保留的近期上下文 token 下限
+# 压缩后原样保留的近期上下文 token 下限。
+# 这个值同时决定「压缩后第一次请求要重读多少 token」——压缩换掉了整个前缀,
+# DeepSeek 的前缀缓存必然冷掉,冷启动的代价就是保留段这么大。实测(真实会话):
+# 保留 150K 时压缩后第一次请求 160~240K token 全部按未命中价计费(是未命中价 1 元/M
+# 对命中价 0.02 元/M 的 50 倍差),占整个会话未命中 token 的 1/3。压到 40K 后
+# 冷启动只重读约 40K,其余靠摘要。想更保守(宁可多留原文)可以往上调大,
+# 代价就是每次压缩后多付这么多未命中 token。
+KEEP_RECENT_TOKENS = 40_000
+# 保留段尽量从「一条用户消息」开始(别把某一轮劈开),但为此多留的 token 超过这个数
+# 就不干了 —— 一个长 agent loop 的用户回合可能有十几万 token,一路往前找用户消息
+# 会让保留段失控(同样撑大冷启动)。
+KEEP_RECENT_TURN_EXTRA_TOKENS = 20_000
 KEEP_RECENT_MANUAL_MESSAGES = 4  # 手动压缩保留得更少,否则刚聊几轮点压缩等于没压
 KEEP_RECENT_MANUAL_TOKENS = 0  # 手动压缩不看 token 下限:点了就压,能压多少压多少
 SUMMARY_MAX_TOKENS = 4000  # 摘要本身的最大输出
 SUMMARY_MSG_MAX_CHARS = 8_000  # 送进摘要的单条消息最大字符数(头尾保留)
-SUMMARY_INPUT_MAX_CHARS = 240_000  # 送进摘要的消息总字符上限
+SUMMARY_INPUT_MAX_CHARS = 240_000  # 降级路径(不能复用前缀时)送进摘要的总字符上限
+# 「分叉摘要」的门槛:上一次模型调用的缓存命中率达到这个比例,才认为前缀还热、
+# 值得把整段历史原样发回去复用缓存;否则退回截断渲染(冷缓存时更省)。
+CACHE_WARM_RATIO = 0.5
 
 # 联网工具(DeepSeek 工具 API):只读接口,与模型共用同一个 API Key
 WEB_TIMEOUT = 60  # 单次请求超时(秒)

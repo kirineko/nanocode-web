@@ -4,7 +4,7 @@ import sqlite3
 import threading
 import time
 
-from graphcode.storage import history
+from graphcode.storage import history, usage
 from graphcode.storage.db import (
     DEFAULT_APPROVAL,
     STATUS_IDLE,
@@ -130,4 +130,5 @@ def delete_session(session_id: str) -> bool:
     except Exception:
         pass  # checkpointer 侧没有该 thread 时可能报错,忽略
     history.delete(session_id)
+    usage.delete(session_id)
     return existed

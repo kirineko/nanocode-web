@@ -57,23 +57,29 @@ def _pending_approval(snapshot) -> dict | None:
 
 
 def session_state(session_id: str, running: bool = False) -> dict:
-    """一次 checkpoint 读取算出的会话状态:能否恢复 / 待审批 / 上下文 / 摘要 / 压缩记录。
+    """一次 checkpoint 读取算出的会话状态:能否恢复 / 待审批 / 上下文 / 摘要 / 压缩记录 / 用量。
 
     详情接口与轮询接口都用它——轮询很频繁,别为每个字段各读一遍 checkpoint。
     """
     snapshot = get_snapshot(session_id)
     values = (snapshot.values if snapshot and snapshot.values else {}) or {}
     compaction = values.get("compaction")
+    messages = list(values.get("messages", []))
+    # 升级前就存在的会话没有用量累计记录:用 checkpoint 里还在的消息 usage 补一份
+    # (只有在库里一行都没有时才写,已经累计过的会话什么都不做)
+    storage.usage.seed(session_id, messages)
     return {
         "can_resume": not running and _pending_work(snapshot),
         "pending_approval": _pending_approval(snapshot),
         "context": context_usage(
-            list(values.get("messages", [])),
+            messages,
             str(values.get("summary") or ""),
             compaction,
         ),
         "summary": str(values.get("summary") or ""),
         "compaction": compaction if isinstance(compaction, dict) else None,
+        # 本会话累计用量(缓存命中率用它):每次模型调用在 llm_call / summarize 里累加
+        "usage": storage.usage.get(session_id),
     }
 
 

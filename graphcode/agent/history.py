@@ -7,6 +7,7 @@ from graphcode.settings import (
     INTERRUPTED_TOOL_RESULT,
     KEEP_RECENT_MESSAGES,
     KEEP_RECENT_TOKENS,
+    KEEP_RECENT_TURN_EXTRA_TOKENS,
 )
 
 
@@ -120,10 +121,17 @@ def split_history(
     if keep_from == 0:
         return [], messages
     # 让保留段从一条用户消息开始(别把某一轮从中间劈开),必要时往前多留几条;
-    # 若整个历史就是同一个用户回合(长 agent loop),退回原边界——否则永远压不动
+    # 但多留的 token 有预算上限:长 agent loop 的一个用户回合可能有十几万 token,
+    # 一路往前找用户消息会让保留段失控,而保留段多大,压缩后第一次请求就要重读多少
+    # (压缩换掉了整个前缀,DeepSeek 的前缀缓存必然冷掉)。超预算就从组边界切。
     boundary = keep_from
+    extra = 0
     while keep_from > 0 and not isinstance(groups[keep_from][0], HumanMessage):
         keep_from -= 1
+        extra += sum(estimate_message_tokens(msg) for msg in groups[keep_from])
+        if extra > KEEP_RECENT_TURN_EXTRA_TOKENS:
+            keep_from = boundary
+            break
     if keep_from == 0:
         keep_from = boundary
     cut = sum(len(group) for group in groups[:keep_from])

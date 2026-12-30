@@ -60,6 +60,7 @@ export function useSessions(
     // 工作区不重置:新会话开在当前工作区里(侧栏按工作区归拢会话)
     clearImages();
     store.setContext(null);
+    store.setUsage(null);
     store.setSummary("");
     store.setCompaction(null);
     store.setCompacting(false);

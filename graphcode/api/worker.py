@@ -58,9 +58,16 @@ def emit_compaction(events: queue.Queue, update: dict) -> None:
 
 
 def emit_context(events: queue.Queue, session_id: str) -> None:
-    """刷新上下文占用(模型 usage 是最准的锚点)"""
+    """刷新上下文占用(模型 usage 是最准的锚点)+ 本会话累计用量(缓存命中率)
+
+    每次 llm_call / compact_node 之后都会发一次,所以前端的命中率是实时更新的。
+    """
     events.put(
-        {"type": "context", "context": context_brief(load_context(session_id))}
+        {
+            "type": "context",
+            "context": context_brief(load_context(session_id)),
+            "usage": storage.usage.get(session_id),
+        }
     )
 
 

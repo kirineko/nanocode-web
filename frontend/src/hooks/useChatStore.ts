@@ -13,6 +13,7 @@ import type {
   ReasoningEffort,
   SessionDetail,
   SessionMeta,
+  SessionUsage,
   ToolResultUpdate,
   Turn,
 } from "../types";
@@ -51,6 +52,9 @@ export type ChatStore = {
   // 上下文 / 压缩
   context: ContextUsage | null;
   setContext: Dispatch<SetStateAction<ContextUsage | null>>;
+  /** 本会话累计用量(缓存命中率):后端的 session_usage 累计,压缩不影响它 */
+  usage: SessionUsage | null;
+  setUsage: Dispatch<SetStateAction<SessionUsage | null>>;
   summary: string;
   setSummary: Dispatch<SetStateAction<string>>;
   compaction: CompactionInfo | null;
@@ -103,6 +107,7 @@ export function useChatStore(): ChatStore {
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
   const [input, setInput] = useState("");
   const [context, setContext] = useState<ContextUsage | null>(null);
+  const [usage, setUsage] = useState<SessionUsage | null>(null);
   const [summary, setSummary] = useState("");
   const [compaction, setCompaction] = useState<CompactionInfo | null>(null);
   const [compacting, setCompacting] = useState(false);
@@ -146,6 +151,7 @@ export function useChatStore(): ChatStore {
   /** 用会话详情里的上下文/摘要/压缩记录刷新本地状态 */
   const applyDetail = (detail: SessionDetail) => {
     setContext(detail.context ?? null);
+    setUsage(detail.usage ?? null);
     setSummary(detail.summary ?? "");
     setCompaction(detail.compaction ?? null);
     setApprovalRequired(Boolean(detail.approval_required));
@@ -158,8 +164,10 @@ export function useChatStore(): ChatStore {
     context: ContextUsage;
     summary: string;
     compaction: CompactionInfo | null;
+    usage?: SessionUsage;
   }) => {
     setContext(status.context ?? null);
+    if (status.usage) setUsage(status.usage);
     setSummary(status.summary ?? "");
     setCompaction(status.compaction ?? null);
   };
@@ -197,7 +205,7 @@ export function useChatStore(): ChatStore {
     streaming, setStreaming, stopping, setStopping,
     canResume, setCanResume, remoteRunning, setRemoteRunning,
     approval, setApproval, banner, setBanner,
-    context, setContext, summary, setSummary, compaction, setCompaction,
+    context, setContext, usage, setUsage, summary, setSummary, compaction, setCompaction,
     compacting, setCompacting,
     approvalRequired, setApprovalRequired, reasoningEffort, setReasoning,
     workspace, setWorkspacePath, collapsedGroups, setCollapsedGroups,

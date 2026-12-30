@@ -72,8 +72,24 @@ def model_for_effort(effort: str):
 
 
 def summary_model():
-    """摘要用的模型(独立 max_tokens;同样跟随当前生效的 API Key)"""
-    return chat_model(max_tokens=SUMMARY_MAX_TOKENS)
+    """摘要用的模型:独立 max_tokens,其余(工具集 / 思考强度)与主请求保持一致。
+
+    为什么必须绑同样的 tools:DeepSeek 的硬盘缓存按**前缀**匹配(system + 工具 schema
+    + 消息),实测同样的 messages 只要不绑 tools 命中率就是 0%(tools 少了 1668 token,
+    前缀从第 0 个 token 起就对不上)。摘要走「分叉」时要把主请求的前缀原样复用,
+    所以这里要和主请求用同一套绑定,只改 max_tokens(max_tokens 不影响前缀,实测 95.8% 命中)。
+    也不能用 tool_choice="none":那样 tools 会被从请求里去掉,同样 0% 命中。
+    """
+    bound = chat_model(max_tokens=SUMMARY_MAX_TOKENS).bind_tools(tools)
+    effort = current_reasoning_effort()
+    if effort in REASONING_EFFORTS and effort != DEFAULT_REASONING_EFFORT:
+        return bound.bind(reasoning_effort=effort)
+    return bound
+
+
+def thread_id(run_config: RunnableConfig | None) -> str:
+    """LangGraph 的运行配置里取出会话 id(thread_id 就是 session_id);取不到返回空串"""
+    return str(((run_config or {}).get("configurable") or {}).get("thread_id") or "")
 
 
 def prune_own_checkpoints(run_config: RunnableConfig | None) -> None:
@@ -83,11 +99,25 @@ def prune_own_checkpoints(run_config: RunnableConfig | None) -> None:
     只保留最近若干个,当前正在用的那个是最新的,不会被删掉。
     """
     try:
-        thread_id = ((run_config or {}).get("configurable") or {}).get("thread_id")
-        if thread_id:
-            storage.prune_checkpoints(str(thread_id))
+        session = thread_id(run_config)
+        if session:
+            storage.prune_checkpoints(session)
     except Exception:
         pass  # 清理只是省空间,失败不影响对话
+
+
+def record_usage(run_config: RunnableConfig | None, usage: Any) -> None:
+    """把一次模型调用的 usage 累计进「本会话用量」(session_usage 表)。
+
+    界面的「本会话缓存命中率」靠它:checkpoint 里旧消息的 usage 会被压缩删掉,
+    所以每次调用后马上往累计表里加。统计只是展示用,失败不该影响对话。
+    """
+    try:
+        session = thread_id(run_config)
+        if session:
+            storage.usage.record(session, usage)
+    except Exception:
+        pass
 
 
 def llm_call(state: dict, config: RunnableConfig | None = None):
@@ -137,6 +167,8 @@ def llm_call(state: dict, config: RunnableConfig | None = None):
             # usage 必须带上:上下文占用用它作锚点(真实的提示词 token 数)
             usage_metadata=acc.usage_metadata,
         )
+        # 累计进会话用量:界面的「本会话缓存命中率」用它(旧消息的 usage 会被压缩删掉)
+        record_usage(config, acc.usage_metadata)
 
     return {"messages": [response], "llm_calls": llm_calls}
 

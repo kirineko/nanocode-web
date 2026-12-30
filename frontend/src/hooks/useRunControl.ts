@@ -180,6 +180,7 @@ function applyCompactEvent(store: ChatStore, event: AgentEvent) {
   switch (event.type) {
     case "context":
       store.setContext((prev) => ({ ...(prev ?? DEFAULT_CONTEXT), ...event.context }));
+      if (event.usage) store.setUsage(event.usage);
       break;
     case "compacting":
       store.setBanner("正在压缩上下文…");

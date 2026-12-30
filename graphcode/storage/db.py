@@ -94,6 +94,21 @@ _conn.execute(
     )
     """
 )
+# 会话级模型用量累计(见 storage/usage.py):每次模型调用往上加,
+# 给界面显示「本会话的缓存命中率」。单独一张表是因为 checkpoint 里的 AIMessage
+# 带着 usage,但上下文压缩会把旧消息删掉,那些调用的用量就查不到了。
+_conn.execute(
+    """
+    CREATE TABLE IF NOT EXISTS session_usage (
+        session_id       TEXT PRIMARY KEY,
+        calls            INTEGER NOT NULL DEFAULT 0,
+        input_tokens     INTEGER NOT NULL DEFAULT 0,
+        cache_hit_tokens INTEGER NOT NULL DEFAULT 0,
+        output_tokens    INTEGER NOT NULL DEFAULT 0,
+        updated_at       REAL NOT NULL
+    )
+    """
+)
 # 进程启动时不存在任何运行中的 worker;上次异常退出遗留的 running 标记改为 stopped,
 # 由 checkpoint 的挂起任务状态决定是否真正可恢复。
 _conn.execute(

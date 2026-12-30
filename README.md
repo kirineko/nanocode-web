@@ -139,6 +139,7 @@ graphcode/storage/ (SQLite)
 | `checkpoints` / `writes` / `blobs` | `SqliteSaver` 管理,保存每步 Agent 状态与中断点 |
 | `sessions` | 会话列表:`session_id / title / created_at / updated_at / status / approval_required / reasoning_effort / workspace` |
 | `messages` | **界面历史流水**:`session_id / seq / key / kind / payload / created_at`,只追加不删除(见下节) |
+| `session_usage` | **会话级用量累计**:`session_id / calls / input_tokens / cache_hit_tokens / output_tokens / updated_at`,一行一个会话,给界面的缓存命中率用(见「DeepSeek 前缀缓存」) |
 
 - 标题自动取首条用户消息(截断到 60 字符)
 - `status` 为 `idle`(空闲)、`running`(后台运行中)或 `stopped`(已暂停,存在可恢复的挂起 checkpoint;侧栏显示「待恢复」)
@@ -347,6 +348,7 @@ checkpoint(连同它们的 `writes` 记录),删掉的都是不会再被读的旧
 - **以模型返回的 `usage` 为锚点(准)**:最近一次 `llm_call` 的 `usage_metadata.input_tokens` 就是当时的完整提示词大小(system + 工具 schema + 摘要 + 历史),加上它自己的输出,再补上之后新增消息(工具结果等)的估算。
 - **没有锚点时(估算)**:刚压缩完、或历史来自旧版本时,按字符类别加权估算。实测 `deepseek-flash` 每 1k 字符约:中文 523 / 英文 156 / 代码 253 / JSON 344 / 数字 454 tokens,估算按偏保守(偏高)的权重取,宁可早压缩也不贴着上限。
 - 同样的明细也会随流式 `context` 事件推给前端,所以运行中占用条实时更新。
+- 占用条旁边的**缓存灯**是 DeepSeek 前缀缓存的命中率(见下文「DeepSeek 前缀缓存」)。
 
 ### 自动压缩
 
@@ -370,7 +372,7 @@ checkpoint(连同它们的 `writes` 记录),删掉的都是不会再被读的旧
 `compact_node`(`graphcode/agent/compact.py`):
 
 1. 把消息按「不可拆分单元」分组:带 `tool_calls` 的 `AIMessage` 与其全部 `ToolMessage` 必须在一起,切分只发生在组边界,否则会造出「有 tool_call 没有结果」的非法历史;
-2. 从后往前保留最近的若干组,直到同时满足 `KEEP_RECENT_MESSAGES`(10 条)和 `KEEP_RECENT_TOKENS`(150K)两个下限——都满足才算够,所以保留段取两者中较长的那段;并让保留段从一条用户消息开始(不把某一轮劈开);手动压缩保留更少(`KEEP_RECENT_MANUAL_MESSAGES=4`)且不看 token 下限;
+2. 从后往前保留最近的若干组,直到同时满足 `KEEP_RECENT_MESSAGES`(10 条)和 `KEEP_RECENT_TOKENS`(40K)两个下限——都满足才算够,所以保留段取两者中较长的那段;并尽量让保留段从一条用户消息开始(不把某一轮劈开),但为此多留的 token 超过 `KEEP_RECENT_TURN_EXTRA_TOKENS`(20K) 就放弃对齐、从组边界切(长 agent loop 的一个用户回合可能有十几万 token,一路往前找用户消息会让保留段失控);手动压缩保留更少(`KEEP_RECENT_MANUAL_MESSAGES=4`)且不看 token 下限;
 3. 其余旧消息交给模型按固定 5 段结构生成摘要(会话意图 / 决策与发现 / 文件与产物 / 当前状态 / 下一步),摘要写入 `state.summary`;
 4. 状态里用 `RemoveMessage(REMOVE_ALL_MESSAGES)` + 保留段整体替换历史(所以 `messages` 的 reducer 从 `operator.add` 换成了支持删除的 `add_messages`);
 5. `llm_call` 把摘要拼进 system prompt 的 `## Summary of earlier conversation` 段,模型据此继续工作。
@@ -386,6 +388,81 @@ checkpoint(连同它们的 `writes` 记录),删掉的都是不会再被读的旧
 - 压缩只改 checkpoint(模型上下文),**不改界面历史流水**(`storage/history.py` 的 `messages` 表):
   压缩后 checkpoint 里只剩「摘要 + 最近若干条」,但界面上往回翻仍能看到完整对话;
   摘要文本可在顶栏「📝 摘要」查看。
+
+### DeepSeek 前缀缓存(怎么提高命中率)
+
+DeepSeek 的**上下文硬盘缓存**对所有请求默认开启,规则和 Anthropic/OpenAI 的提示缓存不一样,值得单独说:
+(官方文档:<https://api-docs.deepseek.com/guides/kv_cache>)
+
+- **按前缀匹配,从第 0 个 token 起**:只有请求的**开头**和以前某次请求完全相同才算命中;
+  中间某一段重复不算(「只有当两个请求的前缀内容相同时才算重复」);
+- 缓存以「前缀单元」为单位落盘(请求的用户输入结束处、模型输出结束处、以及长输入按固定间隔),
+  后续请求必须**完整匹配**某个单元才命中;最小 64 token 一个单元;
+- 命中部分按 **0.02 元/百万 token** 计费,未命中按 **1 元/百万 token**(差 50 倍);
+- 「尽力而为」,不保证 100% 命中;长时间不用的缓存会被清掉(一般几小时到几天)。
+
+响应里的 `usage.prompt_cache_hit_tokens` / `prompt_cache_miss_tokens` 就是每次请求的实际命中/未命中,
+`langchain_deepseek` 把它们映射进 `usage_metadata.input_token_details.cache_read`。
+
+**界面上的缓存灯显示的是「本会话累计命中率」**,不是最近一次请求:
+
+- 数据来自 `session_usage` 表(`graphcode/storage/usage.py`):每个会话一行,每次模型调用
+  (`llm_call` 和压缩摘要那次)把 `input_tokens / cache_hit_tokens / output_tokens` 累加上去。
+  为什么单独一张表:每次调用的 usage 挂在 checkpoint 的 AIMessage 上,而**上下文压缩会把旧消息
+  删掉**,那些调用的用量就查不到了。累计表不受压缩影响,也不随对话增长(一行一个会话)。
+- 命中率 = 累计命中 / 累计输入,直接对应成本(命中 0.02 元/M,未命中 1 元/M);
+- 运行中实时更新:`context` 流式事件里带了这份累计(`{"type":"context","context":...,"usage":...}`),
+  每次 `llm_call` / 压缩后都会发一次;
+- 升级前就存在的会话没有累计记录:`session_state()` 首次读它时用 checkpoint 里**还在的**消息
+  usage 补一份(`usage.seed`,只在一行都没有时写)。已经压缩过的会话只能补回「保留下来的那段」
+  (更早的消息不在 checkpoint 里了),之后继续累加。
+
+**实测(用真实接口验证过的规则,`tests` 里没有,数字来自开发时的实验):**
+
+| 实验 | 结果 |
+|---|---|
+| 同一个请求连发两次 | 第二次命中 95.8% |
+| 「分叉」:上次的 messages 原样 + 末尾追加一条 | 命中 95.5%(只有追加的那条是未命中) |
+| 同样的 messages 但**不绑 tools** | **0%**(tools 的 schema 也算在前缀里,少了 1668 token,从第 0 个 token 起就对不上) |
+| 绑 tools,只改 `max_tokens` | 命中 95.8%(不影响前缀) |
+| 绑 tools,改 `reasoning_effort`(low/high/max) | 命中 95.8%;只有 `none` 会换掉前缀 |
+| 绑 tools + `tool_choice="none"` | **0%**(那样 tools 会被整个从请求里去掉) |
+
+**这个项目里未命中 token 都花在哪**(拿真实库的 usage 统计,4 个会话 / 2125 次模型调用):
+
+| 会话 | 累计输入 | 命中率 | 未命中 | 其中「压缩后第一次调用」(100% 未命中) |
+|---|---|---|---|---|
+| hi | 180.9M | 99.6% | 0.69M | 0.19M |
+| 你好呀 | 241.1M | 99.6% | 0.95M | 0.23M |
+| 看看当前项目 | 164.1M | 99.4% | 0.99M | 0.45M |
+| 你好呀(短) | 1.9K | 88.5% | — | — |
+
+- 稳态(agent 循环里一步步追加消息)本来就是 **99.4~99.6% 命中**——前缀只增不改,不用改;
+- 未命中的大头就三块:① **压缩之后第一次调用**(换掉了整个前缀,必然 100% 未命中,约等于「保留段」那么大);
+  ② **摘要调用本身**(以前用独立的 `SUMMARY_PROMPT` 当 system 提示词,和主对话前缀完全不同 → 100% 未命中重读);
+  ③ 零散的大块未命中;
+- 换句话说:压缩越频繁、保留段越大,未命中越多。
+
+**为此做的三件事:**
+
+1. **分叉摘要**(`compact.summarize(..., fork=True)`):摘要请求不再换 system 提示词,而是
+   **原样复用主请求的前缀**(`system(build_system_prompt(summary))` + 待压缩的那些原始消息)再在末尾
+   追加一条摘要指令。摘要的格式要求(`SUMMARY_PROMPT`)、旧摘要合并、用户重点全部塞进末尾那条指令。
+   实测端到端:热身一次之后,分叉摘要命中 **89.9%**(未命中的只有那条 ~500 token 的指令),
+   而旧的独立提示词是 100% 未命中(真实会话里 240K 字符 ≈ 十万 token 重读一遍)。
+   为此 `agent.llm.summary_model()` 也要**绑上同一套 tools / 思考强度**——前缀必须逐字节一样。
+   `fork` 只在「前缀还热」时用(`compact.cache_hit_ratio(messages) >= settings.CACHE_WARM_RATIO=0.5`,
+   看最近一次调用的 usage);冷缓存(新会话、隔天回来手动压缩)仍走旧的截断渲染,送的 token 少,更划算。
+   分叉那条路万一模型去调工具、没写正文(返回空),会自动退回截断渲染再要一次。
+2. **把保留段压小**:`KEEP_RECENT_TOKENS` 150K → **40K**,并给「往前找用户消息」加 20K 预算。
+   压缩后第一次调用的未命中大小 ≈ 保留段大小,实测从 161K/238K/195K 降到 **42K/59K/40K**
+   (压缩周期也变长:留着 40K + 摘要,要再攒 360K 才触发下一次,原来只攒 250K)。
+3. **让命中率看得见**:界面上显示「缓存 xx%」+ 悬停明细(命中/未命中 tokens、调用次数),
+   这样调参数之后能立刻看到有没有用。
+
+要注意的边界:换模型 / 换 API Key / 改思考强度到 `none`、以及**压缩本身**,都会让前缀冷掉;
+压缩之后那一次调用无论如何都是全量未命中(上下文已经被换掉了),能做的只是让它尽量小。
+
 
 ## 配置(API Key)
 

@@ -146,6 +146,8 @@ export function createEventHandler(store: ChatStore, parts: Part[]) {
       case "context":
         // 后端估算的上下文占用:每次模型调用/压缩后更新
         store.setContext((prev) => ({ ...(prev ?? DEFAULT_CONTEXT), ...event.context }));
+        // 同一事件里带着「本会话累计用量」(缓存命中率),每次模型调用后都会变
+        if (event.usage) store.setUsage(event.usage);
         break;
       case "compacting":
         store.setCompacting(true);

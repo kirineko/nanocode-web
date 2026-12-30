@@ -8,6 +8,7 @@ import type {
   SessionDetail,
   SessionMeta,
   SessionStatus,
+  SessionUsage,
 } from "./types";
 
 /** 后端流式事件(NDJSON,每行一个);与 graphcode/api/__init__.py 的协议对应 */
@@ -18,7 +19,7 @@ export type AgentEvent =
   | { type: "reasoning"; content: string }
   | { type: "tool_start"; id: string; name: string; args: Record<string, unknown> }
   | { type: "tool_end"; id: string; result: string; cancelled?: boolean }
-  | { type: "context"; context: Partial<ContextUsage> }
+  | { type: "context"; context: Partial<ContextUsage>; usage?: SessionUsage }
   | { type: "compacting"; manual: boolean; focus: string }
   | {
       type: "compaction";

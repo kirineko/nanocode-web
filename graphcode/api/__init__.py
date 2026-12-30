@@ -20,7 +20,8 @@
   token      {"type":"token","content"}          # 助手文本增量
   tool_start {"type":"tool_start","id","name","args"}
   tool_end   {"type":"tool_end","id","result"}
-  context    {"type":"context","context":{...}}  # 上下文占用(tokens/百分比/条数)
+  context    {"type":"context","context":{...},"usage":{...}}  # 上下文占用(tokens/百分比/条数)
+             # usage = 本会话累计用量(缓存命中率):每次模型调用后累加,压缩不影响
   compacting {"type":"compacting","manual":bool,"focus":str}  # 开始压缩历史
   compaction {"type":"compaction",...}           # 压缩完成(前后 token、保留条数)
   approval_request {"type":"approval_request","id","name","args"}  # 待人工审批

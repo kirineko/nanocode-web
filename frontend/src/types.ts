@@ -65,6 +65,8 @@ export type SessionStatus = {
   context: ContextUsage;
   summary: string;
   compaction: CompactionInfo | null;
+  /** 本会话累计用量(缓存命中率) */
+  usage?: SessionUsage;
   /** after_seq 之后的新回合(追加到窗口末尾) */
   turns: Turn[];
   /** 回填到已有卡片上的工具结果 */
@@ -130,6 +132,8 @@ export type SessionDetail = SessionMeta & {
   /** 压缩后的历史摘要(空串 = 还没压缩过) */
   summary: string;
   compaction: CompactionInfo | null;
+  /** 本会话累计用量(缓存命中率) */
+  usage?: SessionUsage;
 };
 
 /** 上下文占用(后端 agent.context_usage) */
@@ -144,6 +148,20 @@ export type ContextUsage = {
   input_tokens: number;
   output_tokens: number;
   cache_read: number;
+};
+
+/** 本会话累计的模型用量(后端 storage/usage.py):「本会话缓存命中率」用它。
+ *  每次模型调用累加一次;上下文压缩删掉旧消息也不影响这份累计。 */
+export type SessionUsage = {
+  /** 累计模型调用次数(含压缩摘要那次) */
+  calls: number;
+  /** 累计输入 tokens(未命中 + 命中) */
+  input_tokens: number;
+  /** 累计命中缓存的输入 tokens(DeepSeek 的 prompt_cache_hit_tokens) */
+  cache_hit_tokens: number;
+  output_tokens: number;
+  /** 整个会话的命中率百分比(0-100),后端算好的:命中 / 输入 */
+  hit_rate: number;
 };
 
 /** 最近一次压缩的记录 */

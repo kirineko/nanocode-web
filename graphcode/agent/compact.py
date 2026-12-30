@@ -15,16 +15,18 @@ from langchain.messages import (
     SystemMessage,
     ToolMessage,
 )
+from langchain_core.runnables import RunnableConfig
 from langgraph.graph.message import REMOVE_ALL_MESSAGES
 from langgraph.types import interrupt
 
-from graphcode.agent.history import split_history
-from graphcode.agent.llm import summary_model
+from graphcode.agent.history import ensure_tool_results, split_history
+from graphcode.agent.llm import build_system_prompt, record_usage, summary_model
 from graphcode.agent.usage import context_usage
 from graphcode.common.runtime import is_cancelled
 from graphcode.common.text import image_blocks, message_text, middle_truncate
 from graphcode.settings import (
     AUTO_COMPACT_RATIO,
+    CACHE_WARM_RATIO,
     CONTEXT_WINDOW,
     KEEP_RECENT_MANUAL_MESSAGES,
     KEEP_RECENT_MANUAL_TOKENS,
@@ -81,6 +83,16 @@ FOCUS_NOTE = (
     "other important facts just because they are not in the focus)."
 )
 
+# 「分叉摘要」末尾那条指令(前面的消息原样复用主请求的前缀,只在这里追加一段)
+FORK_NOTE = (
+    "## Task: compact the conversation above\n\n"
+    "The messages above are the history that will be REPLACED by the summary you write.\n"
+    "After compaction only this summary and the most recent messages remain, so it must\n"
+    "carry everything needed to continue the work without the original messages.\n\n"
+    "Reply with the summary text only. Do not call any tool, do not ask questions,\n"
+    "and do not add a preamble or closing remarks."
+)
+
 
 # ---------------------------------------------------------------- 调模型写摘要
 def render_for_summary(messages: list[AnyMessage]) -> str:
@@ -112,15 +124,46 @@ def render_for_summary(messages: list[AnyMessage]) -> str:
     return middle_truncate("\n\n".join(chunks), SUMMARY_INPUT_MAX_CHARS)
 
 
-def summarize(messages: list[AnyMessage], existing_summary: str, focus: str) -> str:
-    """调用模型把旧消息压成摘要;已有的摘要会被合并进来(增量压缩)"""
-    parts: list[str] = []
-    if existing_summary:
-        parts.append(MERGE_NOTE.format(summary=existing_summary))
-    if focus:
-        parts.append(FOCUS_NOTE.format(focus=focus))
-    parts.append("## Messages to summarize\n\n" + render_for_summary(messages))
-    prompt = [SystemMessage(content=SUMMARY_PROMPT), HumanMessage(content="\n\n".join(parts))]
+def summarize(
+    messages: list[AnyMessage],
+    existing_summary: str,
+    focus: str,
+    *,
+    fork: bool = False,
+    config: RunnableConfig | None = None,
+) -> str:
+    """调用模型把旧消息压成摘要;已有的摘要会被合并进来(增量压缩)。
+
+    fork=True 走「分叉摘要」:请求 = 主请求的前缀(system + 这些原始消息) + 末尾一条
+    摘要指令。DeepSeek 的硬盘缓存按前缀匹配(从第 0 个 token 起完全相同才算命中),
+    这样整段历史直接吃上一轮写进缓存的前缀,按「命中价」计费(0.02 元/M,是未命中价
+    1 元/M 的 1/50),而不是像独立提示词那样 100% 未命中重读一遍。
+    实测(真实接口):同样的消息不绑 tools 命中率直接 0%,绑上 tools + 换 max_tokens
+    仍命中 95.8%;分叉请求(前缀原样 + 末尾追加一条)命中 95.5%,未命中的只有那条指令。
+
+    fork=False 退回原来的「截断渲染」:换了 system 提示词,前缀完全不同,一定 100%
+    未命中 —— 但缓存本来就冷的时候(比如隔天回来手动压缩),它送的 token 少得多
+    (SUMMARY_INPUT_MAX_CHARS 截断),更划算。
+    """
+    prompt: list[AnyMessage]
+    if fork:
+        # 系统提示词必须与主请求一致(哪怕内容换成摘要专用的就会从第 0 个 token 起对不上),
+        # 所以摘要的格式要求(SUMMARY_PROMPT)挪到末尾那条指令里
+        prompt = [SystemMessage(content=build_system_prompt(existing_summary))]
+        prompt += ensure_tool_results(messages)
+        prompt.append(HumanMessage(content="\n\n".join(filter(None, [
+            SUMMARY_PROMPT,
+            _notes(existing_summary, focus),
+            FORK_NOTE,
+        ]))))
+    else:
+        prompt = [
+            SystemMessage(content=SUMMARY_PROMPT),
+            HumanMessage(content="\n\n".join(filter(None, [
+                _notes(existing_summary, focus),
+                "## Messages to summarize\n\n" + render_for_summary(messages),
+            ]))),
+        ]
 
     # 摘要是一次较长的模型调用:自己消费流式 chunk 以便随时响应停止
     stream = summary_model().stream(prompt)
@@ -136,7 +179,37 @@ def summarize(messages: list[AnyMessage], existing_summary: str, focus: str) -> 
             close()
     if is_cancelled():
         interrupt({"reason": "stopped by user", "node": "compact_node"})
+    # 摘要本身也是一次模型调用,同样算进「本会话用量」(分叉摘要的那次大多是缓存命中)
+    record_usage(config, getattr(full, "usage_metadata", None) if full is not None else None)
     return message_text(full.content if full is not None else "").strip()
+
+
+def _notes(existing_summary: str, focus: str) -> str:
+    """摘要要求里与具体消息无关的部分(旧摘要合并 + 用户指定重点)"""
+    parts: list[str] = []
+    if existing_summary:
+        parts.append(MERGE_NOTE.format(summary=existing_summary))
+    if focus:
+        parts.append(FOCUS_NOTE.format(focus=focus))
+    return "\n\n".join(parts)
+
+
+def cache_hit_ratio(messages: list[AnyMessage]) -> float:
+    """最近一次模型调用的缓存命中率(没有 usage 记录时为 0)。
+
+    用它判断「前缀还热不热」:命中率高说明上一轮刚把前缀写进 DeepSeek 的硬盘缓存,
+    分叉摘要能复用;命中率低(新会话 / 很久没动过)就别分叉了,走截断渲染更省。
+    """
+    for msg in reversed(messages):
+        if isinstance(msg, AIMessage) and msg.usage_metadata:
+            usage = msg.usage_metadata
+            total = int(usage.get("input_tokens", 0))
+            if total <= 0:
+                return 0.0
+            details = usage.get("input_token_details") or {}
+            hit = int(details.get("cache_read") or 0)
+            return hit / total
+    return 0.0
 
 
 # ---------------------------------------------------------------- 压缩节点
@@ -152,7 +225,7 @@ def needs_compaction(state: Mapping[str, Any]) -> bool:
     return usage["tokens"] >= CONTEXT_WINDOW * AUTO_COMPACT_RATIO
 
 
-def compact_node(state: dict) -> dict:
+def compact_node(state: dict, config: RunnableConfig | None = None) -> dict:
     """压缩历史:旧消息交给模型生成摘要,只保留最近若干条原文。
 
     - 自动压缩:用量达到 AUTO_COMPACT_RATIO 时由路由进入,压缩完继续本轮(llm_call)
@@ -185,7 +258,12 @@ def compact_node(state: dict) -> dict:
             },
         }
 
-    new_summary = summarize(to_summarize, summary, focus)
+    # 前缀还热就走分叉摘要(复用 DeepSeek 的硬盘缓存),否则退回截断渲染
+    fork = cache_hit_ratio(messages) >= CACHE_WARM_RATIO
+    new_summary = summarize(to_summarize, summary, focus, fork=fork, config=config)
+    if not new_summary and fork:
+        # 分叉那条路模型有时会去调工具、不写正文:退回截断渲染再要一次
+        new_summary = summarize(to_summarize, summary, focus, fork=False, config=config)
     if not new_summary:
         raise RuntimeError("摘要生成失败:模型返回空内容")
 
