@@ -16,6 +16,7 @@ from graphcode import jobs, storage
 from graphcode.agent import agent as agent_graph
 from graphcode.api.runtime import RECURSION_LIMIT, SESSIONS, SESSIONS_LOCK, Session, config_for
 from graphcode.api.snapshot import (
+    approval_payload,
     context_brief,
     ensure_history,
     has_pending_work,
@@ -127,14 +128,7 @@ def emit_interrupt(events: queue.Queue, update: Any) -> bool:
     for intr in update or ():
         value = getattr(intr, "value", None)
         if isinstance(value, dict) and value.get("reason") == "approval":
-            events.put(
-                {
-                    "type": "approval_request",
-                    "id": str(value.get("tool_call_id") or ""),
-                    "name": str(value.get("name") or ""),
-                    "args": value.get("args") or {},
-                }
-            )
+            events.put({"type": "approval_request", **approval_payload(value)})
     return True
 
 

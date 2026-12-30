@@ -41,6 +41,27 @@ def _pending_work(snapshot) -> bool:
     return bool(snapshot.next or snapshot.interrupts or tasks)
 
 
+def approval_payload(value: dict) -> dict:
+    """interrupt 的 value → 给前端的审批请求。
+
+    **白名单**:只放前端认识的字段(多带的无害,少带的就渲染不出来)。`rule` 说明是
+    哪条规则触发的(工具名级开关 / 路径级守卫),"path" 时还带 `target`(工作区外的绝对路径)
+    —— 漏掉这两个,弹窗就又只剩一片空白、用户看不出为什么被拦。
+    """
+    data: dict = {
+        "id": str(value.get("tool_call_id") or ""),
+        "name": str(value.get("name") or ""),
+        "args": value.get("args") or {},
+    }
+    rule = value.get("rule")
+    if rule:
+        data["rule"] = str(rule)
+    target = value.get("target")
+    if target:
+        data["target"] = str(target)
+    return data
+
+
 def _pending_approval(snapshot) -> dict | None:
     """(已读出的快照)里挂起的审批请求。"""
     if snapshot is None:
@@ -48,11 +69,7 @@ def _pending_approval(snapshot) -> dict | None:
     for intr in getattr(snapshot, "interrupts", ()) or ():
         value = getattr(intr, "value", None)
         if isinstance(value, dict) and value.get("reason") == "approval":
-            return {
-                "id": str(value.get("tool_call_id") or ""),
-                "name": str(value.get("name") or ""),
-                "args": value.get("args") or {},
-            }
+            return approval_payload(value)
     return None
 
 

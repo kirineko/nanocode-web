@@ -16,10 +16,10 @@ from langgraph.types import interrupt
 from graphcode.agent.compact import compact_node, needs_compaction
 from graphcode.agent.history import pending_tool_call
 from graphcode.agent.llm import llm_call
+from graphcode.agent.permissions import approval_request
 from graphcode.agent.tools import tools, tools_by_name
-from graphcode.common.runtime import is_approval_required, is_cancelled
+from graphcode.common.runtime import is_cancelled
 from graphcode.settings import (
-    APPROVAL_TOOLS,
     CANCELLED_TOOL_RESULT,
     MAX_LLM_CALLS,
     REJECTED_TOOL_RESULT,
@@ -62,13 +62,14 @@ def tool_node(state: dict):
 
     name = tool_call["name"]
 
-    # 人工审批闸门:开关打开时,bash / write / edit 必须经用户批准才执行。
-    # 这个 interrupt 调用位置固定,只有「本次运行是否开启审批」决定要不要弹窗
-    # (开关在运行期不变时配对稳定——LangGraph 按调用顺序把 resume 值配给
-    # interrupt(),恢复时该调用直接拿到 approve/reject,不会重复弹窗)。
-    # 注意:如果 checkpoint 里已经有待审批的挂起,恢复运行必须保持闸门开启,
-    # 否则那个 resume 值没有 interrupt() 去消费(见 api/worker.py)。
-    if name in APPROVAL_TOOLS and is_approval_required():
+    # 人工审批闸门:两条规则(工具名级开关 + 路径级守卫)在 approval_request 里**一次**判定完。
+    # 这个 interrupt 调用位置固定,只有 gate 的判定决定要不要弹窗;判定是纯函数
+    # (只看工具名、参数里的 path、会话开关、工作区),所以恢复运行时重新判定会得到同一个结果,
+    # LangGraph 按调用顺序把 resume 值配给 interrupt(),不会重复弹窗。
+    # 注意:如果 checkpoint 里已经有待审批的挂起,恢复运行必须保持闸门成立——
+    # 所以审查开关有待审批时不许关(api/routes_sessions.py)、也不能改工作区(判定依赖它)。
+    gate = approval_request(name, tool_call["args"])
+    if gate is not None:
         decision = interrupt(
             {
                 "reason": "approval",
@@ -76,6 +77,7 @@ def tool_node(state: dict):
                 "tool_call_id": tool_call["id"],
                 "name": name,
                 "args": tool_call["args"],
+                **gate,
             }
         )
         if decision != "approve":

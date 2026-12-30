@@ -99,8 +99,9 @@ function ApprovalToggle({
   const title =
     hint ??
     (enabled
-      ? "已开启:执行 bash / write / edit 前需要你批准"
-      : "已关闭:bash / write / edit 直接执行,不弹审批");
+      ? "已开启:执行 bash / write / edit / delete 前需要你批准"
+      : "已关闭:bash / write / edit / delete 直接执行,不弹审批") +
+      "\n（写工作区之外的 write / edit / delete 始终要批准,与这个开关无关）";
 
   return (
     <button

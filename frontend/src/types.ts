@@ -22,12 +22,19 @@ export type ToolPart = {
   awaiting?: boolean;
 };
 
-/** 待人工审批的工具调用(bash / write / edit) */
+/** 哪条规则触发了这次审批:"tool" = 会话的人工审批开关;"path" = 路径级守卫(目标在工作区外) */
+export type ApprovalRule = "tool" | "path";
+
+/** 待人工审批的工具调用(bash / write / edit / delete / job_start) */
 export type ApprovalRequest = {
   /** tool_call_id */
   id: string;
   name: string;
   args: Record<string, unknown>;
+  /** 后端 approval_payload 给的规则(旧版后端可能没有) */
+  rule?: ApprovalRule;
+  /** rule === "path" 时:解析后的工作区外绝对路径 */
+  target?: string;
 };
 
 export type Part = TextPart | ImagePart | ReasoningPart | ToolPart;

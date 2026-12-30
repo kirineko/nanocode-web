@@ -21,6 +21,7 @@ from typing import Literal
 from langchain.tools import tool
 from wcmatch import glob as wcglob
 
+from graphcode.common.paths import target_path
 from graphcode.common.runtime import is_cancelled, workspace
 from graphcode.common.text import rel_path, should_ignore, truncate_output
 from graphcode.settings import (
@@ -40,11 +41,11 @@ def ls(path: str = ".") -> str:
     """List the entries in a directory (directories end with `/`).
 
     Args:
-        path: Directory path relative to cwd (default: the workspace root)
+        path: Directory path, relative to cwd or absolute (default: the workspace root)
     """
     if is_cancelled():
         return CANCELLED_TOOL_RESULT
-    target = Path(workspace(), path).expanduser()
+    target = target_path(path)
     if not target.exists():
         return f"error: path not found: {path}"
     if target.is_file():
@@ -73,14 +74,14 @@ def read(path: str, offset: int = 1, limit: int = 2000) -> str:
     - Always read a file before editing it.
 
     Args:
-        path: File path relative to cwd
+        path: File path, relative to cwd or absolute
         offset: 1-based line number to start from
         limit: Maximum number of lines to return
     """
     if is_cancelled():
         return CANCELLED_TOOL_RESULT
     try:
-        file = Path(workspace(), path).expanduser()
+        file = target_path(path)
         text = file.read_text(encoding="utf-8", errors="replace")
     except FileNotFoundError:
         return f"error: file not found: {path}"
@@ -130,7 +131,7 @@ def grep(
 
     Args:
         pattern: Regular expression to search for
-        path: Directory or file to search in, relative to cwd
+        path: Directory or file to search in, relative to cwd or absolute
         include: Glob to filter file names, e.g. "*.py"
         output_mode: "content" (matching lines) | "files_with_matches" | "count"
         max_count: Maximum number of results to return (default 200, cap 1000)
@@ -139,7 +140,7 @@ def grep(
     if is_cancelled():
         return CANCELLED_TOOL_RESULT
     cwd = workspace()
-    root = Path(cwd, path)
+    root = target_path(path)
     if not root.exists():
         return f"error: path not found: {path}"
 
@@ -228,12 +229,12 @@ def glob(pattern: str, path: str = ".") -> str:
 
     Args:
         pattern: Glob pattern, e.g. "*.py" or "src/**/*.{ts,tsx}"
-        path: Directory to search in, relative to cwd
+        path: Directory to search in, relative to cwd or absolute
     """
     if is_cancelled():
         return CANCELLED_TOOL_RESULT
     cwd = workspace()
-    root = Path(cwd, path)
+    root = target_path(path)
     if not root.is_dir():
         return f"error: directory not found: {path}"
     raw = pattern.strip()
@@ -273,13 +274,13 @@ def write(path: str, content: str) -> str:
     - Prefer editing an existing file (with `edit`) over rewriting it whole.
 
     Args:
-        path: File path relative to cwd
+        path: File path, relative to cwd or absolute
         content: Full file content to write
     """
     if is_cancelled():
         return CANCELLED_TOOL_RESULT
     try:
-        file = Path(workspace(), path)
+        file = target_path(path)
         file.parent.mkdir(parents=True, exist_ok=True)
         if is_cancelled():
             return CANCELLED_TOOL_RESULT
@@ -301,7 +302,7 @@ def edit(path: str, old_text: str, new_text: str, replace_all: bool = False) -> 
     - `new_text` may be an empty string to delete the matched text.
 
     Args:
-        path: File path relative to cwd
+        path: File path, relative to cwd or absolute
         old_text: Exact text to replace (must be unique unless replace_all=True)
         new_text: Replacement text
         replace_all: If True, replace every occurrence
@@ -309,7 +310,7 @@ def edit(path: str, old_text: str, new_text: str, replace_all: bool = False) -> 
     if is_cancelled():
         return CANCELLED_TOOL_RESULT
     try:
-        file = Path(workspace(), path)
+        file = target_path(path)
         content = file.read_text(encoding="utf-8")
     except FileNotFoundError:
         return f"error: file not found: {path}"
@@ -345,11 +346,11 @@ def delete(path: str) -> str:
       files one by one.
 
     Args:
-        path: File or directory path relative to cwd
+        path: File or directory path, relative to cwd or absolute
     """
     if is_cancelled():
         return CANCELLED_TOOL_RESULT
-    target = Path(workspace(), path).expanduser()
+    target = target_path(path)
     if not target.exists():
         return f"error: not found: {path}"
     try:

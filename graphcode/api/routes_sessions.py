@@ -214,6 +214,10 @@ def workspace(req: WorkspaceRequest):
     session_id = req.session_id.strip()
     if not session_id or storage.get_session(session_id) is None:
         return {"ok": False, "error": "会话不存在"}
+    if pending_approval(session_id) is not None:
+        # 待审批的判定依赖工作区(路径级:「目标在工作区外」),改了工作区以后重新判定的
+        # 结果会和挂起时不一样 —— 那笔 resume 的值可能没有 interrupt() 去消费
+        return {"ok": False, "error": "有工具调用等待人工审批，请先批准或拒绝"}
     resolved, error = resolve_workspace(req.workspace)
     if error:
         return {"ok": False, "error": error}
@@ -272,7 +276,7 @@ def reasoning_effort(req: ReasoningEffortRequest):
 
 @router.post("/api/approval-mode")
 def approval_mode(req: ApprovalModeRequest):
-    """会话级人工审批开关:开启后 bash/write/edit/job_start 执行前需弹窗批准。
+    """会话级人工审批开关:开启后 bash/write/edit/delete/job_start 执行前需弹窗批准。
 
     立即生效(本轮也生效):开关对象被正在运行的 worker 共享,翻转后下一个工具调用就走新
     策略。持久化到 sessions 表,重开会话/重启服务后保持。

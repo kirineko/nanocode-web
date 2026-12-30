@@ -73,6 +73,14 @@ MAX_LLM_CALLS = 200
 # 人工审批:这些工具会改文件或执行命令,可以要求用户批准后才执行
 APPROVAL_TOOLS = {"bash", "write", "edit", "delete", "job_start"}
 
+# 路径级审批(见 agent/permissions.py):这些写操作的目标解析后落在工作区之外时,
+# **始终**要人工批准 —— 不看上面的会话开关(它守的就是开关关着的时候)。
+# 允许的根 = 工作区 + 系统临时目录 + 本应用的输出落盘目录,再加这里的额外根。
+# 不想要这条守卫就把 PATH_GUARD 改成 False(没有 UI,只在代码里改)。
+PATH_GUARD = True
+PATH_GUARD_TOOLS = {"write", "edit", "delete"}
+PATH_GUARD_EXTRA_ROOTS: tuple[str, ...] = ()
+
 # 工具结果里的固定文案(前后端都按它们判断取消/拒绝/中断)
 CANCELLED_TOOL_RESULT = "error: cancelled by user"
 REJECTED_TOOL_RESULT = "error: tool call rejected by user (未通过人工审批)"

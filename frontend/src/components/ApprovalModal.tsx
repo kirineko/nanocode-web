@@ -7,6 +7,9 @@
  *      (44%)传的是 `command` 而不是 `cmd`,只按 "cmd" 取值就又是空白。
  *  现在:主参数找不到会退回同义键名,再找不到就明说「参数对不上,批准后这次调用会报错」,
  *  未知工具一律把 args 原样列出来(宁可难看,也不能让用户对着空白弹窗点批准)。
+ *
+ *  另外 `rule === "path"` 表示这次是**路径级守卫**拦下来的(目标在工作区之外,与会话开关
+ *  无关),弹窗顶部要写清楚原因 + 外面的那个绝对路径 —— 否则用户不知道为什么突然弹窗。
  */
 
 import { FALLBACK_TOOL_ICON, TOOL_ICONS } from "../constants";
@@ -86,6 +89,7 @@ export function ApprovalModal({
   const path = argText(args, "path");
   const missing = missingArgs(request.name, args);
   const given = Object.keys(args);
+  const outside = request.rule === "path";
 
   return (
     <div className="approval-mask">
@@ -100,6 +104,14 @@ export function ApprovalModal({
         </div>
 
         <div className="approval-body">
+          {outside && (
+            <div className="approval-warning">
+              目标在工作区之外（不受本次会话的工作目录约束）：
+              <code>{request.target || path || "（未知路径）"}</code>
+              <br />
+              这条是路径级守卫,与会话的「人工审批」开关无关 —— 写工作区外的文件始终要你点头。
+            </div>
+          )}
           {missing.length > 0 && (
             <div className="approval-warning">
               这次调用的参数对不上工具要求:缺少 <code>{missing.join("、")}</code>

@@ -129,7 +129,13 @@ export function createEventHandler(store: ChatStore, parts: Part[]) {
         } else {
           store.applyTurns(markAwaitingTurns(store.turnsRef.current, event.id));
         }
-        store.setApproval({ id: event.id, name: event.name, args: event.args });
+        store.setApproval({
+          id: event.id,
+          name: event.name,
+          args: event.args,
+          rule: event.rule,
+          target: event.target,
+        });
         break;
       }
       case "stopped": {

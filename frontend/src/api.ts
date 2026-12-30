@@ -1,4 +1,5 @@
 import type {
+  ApprovalRule,
   ConfigView,
   ContextUsage,
   Health,
@@ -31,7 +32,16 @@ export type AgentEvent =
       tokens_after: number;
       focus: string;
     }
-  | { type: "approval_request"; id: string; name: string; args: Record<string, unknown> }
+  | {
+      type: "approval_request";
+      id: string;
+      name: string;
+      args: Record<string, unknown>;
+      /** "path" = 路径级守卫拦下来的(目标在工作区外);"tool" = 会话的人工审批开关 */
+      rule?: ApprovalRule;
+      /** rule === "path" 时的解析后绝对路径 */
+      target?: string;
+    }
   | { type: "stopped"; resumable?: boolean }
   | { type: "error"; content: string }
   | { type: "done" };

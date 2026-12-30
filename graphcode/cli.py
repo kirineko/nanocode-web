@@ -34,22 +34,31 @@ def describe_approval(request: dict) -> str:
     """把待审批的工具调用渲染成终端可读的形式。"""
     name = str(request.get("name") or "")
     args = request.get("args") or {}
-    if name == "bash":
-        return f"命令: {args.get('cmd', '')}"
     path = args.get("path", "")
-    if name == "write":
+    if name == "bash":
+        body = f"命令: {args.get('cmd', '')}"
+    elif name == "write":
         content = str(args.get("content", ""))
         preview = (
             content if len(content) <= 800 else content[:800] + f"…(共 {len(content)} 字符)"
         )
-        return f"写入文件: {path}\n{preview}"
-    if name == "edit":
-        return (
+        body = f"写入文件: {path}\n{preview}"
+    elif name == "edit":
+        body = (
             f"编辑文件: {path}\n"
             f"- {args.get('old_text', '')}\n"
             f"+ {args.get('new_text', '')}"
         )
-    return f"{name}({args})"
+    else:
+        body = f"{name}({args})"
+    if request.get("rule") == "path":
+        # 路径级守卫(不看会话开关):说不清为什么拦,用户只能盲点
+        body = (
+            f"⚠ 目标在工作区之外: {request.get('target', '')}\n"
+            f"  (当前工作区 {workspace()})\n"
+            f"{body}"
+        )
+    return body
 
 
 def ask_approval(request: dict) -> str:
