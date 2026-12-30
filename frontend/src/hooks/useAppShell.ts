@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { fetchConfig, fetchHealth, fetchSessionStatus } from "../api";
-import { BOTTOM_THRESHOLD } from "../constants";
+import { BOTTOM_THRESHOLD, readCompactMode, saveCompactMode } from "../constants";
 import type { ChatStore } from "./useChatStore";
 import type { ConfigView, Health, Turn } from "../types";
 
@@ -11,6 +11,13 @@ export function useAppShell(store: ChatStore) {
   // 运行配置(API Key 是否就绪 / 来源):侧栏「配置」面板维护
   const [config, setConfig] = useState<ConfigView | null>(null);
   const [showConfig, setShowConfig] = useState(false);
+  // 界面模式:精简(默认,只显示问答,中间过程折叠)/ 详细(全部展开);
+  // 存在 localStorage 里,刷新后保持
+  const [compactMode, setCompactMode] = useState<boolean>(readCompactMode);
+
+  useEffect(() => {
+    saveCompactMode(compactMode);
+  }, [compactMode]);
 
   const chatRef = useRef<HTMLElement | null>(null);
   const atBottomRef = useRef(true);
@@ -136,5 +143,7 @@ export function useAppShell(store: ChatStore) {
     onChatScroll,
     scrollToBottom,
     prependTurns,
+    compactMode,
+    setCompactMode,
   };
 }

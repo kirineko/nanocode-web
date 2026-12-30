@@ -54,3 +54,24 @@ export const DEFAULT_CONTEXT: ContextUsage = {
 /** 新会话的默认值(与后端 storage.DEFAULT_APPROVAL / DEFAULT_REASONING_EFFORT 一致) */
 export const NEW_SESSION_APPROVAL = false;
 export const NEW_SESSION_EFFORT: ReasoningEffort = "high";
+
+/** 界面模式(精简 / 详细)在 localStorage 里的键;精简是默认模式 */
+export const COMPACT_MODE_KEY = "graphcode.ui.compact";
+
+/** 读界面模式:没有存过(或读不到)时默认精简 */
+export function readCompactMode(): boolean {
+  try {
+    return localStorage.getItem(COMPACT_MODE_KEY) !== "0";
+  } catch {
+    return true; // 无痕模式等禁用了 localStorage:仍按默认(精简)走
+  }
+}
+
+/** 存界面模式(localStorage 不可用时静默忽略,不影响本次会话) */
+export function saveCompactMode(compact: boolean): void {
+  try {
+    localStorage.setItem(COMPACT_MODE_KEY, compact ? "1" : "0");
+  } catch {
+    // 忽略
+  }
+}

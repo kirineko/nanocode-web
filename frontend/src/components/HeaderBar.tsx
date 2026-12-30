@@ -1,4 +1,4 @@
-/** 顶栏:品牌、缺 Key 提示、服务抽屉按钮、上下文条、审批开关、思考强度。 */
+/** 顶栏:品牌、缺 Key 提示、服务抽屉按钮、上下文条、审批开关、思考强度、界面模式。 */
 
 import { ContextBar } from "./ContextBar";
 import { EFFORT_HINTS, EFFORT_LABELS } from "../constants";
@@ -24,6 +24,9 @@ type Props = {
   reasoningEffort: ReasoningEffort;
   onChangeReasoning: (effort: ReasoningEffort) => void;
   remoteRunning: boolean;
+  /** 界面模式:true = 精简(默认,只显示问答,中间过程折叠) */
+  compactMode: boolean;
+  onToggleCompactMode: () => void;
 };
 
 export function HeaderBar(props: Props) {
@@ -89,8 +92,27 @@ export function HeaderBar(props: Props) {
           onChange={props.onChangeReasoning}
           disabled={props.remoteRunning}
         />
+        <UiModeToggle compact={props.compactMode} onToggle={props.onToggleCompactMode} />
       </div>
     </header>
+  );
+}
+
+/** 界面模式:精简(默认,只显示用户提问与最终答案,中间过程折叠)/ 详细(全部展开) */
+function UiModeToggle({ compact, onToggle }: { compact: boolean; onToggle: () => void }) {
+  return (
+    <button
+      className={`ui-mode-toggle ${compact ? "on" : ""}`}
+      onClick={onToggle}
+      aria-pressed={compact}
+      title={
+        compact
+          ? "精简模式:只显示问题与最终答案,中间过程折叠(点击切换到详细模式)"
+          : "详细模式:显示全部思考过程与工具调用(点击切换到精简模式)"
+      }
+    >
+      {compact ? "精简" : "详细"}
+    </button>
   );
 }
 

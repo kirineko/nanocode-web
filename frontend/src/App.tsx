@@ -82,6 +82,8 @@ export default function App() {
           reasoningEffort={store.reasoningEffort}
           onChangeReasoning={(next) => void sessions.changeReasoning(next)}
           remoteRunning={store.remoteRunning}
+          compactMode={shell.compactMode}
+          onToggleCompactMode={() => shell.setCompactMode((value) => !value)}
         />
 
         <ChatArea
@@ -93,6 +95,7 @@ export default function App() {
           banner={store.banner}
           hasMore={hasOlderHistory(store.history)}
           loadingMore={sessions.loadingOlder}
+          compact={shell.compactMode}
           chatRef={shell.chatRef}
           onScroll={shell.onChatScroll}
           onResume={() => void control.resume()}

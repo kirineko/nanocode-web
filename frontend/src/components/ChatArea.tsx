@@ -1,11 +1,17 @@
-/** 消息区:用户气泡 / 助手回合(思维链 + Markdown + 工具卡片)+ 恢复提示 + 错误横幅。 */
+/** 消息区:精简模式(只显示问与答,中间过程折叠)/ 详细模式(全部展开)+ 恢复提示 + 错误横幅。 */
 
-import { memo, useState } from "react";
+import { memo, useMemo, useRef, useState } from "react";
 import rehypeHighlight from "rehype-highlight";
 import remarkGfm from "remark-gfm";
 import ReactMarkdown from "react-markdown";
 import "highlight.js/styles/github.css";
 import type { ToolPart, Turn } from "../types";
+import {
+  type Exchange,
+  groupExchanges,
+  processStateText,
+  reuseExchanges,
+} from "../utils/exchanges";
 
 type Props = {
   turns: Turn[];
@@ -17,6 +23,8 @@ type Props = {
   /** 窗口前面还有更早的消息(点按钮往前翻一页) */
   hasMore: boolean;
   loadingMore: boolean;
+  /** 精简模式:只显示用户提问与最终答案,中间过程折叠 */
+  compact: boolean;
   chatRef: { current: HTMLElement | null };
   onScroll: () => void;
   onResume: () => void;
@@ -25,6 +33,16 @@ type Props = {
 
 export function ChatArea(props: Props) {
   const { turns, streaming } = props;
+  const live = streaming || props.remoteRunning;
+  // 精简模式的分组:一次提问 = 用户回合 + 它后面的全部 assistant 回合。
+  // reuseExchanges:流式期间没变化的组沿用上次的对象引用,只有正在变的那一组重渲染
+  const exchangesRef = useRef<Exchange[]>([]);
+  const exchanges = useMemo(() => {
+    if (!props.compact) return [];
+    const next = reuseExchanges(exchangesRef.current, groupExchanges(turns, live));
+    exchangesRef.current = next;
+    return next;
+  }, [props.compact, turns, live]);
   return (
     <main className="chat" ref={props.chatRef} onScroll={props.onScroll}>
       {props.hasMore && (
@@ -39,9 +57,11 @@ export function ChatArea(props: Props) {
           向 Agent 提问,它可以读写文件、执行命令来帮你完成编码任务。
         </div>
       )}
-      {turns.map((turn, i) => (
-        <TurnView key={turn.seq ?? i} turn={turn} liveTurn={streaming && i === turns.length - 1} />
-      ))}
+      {props.compact
+        ? exchanges.map((exchange) => <ExchangeView key={exchange.key} exchange={exchange} />)
+        : turns.map((turn, i) => (
+            <TurnView key={turn.seq ?? i} turn={turn} liveTurn={streaming && i === turns.length - 1} />
+          ))}
       {props.canResume && !streaming && !props.remoteRunning && !props.approvalPending && (
         <div className="resume-hint">
           检测到上次运行有未完成的步骤,可从检查点继续。
@@ -54,6 +74,70 @@ export function ChatArea(props: Props) {
     </main>
   );
 }
+
+/** 精简模式的一组:用户提问 → 折叠的中间过程 → 最终答案 */
+const ExchangeView = memo(function ExchangeView({ exchange }: { exchange: Exchange }) {
+  const { user, process, answer, answerLive, status } = exchange;
+  const hasProcess = process.length > 0;
+  // 过程里什么都没有但仍在运行(刚发出、模型还没开始输出):也要显示呼吸灯。
+  // 另外:最终答案正在流式输出时(没有过程内容)不显示空的折叠块,答案里的光标已经说明状态
+  const showProcess = hasProcess || (status !== "done" && answer === null);
+  return (
+    <>
+      {user && (
+        <div className="turn user">
+          <UserTurn turn={user} />
+        </div>
+      )}
+      {showProcess && <ProcessFold exchange={exchange} />}
+      {answer !== null && (
+        <div className="turn assistant">
+          <div className="assistant-parts">
+            <div className={`assistant-text ${answerLive ? "streaming" : ""}`}>
+              <Markdown text={answer} />
+            </div>
+          </div>
+        </div>
+      )}
+    </>
+  );
+});
+
+/** 中间过程的折叠块:呼吸灯 + 步数指示器 + 状态;展开后是原有的思考块与工具卡片 */
+const ProcessFold = memo(function ProcessFold({ exchange }: { exchange: Exchange }) {
+  const [open, setOpen] = useState(false);
+  const { steps, status } = exchange;
+  const live = status === "running";
+  const state = processStateText(exchange);
+  return (
+    <div className={`process ${status} ${open ? "open" : ""}`}>
+      <button
+        type="button"
+        className="process-head"
+        onClick={() => setOpen((value) => !value)}
+        aria-expanded={open}
+        title={open ? "收起中间过程" : "展开中间过程(思考与工具调用)"}
+      >
+        <span className={`process-dot ${live ? "live" : ""}`} aria-hidden />
+        <span className="process-title">中间过程</span>
+        {steps > 0 && (
+          <span className="process-steps" title={`共 ${steps} 次工具调用`}>
+            {steps} 步
+          </span>
+        )}
+        {state && <span className="process-state">{state}</span>}
+        <span className="process-caret">{open ? "▾" : "▸"}</span>
+      </button>
+      {open && (
+        <div className="process-body">
+          {exchange.process.map((turn, i) => (
+            <AssistantTurn key={turn.seq ?? i} turn={turn} liveTurn={false} />
+          ))}
+        </div>
+      )}
+    </div>
+  );
+});
 
 /** 单个回合。memo 掉:流式期间只有最后一条在变(前面的回合对象引用不变),不必整屏重渲染 */
 const TurnView = memo(function TurnView(props: { turn: Turn; liveTurn: boolean }) {

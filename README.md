@@ -31,9 +31,10 @@ frontend/src/
 ├─ constants.ts / types.ts
 ├─ hooks/           useChatStore(状态容器)、useChatRun(发消息 + 事件流)、useRunControl(审批/继续/停止/压缩)、
 │                   useSessions(会话切换/工作区/开关)、useAttachments(图片)、useAppShell(启动加载 + 滚动 + 轮询)
-├─ components/      Sidebar、HeaderBar(含 Logo/审批开关)、ChatArea(含 Markdown/思考块/工具卡)、
-│                   Composer、ConfigPanel(含配置动作)、WorkspacePicker、ApprovalModal、ContextBar、JobsDrawer
-└─ utils/           turns.ts(工具卡片状态变换)、workspace.ts(工作区归拢/时间格式)
+├─ components/      Sidebar、HeaderBar(含 Logo/审批开关/界面模式)、ChatArea(含 Markdown/思考块/工具卡/
+│                   精简模式的过程折叠块)、Composer、ConfigPanel、WorkspacePicker、ApprovalModal、
+│                   ContextBar、JobsDrawer
+└─ utils/           turns.ts(工具卡片状态变换)、exchanges.ts(精简模式分组)、workspace.ts(工作区归拢/时间格式)
 
 web_server.py / agent.py 只是向后兼容的入口(转发到 graphcode.api.app / graphcode.cli);
 `graphcode` 命令(`graphcode/launch.py`)默认起 Web 服务。
@@ -483,6 +484,8 @@ uv publish                               # 需要 UV_PUBLISH_TOKEN(pypi-...)
 - 会话列表侧栏:历史会话持久化在 SQLite,点击即可载入完整历史(含工具调用与输出),可删除
 - 历史分页:打开会话先载入最新一页,顶部「↑ 加载更早的消息」往前翻;长会话不卡,
   上下文压缩也不会再把旧对话从界面上删掉(见「界面历史流水」)
+- **精简界面模式(默认)**:只显示用户提问与最终答案,中间过程折叠成一个带呼吸灯和步数
+  指示器的块;顶栏「精简 / 详细」按钮切换(见下文「界面模式」)
 - Token 级流式展示模型回复
 - 工具调用卡片:命令/参数、运行状态、可折叠输出
 - 人工审批:顶栏会话级开关(默认关闭),打开后执行 `bash`/`write`/`edit` 前弹窗确认,批准后才真正执行,拒绝则回传错误让模型换个做法(见下文「人工审计」)
@@ -495,6 +498,36 @@ uv publish                               # 需要 UV_PUBLISH_TOKEN(pypi-...)
 - 暂停/续跑:停止会真正中止当前工具并保留挂起点,点「继续运行」从断点继续;挂起状态随 SQLite 持久化,重启服务后也可恢复
 - 上下文显示与压缩:顶栏占用条实时显示 token 用量;用量超过窗口 40% 时自动压缩历史,也可点「压缩上下文」主动压缩(见下文「上下文管理」)
 - 步数预算:超过 `settings.MAX_LLM_CALLS`(默认 200 次 LLM 调用)时优雅收尾并提示,不抛 `GraphRecursionError`
+
+## 界面模式(精简 / 详细)
+
+顶栏右侧的「精简 / 详细」按钮控制消息区怎么显示,**默认精简**;选择存在 `localStorage`
+(`graphcode.ui.compact`),刷新后保持:
+
+- **精简(默认)**:每条用户提问下只显示**最终答案**;思考链、工具调用、以及模型边干活边
+  说的「我先看一下」都收进中间过程的折叠块里。折叠块标题行有:
+  - **呼吸灯**:运行中(流式输出 / 后台运行)是蓝色小点 + 呼吸动画(`breathe`,1.4s),
+    完成 / 静止时是灰色暗点;
+  - **步数指示器**:这一轮里工具调用的次数(如「3 步」),随工具调用实时增加;
+  - **状态文案**:`运行中…` / `正在执行 bash` / `等待人工审批` / `已暂停,可继续运行` / `已取消`;
+  - 点标题展开:里面就是原有的思考块与工具卡片(折叠时这些内容不在 DOM 里,长会话更省)
+- **详细**:原来的展示方式,思考块、每张工具卡、每段中间文字都平铺出来
+
+### 最终答案怎么判定
+
+一次提问后面可能跟着很多个 assistant 回合(每次模型调用一条,带思考 / 工具 / 文字)。
+精简模式把**整个提问里最后一段非空正文**当成最终答案,而且它必须出现在**最后一次工具调用
+之后**——模型边干活边说的「我先看一下」虽然在时间上靠后,但后面还跟着工具调用,所以不算答案,
+归到中间过程里。这也意味着运行中不会把过程性台词当成答案:工具在跑时答案区是空的,
+等最后一段正文真正开始输出才出现(带流式光标)。
+
+- 分组的纯函数在 `frontend/src/utils/exchanges.ts`(`groupExchanges` / `processStateText`):
+  输入 turns + 是否 live,输出 `Exchange { user, process, answer, steps, runningTool, status }`;
+- 窗口从中间开始时(分页只加载了后半段)前面的 assistant 回合归成一组(`user: null`);
+- 流式期间每次 token 提交都会重新分组,`reuseExchanges` 按内容比较复用没变的组对象,
+  只有正在变化的那一组重渲染(`ExchangeView` 是 `memo` 的);
+- 判断都是纯函数、不依赖 React:10 组用例覆盖纯问答 / 思考 / 多回合 / 流式中 / 暂停 /
+  待审批 / 取消 / 中间开头 / 并行工具 / 中断无答案。
 
 ## 后台任务(服务)
 
