@@ -99,6 +99,38 @@ graphcode/storage/ (SQLite)
 - 进程被杀/重启后,挂起 checkpoint 仍在 SQLite 中,可以继续恢复;正常暂停也会留下可恢复的 `stopped` 状态。
 - session_id 即 LangGraph thread_id。
 
+### 多会话并行(为什么切走不会停掉上一个会话)
+
+LangGraph 这边本来就支持并发:**session_id 就是 thread_id**,不同 thread_id 的事件流、state、
+checkpoint 互不相干,同一个进程里可以同时跑。实测 3 个会话并发、每次模型调用睡 0.3s → 总耗时
+0.32s(串行会是 0.9s)。把会话「锁住」的是我们自己的两处:
+
+- 后端 `Session.lock`(`api/runtime.py`)只在**同一个**会话重复启动时返回 409 —— 不同会话各拿
+  自己的锁,互不阻塞(实测:一个会话的流断掉后立刻发另一条消息,两个会话都在跑,都跑完);
+- 前端以前干脆不让切:`useSessions.openSession` 开头 `if (store.streaming) return`,而
+  `newSession` 会先 `POST /api/stop` 把后台那轮停掉。
+
+现在改成「切走 = 只断前端连接,不停后端」:
+
+- `useSessions.ts: detachStream()` —— 先把 `abortRef` 置空再 `abort()`。为什么先置空:
+  `useChatRun` / `useRunControl` 的收尾都靠「`abortRef.current === 我自己`」判断自己还是不是
+  最新的请求,置空后旧流的 finally 静默跳过,不会拿上一个会话的收尾去覆盖刚切过来的状态。
+  后端 worker 线程完全不受影响,照常跑完并把消息写进 `messages` 表;
+- 切回来时 `GET /api/sessions/{id}` 返回 `status=running` → 前端进 `remoteRunning` 模式,走
+  已有的 `/status?after_seq=<窗口末条>` 1.5s 轮询,只拉增量;
+- 侧栏的运行圆点靠 2.5s 一次 `refreshSessions`,以前 `store.streaming` 为真时不做,现在不挡
+  (不然「前台在跑的那个」会把「后台在跑的另一个」的状态刷新一起憋住);
+- `remoteRunning` 的会话输入区也显示「■ 停止」:并行之后用户随时可能站在一个后台运行的会话上,
+  不给停止就只能干等;
+- 删除会话的拦截放宽成「不许删正在前台流式接收的那个」,后台运行中的可以删(后端先置
+  `deleted` 再请求停止,收尾时不会把记录写回来)。
+
+顺带修掉一个只在并行下才暴露的浪费:前端断开后 worker 还在跑,而 `events` 是无界队列 —— 没人读
+的 token 事件会一直堆(一次长回答约 3 万个事件)。`api/runtime.py: EventQueue` 在流式生成器被
+关闭时置 `abandoned`,之后 `put` 全部丢弃;前端再连上是靠 `/status` 轮询,不依赖这些事件。
+实测:读到 `meta` 就断开连接 → 1.6s 后队列 `qsize()==0`、worker 正常跑完、历史照常落库、
+会话锁也释放了。
+
 ## 人工审计(工具审批)
 
 `bash` / `write` / `edit` / `delete` 会改动文件或执行任意命令,可以要求**先由用户批准才能执行**;只读工具
