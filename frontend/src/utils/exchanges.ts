@@ -1,9 +1,9 @@
 /** 精简模式的分组:把扁平的 turns 整理成「用户提问 → 中间过程 → 最终答案」。
  *
  *  真实数据里一次提问的助手回合会有很多条(每次 LLM 调用一条,带 tools / 思考 / 说话)。
- *  最终答案的判定:整个提问里最后一段非空正文,且它必须出现在「最后一次工具调用之后」——
- *  模型边干活边说的「我先看一下」虽然在时间上靠后,但后面还跟着工具调用,所以不算答案,
- *  归到中间过程里。这样运行中不会把过程性的台词当成最终答案显示出来。
+ *  最终答案的判定:整个提问里最后一段非空正文,且它必须出现在「最后一次工具调用之后」。
+ *  运行中无法判断一段正文是不是最终答案(模型说完「我先看一下」才发起工具调用),
+ *  所以运行结束前所有正文都留在过程里,避免台词先出现在框外、又缩回框内。
  */
 
 import type { Part, TextPart, ToolPart, Turn } from "../types";
@@ -21,10 +21,8 @@ export type Exchange = {
   user: Turn | null;
   /** 中间过程:去掉最终答案正文之后的 assistant 回合 */
   process: Turn[];
-  /** 最终答案正文;还没产出(或仍在调工具)时为 null */
+  /** 最终答案正文;运行中或没有产出时为 null */
   answer: string | null;
-  /** 最终答案是否还在流式输出(显示光标) */
-  answerLive: boolean;
   /** 工具调用次数(步数指示器) */
   steps: number;
   /** 正在执行的工具名;没有在跑的工具时为 null */
@@ -75,10 +73,8 @@ function buildExchange(
     if (slot.part.kind === "tool") lastTool = i;
     else if (slot.part.kind === "text" && slot.part.text) lastText = i;
   });
-  const answerSlot = lastText > lastTool ? slots[lastText] : null;
+  const answerSlot = !isLive && lastText > lastTool ? slots[lastText] : null;
   const answer = answerSlot ? (answerSlot.part as TextPart).text : null;
-  // 光标挂在这段正文上:它得是整组最后一个 part(流式输出到一半时才是这种情况)
-  const answerIsTail = Boolean(answerSlot) && slots[slots.length - 1] === answerSlot;
 
   const tools: ToolPart[] = [];
   const process: Turn[] = [];
@@ -120,7 +116,6 @@ function buildExchange(
     user,
     process,
     answer,
-    answerLive: isLive && answerIsTail,
     steps: tools.length,
     runningTool:
       runningTools.length > 1
@@ -172,7 +167,6 @@ function sameExchange(a: Exchange, b: Exchange): boolean {
   if (
     a.user !== b.user ||
     a.answer !== b.answer ||
-    a.answerLive !== b.answerLive ||
     a.steps !== b.steps ||
     a.status !== b.status ||
     a.runningTool !== b.runningTool ||
@@ -206,19 +200,25 @@ export function processStateText(exchange: Exchange): string {
   }
 }
 
-export type PreviewRow =
-  | { kind: "reasoning" | "text"; text: string }
-  | { kind: "tool"; part: ToolPart };
+export type Preview = { kind: "text"; text: string } | { kind: "tools"; tools: ToolPart[] };
 
-/** 运行中实时预览的内容:过程里最近的几段,长文本只留末尾 */
-export function previewRows(process: Turn[]): PreviewRow[] {
-  const parts = process.flatMap((turn) => turn.parts).slice(-PREVIEW_ROWS);
-  return parts.flatMap((part): PreviewRow[] => {
-    if (part.kind === "tool") return [{ kind: "tool", part }];
-    if (part.kind === "image") return [];
-    const text = part.text.slice(-PREVIEW_CHARS).replace(/\s+/g, " ").trim();
-    return text ? [{ kind: part.kind, text }] : [];
-  });
+/** 运行中的实时预览,一次只放一类内容:最后一段是工具就列最近几次调用,
+ *  是思考/正文就显示它的末尾;还没有任何输出时为 null */
+export function livePreview(process: Turn[]): Preview | null {
+  const parts = process.flatMap((turn) => turn.parts);
+  const last = parts[parts.length - 1];
+  if (!last || last.kind === "image") return null;
+  if (last.kind === "tool") {
+    const tools = parts.filter((part): part is ToolPart => part.kind === "tool");
+    return { kind: "tools", tools: tools.slice(-PREVIEW_ROWS) };
+  }
+  // 预览里不渲染 Markdown,去掉最扎眼的标记和空行
+  const text = last.text
+    .slice(-PREVIEW_CHARS)
+    .replace(/\*\*|`|^#{1,6}\s+/gm, "")
+    .replace(/\n\s*\n/g, "\n")
+    .trim();
+  return { kind: "text", text };
 }
 
 /** 结束后的一行小结:各工具调用次数 + 思考字数 */

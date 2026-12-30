@@ -9,7 +9,7 @@ import type { ToolPart, Turn } from "../types";
 import {
   type Exchange,
   groupExchanges,
-  previewRows,
+  livePreview,
   processStateText,
   processSummary,
   processTitle,
@@ -86,7 +86,7 @@ export function ChatArea(props: Props) {
 
 /** 精简模式的一组:用户提问 → 折叠的中间过程 → 最终答案 */
 const ExchangeView = memo(function ExchangeView({ exchange }: { exchange: Exchange }) {
-  const { user, process, answer, answerLive, status } = exchange;
+  const { user, process, answer, status } = exchange;
   const hasProcess = process.length > 0;
   // 过程里什么都没有但仍在运行(刚发出、模型还没开始输出):也要显示呼吸灯
   const showProcess = hasProcess || status !== "done";
@@ -101,7 +101,7 @@ const ExchangeView = memo(function ExchangeView({ exchange }: { exchange: Exchan
       {answer !== null && (
         <div className="turn assistant">
           <div className="assistant-parts">
-            <div className={`assistant-text ${answerLive ? "streaming" : ""}`}>
+            <div className="assistant-text">
               <Markdown text={answer} />
             </div>
           </div>
@@ -115,16 +115,13 @@ const ExchangeView = memo(function ExchangeView({ exchange }: { exchange: Exchan
  *  结束后显示一行小结;展开后是原有的思考块与工具卡片。 */
 const ProcessFold = memo(function ProcessFold({ exchange }: { exchange: Exchange }) {
   const [open, setOpen] = useState(false);
-  const { steps, status, phase, process, answer } = exchange;
+  const { steps, status, process } = exchange;
   const running = status === "running";
   const active = running || status === "awaiting";
   const state = processStateText(exchange);
-  const rows = active && !open ? previewRows(process) : [];
-  const latestText = [...rows].reverse().find((row) => row.kind !== "tool");
-  // 不调工具、直接回复时没有过程可预览,正文本身就是进度
-  const showPreview = active && !open && (rows.length > 0 || answer === null);
+  const preview = active && !open ? livePreview(process) : null;
   return (
-    <div className={`process ${status} ${running ? `phase-${phase}` : ""} ${open ? "open" : ""}`}>
+    <div className={`process ${status} ${open ? "open" : ""}`}>
       <button
         type="button"
         className="process-head"
@@ -134,7 +131,6 @@ const ProcessFold = memo(function ProcessFold({ exchange }: { exchange: Exchange
       >
         <span className={`process-dot ${active ? "live" : ""}`} aria-hidden />
         <span className="process-title">{processTitle(exchange)}</span>
-        {running && <span className="process-ellipsis" aria-hidden />}
         {state && <span className="process-state">{state}</span>}
         {steps > 0 && (
           <span className="process-steps" title={`共 ${steps} 次工具调用`}>
@@ -143,24 +139,18 @@ const ProcessFold = memo(function ProcessFold({ exchange }: { exchange: Exchange
         )}
         <span className="process-caret">{open ? "▾" : "▸"}</span>
       </button>
-      {showPreview && (
+      {active && !open && (
         <div className="process-preview" onClick={() => setOpen(true)}>
-          {rows.length === 0 && (
-            <>
-              <div className="preview-row">已发送，等待模型响应…</div>
-              <div className="preview-skeleton" />
-              <div className="preview-skeleton short" />
-            </>
-          )}
-          {rows.map((row, i) =>
-            row.kind === "tool" ? (
-              <PreviewTool key={i} part={row.part} />
-            ) : (
-              <div key={i} className={`preview-row ${row === latestText ? "latest" : ""}`}>
-                <span className="preview-label">{row.kind === "reasoning" ? "思考" : "说明"}</span>
-                {row.text}
-              </div>
-            ),
+          {preview === null ? (
+            <div>等待模型响应…</div>
+          ) : preview.kind === "text" ? (
+            <div className="preview-text">{preview.text}</div>
+          ) : (
+            <div>
+              {preview.tools.map((part) => (
+                <PreviewTool key={part.id} part={part} />
+              ))}
+            </div>
           )}
         </div>
       )}
@@ -175,7 +165,7 @@ const ProcessFold = memo(function ProcessFold({ exchange }: { exchange: Exchange
             <AssistantTurn
               key={turn.seq ?? i}
               turn={turn}
-              liveTurn={running && answer === null && i === process.length - 1}
+              liveTurn={running && i === process.length - 1}
               showReasoning
             />
           ))}
@@ -185,14 +175,13 @@ const ProcessFold = memo(function ProcessFold({ exchange }: { exchange: Exchange
   );
 });
 
-/** 实时预览里的一行工具调用:图标 + 名称 + 参数 + 状态 */
+/** 实时预览里的一行工具调用:名称 + 参数 + 状态 */
 function PreviewTool({ part }: { part: ToolPart }) {
   return (
-    <div className="preview-row preview-tool">
-      <span className="tool-icon">{TOOL_ICONS[part.name] ?? "⚙️"}</span>
-      <span className="tool-name">{part.name}</span>
+    <div className="preview-tool">
+      <span className="preview-name">{part.name}</span>
       <span className="preview-args">{toolArgs(part)}</span>
-      <span className="tool-status">
+      <span className="preview-status">
         <ToolStatus part={part} />
       </span>
     </div>

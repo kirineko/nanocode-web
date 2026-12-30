@@ -38,9 +38,9 @@ export const PHASE_LABELS = {
 } as const;
 export const PROCESS_LABEL_DONE = "生成过程";
 
-/** 运行中实时预览最多取最近几段过程 / 每段最多取末尾多少字 */
-export const PREVIEW_ROWS = 4;
-export const PREVIEW_CHARS = 400;
+/** 运行中实时预览:工具列表最多几行 / 文字最多取末尾多少字 */
+export const PREVIEW_ROWS = 3;
+export const PREVIEW_CHARS = 600;
 
 // 选项文案尽量短:原生 select 的宽度由最长选项决定,写「关闭思考」会把整个胶囊撑宽
 export const EFFORT_LABELS: Record<ReasoningEffort, string> = {
