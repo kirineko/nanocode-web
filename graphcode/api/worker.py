@@ -73,14 +73,26 @@ def emit_context(events: queue.Queue, session_id: str) -> None:
 
 
 def emit_tool_starts(
-    events: queue.Queue, messages: list[Any], replay_ai_ids: set[str | None]
+    events: queue.Queue, messages: list[Any], announced_ai_ids: set[str | None]
 ) -> None:
-    """LLM 决定调用工具时,先广播 tool_start(参数已完整);重放的历史消息跳过"""
+    """LLM 决定调用工具时,先广播 tool_start(参数已完整)。
+
+    跳过 `announced_ai_ids` 里的消息(本次运行已经广播过的 + 运行开始时 checkpoint 里已有的),
+    并把这次广播的消息记进去。为什么必须记:
+    - 重放的历史消息(resume 会重放已完成节点)不该再发一遍;
+    - `llm_call` 的 update 里**不只是**新回复 —— 旧工具参数截短 / 工具结果替身会把被改过的
+      **旧消息**一起写回状态(同 id 原位替换)。那些旧消息的 tool_start 早就发过了,再发一遍
+      会把前端那张已经跑完的卡片重新标成 running(并且永远等不到 tool_end),折叠块标题就
+      一直显示那个旧工具(实测:标题卡在「工具调用中 write」而预览行全是 bash)。
+    """
     for msg in messages:
         if not isinstance(msg, AIMessage):
             continue
-        if getattr(msg, "id", None) in replay_ai_ids:
+        msg_id = getattr(msg, "id", None)
+        if msg_id in announced_ai_ids:
             continue
+        if msg_id:
+            announced_ai_ids.add(msg_id)
         for call in msg.tool_calls:
             events.put(
                 {
@@ -162,6 +174,9 @@ def run_stream(
         for msg in load_messages(session.session_id)
         if isinstance(msg, AIMessage) and getattr(msg, "id", None)
     }
+    # tool_start 的「已经广播过」集合:从 checkpoint 里已有的 AI 消息打底(重放的不发),
+    # 之后每广播一条就加进去 —— llm_call 的 update 会带回被改过的旧消息,见 emit_tool_starts
+    announced_ai_ids: set[str | None] = set(replay_ai_ids)
     if approval is not None:
         input_state: Any = Command(resume=approval)
     elif compact_request is not None:
@@ -209,7 +224,7 @@ def run_stream(
                         continue
                     new_messages = update.get("messages", [])
                     if node_name == "llm_call":
-                        emit_tool_starts(events, new_messages, replay_ai_ids)
+                        emit_tool_starts(events, new_messages, announced_ai_ids)
                         log_messages(session.session_id, new_messages)
                         emit_context(events, session.session_id)
                     elif node_name == "compact_node":
