@@ -48,8 +48,9 @@ export function useSessions(
 
   /** 切换到某个历史会话。
    *
-   *  桶里已经有内容(自己刚聊过 / 正在流式接收)就直接切过去,不重新拉历史 —— 重新拉会
-   *  覆盖掉本地的实时内容;只有本地没有内容的会话(第一次打开、或只靠后端在跑)才去请求。
+   *  本地还活着一条流(`streaming`)时内容就是最新的,直接切过去、不重新拉 ——
+   *  重新拉会覆盖掉正在流式接收的内容。其余情况(第一次打开、只靠后端在跑、上次跑完了)
+   *  都拉一次详情,把历史与状态对齐。
    */
   const openSession = async (id: string) => {
     if (id === store.sessionId) return;
@@ -104,7 +105,9 @@ export function useSessions(
 
   /** 「加载更早的消息」:往前翻一页,插到窗口前面 */
   const loadOlder = async () => {
-    const id = store.sessionIdRef.current;
+    // 钉住发起这一刻的会话桶:中途切走,错误横幅也不该写到刚切过去那个会话里
+    const slice = store.slice();
+    const id = slice.sessionId;
     const firstSeq = store.historyRef.current.first_seq;
     if (!id || firstSeq <= 1 || loadingOlder) return;
     setLoadingOlder(true);
@@ -123,7 +126,7 @@ export function useSessions(
         earlier_turns: page.history.earlier_turns ?? 0,
       }));
     } catch (err) {
-      store.setBanner(`加载更早的消息失败: ${(err as Error).message}`);
+      slice.setBanner(`加载更早的消息失败: ${(err as Error).message}`);
     } finally {
       setLoadingOlder(false);
     }

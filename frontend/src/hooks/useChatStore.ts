@@ -173,6 +173,9 @@ export type ChatStore = ChatSlice & {
   slice: (key?: string) => ChatSlice;
   /** 有工具调用在等待人工审批的会话 id(后台会话卡住时侧栏要看得见) */
   pendingApprovals: () => string[];
+  /** 本地正有一条流在跑的桶 key(真实会话 id 或草稿 key)。
+   *  侧栏的删除按钮用它按会话判断,而不是拿当前激活会话的 streaming 一刀切。 */
+  streamingSessions: () => string[];
   // 全局(不属于某个会话)
   collapsedGroups: Record<string, boolean>;
   setCollapsedGroups: Dispatch<SetStateAction<Record<string, boolean>>>;
@@ -346,7 +349,10 @@ export function useChatStore(): ChatStore {
           compaction: detail.compaction ?? null,
           approvalRequired: Boolean(detail.approval_required),
           ...(detail.reasoning_effort ? { reasoningEffort: detail.reasoning_effort } : {}),
-          ...(detail.workspace ? { workspace: detail.workspace } : {}),
+          // 只在后端没给这个字段(= undefined)时跳过,不能用真值判断:
+          // 后端把会话的工作区回落到默认工作区,真值判断会把「空串」这种情况漏掉,
+          // 本地就一直留着旧值
+          ...(detail.workspace !== undefined ? { workspace: detail.workspace } : {}),
         });
       },
       applyStatus: (status) => {
@@ -387,7 +393,8 @@ export function useChatStore(): ChatStore {
         if (old === newId) return;
         const moved = dataRef.current[old];
         if (moved) {
-          // 目标 key 上已有数据时保留它、只补空缺(正常是新会话,目标上是空的)
+          // 草稿桶的内容整体搬过去(正常是新会话,目标 key 上是空的);万一同一个 id
+          // 上已经有东西,以搬过来的这一份为准 —— 它才是用户正在看的实时内容
           dataRef.current[newId] = { ...(dataRef.current[newId] ?? emptyState()), ...moved };
           delete dataRef.current[old];
         }
@@ -447,6 +454,11 @@ export function useChatStore(): ChatStore {
       .map(([key]) => key);
 
   const sessionIdOf = (key: string) => (isDraft(key) ? "" : key);
+
+  const streamingSessions = () =>
+    Object.entries(dataRef.current)
+      .filter(([, state]) => state.streaming)
+      .map(([key]) => key);
 
   // 值必须写成 getter:要是把 active 展开({...active})就把当前值冻住了
   return {
@@ -558,6 +570,7 @@ export function useChatStore(): ChatStore {
     newDraft,
     slice,
     pendingApprovals,
+    streamingSessions,
     collapsedGroups,
     setCollapsedGroups,
     sessions,

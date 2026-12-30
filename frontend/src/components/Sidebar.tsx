@@ -23,6 +23,8 @@ type Props = {
   remoteRunning: boolean;
   /** 有工具调用在等人工审批的会话 id(后台会话卡住时得看得见,不然就一直等下去) */
   pendingApprovals: string[];
+  /** 本地有流在跑的桶 key:删除按钮按会话判断,不能拿当前会话的 streaming 一刀切 */
+  streamingIds: string[];
   collapsedGroups: Record<string, boolean>;
   onToggleGroup: (path: string) => void;
   onOpenWorkspace: () => void;
@@ -38,8 +40,9 @@ type Props = {
 export function Sidebar(props: Props) {
   const {
     groups, sessionsCount, currentWorkspace, sessionId, streaming, remoteRunning,
-    pendingApprovals, collapsedGroups, onToggleGroup, onOpenWorkspace, onNewSession,
-    onOpenSession, onRemoveSession, config, showConfig, onToggleConfig, onConfigChange,
+    pendingApprovals, streamingIds, collapsedGroups, onToggleGroup, onOpenWorkspace,
+    onNewSession, onOpenSession, onRemoveSession, config, showConfig, onToggleConfig,
+    onConfigChange,
   } = props;
   const busy = streaming || remoteRunning;
 
@@ -87,7 +90,7 @@ export function Sidebar(props: Props) {
             isCurrent={group.path === currentWorkspace}
             collapsed={Boolean(collapsedGroups[group.path])}
             sessionId={sessionId}
-            streaming={streaming}
+            streamingIds={streamingIds}
             pendingApprovals={pendingApprovals}
             onToggle={() => onToggleGroup(group.path)}
             onOpen={onOpenSession}
@@ -111,7 +114,7 @@ type GroupProps = {
   isCurrent: boolean;
   collapsed: boolean;
   sessionId: string;
-  streaming: boolean;
+  streamingIds: string[];
   pendingApprovals: string[];
   onToggle: () => void;
   onOpen: (id: string) => void;
@@ -120,7 +123,7 @@ type GroupProps = {
 
 /** 一个工作区分组:标题行 + 组内的会话列表 */
 function SessionGroup(props: GroupProps) {
-  const { group, isCurrent, collapsed, sessionId, streaming, pendingApprovals } = props;
+  const { group, isCurrent, collapsed, sessionId, streamingIds, pendingApprovals } = props;
   return (
     <section className={`workspace-group ${isCurrent ? "current" : ""}`}>
       <button
@@ -141,7 +144,7 @@ function SessionGroup(props: GroupProps) {
             key={s.session_id}
             session={s}
             active={s.session_id === sessionId}
-            streaming={streaming}
+            streaming={streamingIds.includes(s.session_id)}
             awaiting={pendingApprovals.includes(s.session_id)}
             onOpen={props.onOpen}
             onRemove={props.onRemove}

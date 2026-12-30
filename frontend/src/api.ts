@@ -79,17 +79,32 @@ async function streamNdjson(
   const decoder = new TextDecoder();
   let buffer = "";
 
+  /** 一行 NDJSON → 事件。坏行跳过:后端 json.dumps 本来就保证合法,
+   *  这里只是不拿一整轮对话去赌「有一行没解析出来」。 */
+  const emitLine = (line: string) => {
+    const trimmed = line.trim();
+    if (!trimmed) return;
+    try {
+      onEvent(JSON.parse(trimmed) as AgentEvent);
+    } catch {
+      // 忽略这一行
+    }
+  };
+
   for (;;) {
     const { done, value } = await reader.read();
     if (done) break;
     buffer += decoder.decode(value, { stream: true });
     let newline: number;
     while ((newline = buffer.indexOf("\n")) >= 0) {
-      const line = buffer.slice(0, newline).trim();
+      emitLine(buffer.slice(0, newline));
       buffer = buffer.slice(newline + 1);
-      if (line) onEvent(JSON.parse(line) as AgentEvent);
     }
   }
+  // 收尾:冲掉多字节字符的残留,并处理「最后一行没有换行符」的情况
+  // (流被截断时它会留在 buffer 里,以前就这么被静默丢掉了)
+  buffer += decoder.decode();
+  emitLine(buffer);
 }
 
 /** 普通 JSON POST;后端返回 {ok:false,error} 时抛出该错误 */

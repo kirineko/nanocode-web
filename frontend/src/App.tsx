@@ -57,6 +57,8 @@ export default function App() {
         remoteRunning={store.remoteRunning}
         // 后台会话等着人工审批时列表里要标出来(它自己不会跑到前台来)
         pendingApprovals={store.pendingApprovals()}
+        // 删除按钮按会话判断:只有这个会话自己有流在跑时才不让删
+        streamingIds={store.streamingSessions()}
         collapsedGroups={store.collapsedGroups}
         onToggleGroup={toggleGroup}
         onOpenWorkspace={() => sessions.setShowWorkspace(true)}
