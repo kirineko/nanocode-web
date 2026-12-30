@@ -135,8 +135,9 @@ checkpoint 互不相干,同一个进程里可以同时跑。实测 3 个会话�
   新 key,激活的会话也跟着走;
 - 状态存在 ref 上的普通对象里,改完 `force()` 触发重渲染 —— 桶的数量是动态的,没法用固定
   数量的 `useState`(桶的 setter 都是「现取 key 再写」的闭包,所以 `store.setX` 转发即可);
-- `openSession` 只有**本地没有内容**的会话才去 `GET /api/sessions/{id}`:自己刚聊过/正在流式
-  接收的会话直接切过去 —— 重新拉历史会把本地的实时内容覆盖掉;
+- `openSession` 只在**本地还活着一条流**(`streaming`)时跳过重新拉取 —— 重新拉会覆盖掉正在
+  流式接收的内容;其余情况(第一次打开、只靠后端在跑、上次已经跑完)都 `GET /api/sessions/{id}`
+  一次,把历史与状态对齐;
 - 后端在跑、本地没有流的情况(刚刷新过页面、或从别的端续上)仍然走 `remoteRunning` +
   `/status?after_seq=<窗口末条>` 的 1.5s 增量轮询,两种路互不冲突;
 - 侧栏的运行圆点靠 2.5s 一次 `refreshSessions`,以前 `store.streaming` 为真时不做,现在不挡
@@ -159,6 +160,27 @@ checkpoint 互不相干,同一个进程里可以同时跑。实测 3 个会话�
 `meta` 触发的 `rebind` 把桶搬过去且激活会话跟着走、两个草稿不撞 key、事件处理函数写的永远是
 自己绑定的那个桶、草稿不进「待审批」列表;另外用无头 Chrome 点侧栏第二项,确认切换后标题和
 消息区都换过来了(App 没崩、没有 vite 报错层)。
+
+### 会话锁的归属(`spawn_worker_locked` 的契约)
+
+`Session.lock` 在「起 worker」这一刻**交接**:拿锁的是请求线程,线程起来之后锁归 worker,
+由它的收尾 `finish_session` 释放。所以 `spawn_worker_locked` 的契约必须写死:
+
+- 正常返回 = 锁已交给 worker(之后只有 worker 能释放);
+- 抛异常 = 线程没起来,锁仍在调用方手里,由调用方释放;
+- 函数自己**绝不** `release()`,调用方也只在「还没交出去」时释放(`handed_off` 标志)。
+
+以前的写法是两边各自 `if session.lock.locked(): session.lock.release()`,而 `locked()` 判不出
+「锁是不是我拿着的」。实测(假 worker + 让 `storage.set_*` 抛 `RuntimeError`):`/api/chat` 里
+`spawn` 之后那三行落库一抛错,`except` 就把**正在跑的 worker** 的锁放掉了 → 同一会话第二次
+`/api/chat` 不再返回 409、又起一个 worker(两个 worker 写同一份 checkpoint / 流水),原 worker
+收尾在 `release()` 上抛 `release unlocked lock`,连 `done` 事件都发不出去(前端那条 NDJSON 流
+只能挂到进程退出)。现在:
+
+- 落库(`touch_session` + `set_*`)挪到起线程**之前** —— 起线程之后不能再有会抛的操作;
+- `finish_session` 的 `release()` 包一层 `except RuntimeError`,即使锁状态异常也不能让收尾
+  抛错把 `done` 一起带走;
+- worker 的 `finally` 里 `prune_checkpoints` 也包了 `try`(清理只是省空间);
 
 ## 人工审计(工具审批)
 
@@ -574,7 +596,9 @@ worker 还要从它读出 reasoning 写进**界面历史流水**)。为什么放
   记下路径,`llm_call` 把它拼进 system prompt 的 `## Compacted history (full text)` 段 —— 摘要是有损的,
   有了路径模型可以自己用 `read`/`grep` 把被压掉的细节翻回来(以前压缩是**彻底丢弃**:界面流水还在,
   但模型看不到)。落盘必须在 `summarize` **之后**:分叉摘要要求请求前缀与主请求一致,若提前写出来,
-  system 提示词里就会多一段路径说明,前缀对不上、缓存白费;
+  system 提示词里就会多一段路径说明,前缀对不上、缓存白费;落盘失败会返回空串,这时保留**上一次**
+  的路径(`_offload_history(...) or prev_history`)—— 不然 system 里那条「原文在这个文件」的指路
+  就没了,之前压掉的细节彻底失联;
 - 送进摘要的单条消息按 `SUMMARY_MSG_MAX_CHARS=8000`(保留头尾)截断,总量按 `SUMMARY_INPUT_MAX_CHARS=240K` 截断,避免摘要请求本身就超窗口;
 - 摘要调用自己消费流式 chunk 并轮询停止信号,压缩途中点停止同样能立刻中断;
 - 步数预算改用 `state.llm_calls` 计数(`should_continue`),不再数消息条数——否则压缩删掉消息会把本轮的步数预算清零。
@@ -593,7 +617,15 @@ by tool messages`):
 2. **`invalid_tool_calls`(模型把 arguments 写成坏 JSON)**:`_convert_message_to_dict` 会把它们
    **混在 `tool_calls` 里**发给模型,所以它们同样必须有配对的 `ToolMessage` —— 补一条
    `MALFORMED_TOOL_RESULT`(文案与「被中断」分开,免得模型以为工具跑过一半)。
-   以前只遍历 `msg.tool_calls`,这类调用没人补结果,下一轮请求必然 400。
+   以前只遍历 `msg.tool_calls`,这类调用没人补结果,下一轮请求必然 400。两个补充:
+   - **已经有结果的必须原样保留**:以前那条分支对「id 已在 tool_results 里」写的是 `continue`,
+     而循环末尾 `i = j` 会把收集到的 ToolMessage 整段跳过 —— 等于把合法配对删掉(下次必然 400),
+     与上面 `tool_calls` 分支的写法也不一致;
+   - 没有 `id` 的 `invalid_tool_calls` 没法造配对的 `ToolMessage`(只有 `None` 可填),原样留着
+     —— langchain 解析流式 chunk 时通常会给 id,真没有属于上游丢信息,这里不编造。
+
+`group_messages`(压缩切分的最小单元)也跟着把 `invalid_tool_calls` 算进「带调用」的消息:它们
+同样要有配对结果,不能被切到另一组去。
 
 ### 工具输出落盘与「旧结果替身」
 
@@ -755,7 +787,9 @@ graphcode                        # 起 Web 界面:随机空闲端口 + 自动打
   uvicorn,不存在「查完端口被抢走」的竞态),实际地址会打印出来;
 - 服务真正启动(`uvicorn` 报告 started)之后才 `webbrowser.open`,不会出现浏览器先打开看到
   「无法连接」;没有图形环境(服务器/容器)时静默跳过,只打印 URL;
-- `--port 8001` 指定端口(被占用会报错退出并提示去掉 `--port`)、`--host 0.0.0.0` 对外监听、
+- `--port 8001` 指定端口(被占用会报错退出并提示去掉 `--port`)、`--host 0.0.0.0` 对外监听
+  (`--host ::` 走 IPv6 双栈:`bind_socket` 按地址里有没有冒号选 `AF_INET6` 并关掉
+  `IPV6_V6ONLY`,不然 macOS 默认只收 IPv6,而 `serve()` 拼给浏览器的地址是 `127.0.0.1`)、
   `--no-browser`(或环境变量 `GRAPHCODE_NO_BROWSER=1`)不自动开浏览器;
 - **Ctrl+C 能真正退出**:收到 SIGINT/SIGTERM 时先置位进程级 `SHUTDOWN`(`api/runtime.py`),
   流式响应(`api/stream.py` 的 NDJSON 生成器)看到它以 0.2s 轮询粒度收尾返回;同时给 uvicorn
@@ -940,7 +974,7 @@ uv publish                               # 需要 UV_PUBLISH_TOKEN(pypi-...)
 
 实现要点:
 
-- 每个 job 用 `start_new_session=True` 独立成进程组,所以 `npm run dev` 派生的 `node`/`vite` 子进程能一起收掉(SIGTERM → 等 5s → SIGKILL);
+- 每个 job 用 `start_new_session=True` 独立成进程组,所以 `npm run dev` 派生的 `node`/`vite` 子进程能一起收掉(SIGTERM → 等 `STOP_TIMEOUT`=3s → SIGKILL;以前注释里写 5s,实际代码里是 `min(timeout, 3.0)` 的硬编码,对不上);
 - `terminate_process` 判断的是**整个进程组**是否还活着(`killpg(pgid, 0)`),不是只看组长
   `proc.poll()`:组长 shell 退出后,`&` 留下的后台子进程还在同组里占着 stdout/stderr 管道,
   以前组长一退就直接 return,这些子孙永远收不掉(见下面 `bash` 的死锁);
