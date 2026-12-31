@@ -1,4 +1,4 @@
-/** 会话相关的动作:新建/打开/删除、历史往前翻页、切换工作区、会话级开关与思考强度。 */
+/** 会话相关的动作:新建/打开/删除、历史往前翻页、切换工作区、会话级开关 / 思考强度 / 模型服务。 */
 
 import { useState } from "react";
 import {
@@ -8,11 +8,12 @@ import {
   saveWorkspace,
   setApprovalMode,
   setReasoningEffort,
+  setSessionProvider,
 } from "../api";
 import { HISTORY_PAGE_MESSAGES, HISTORY_PAGE_TURNS } from "../constants";
 import type { HistoryQuery } from "../api";
 import type { ChatStore } from "./useChatStore";
-import type { ReasoningEffort, Turn } from "../types";
+import type { ContextUsage, ReasoningEffort, Turn } from "../types";
 
 /** 一页历史取多少:精简模式按提问数(3 个提问),详细模式按记录条数(80 条) */
 function pageQuery(compact: boolean): HistoryQuery {
@@ -198,6 +199,28 @@ export function useSessions(
     }
   };
 
+  /** 切换会话绑定的模型服务:会话级,下一轮生效。
+
+   *  换的是一家服务,不是单个字段:模型名、上下文窗口(用量条 / 自动压缩阈值)都跟着那家走
+   *  —— 后端切完会把按新 provider 重算的上下文占用一起回来,这里写进桶里立刻刷新。
+   *  草稿会话还没建库:只改本地状态,发消息时随 /api/chat 一起带上去。
+   */
+  const changeProvider = async (next: string) => {
+    const slice = store.slice();
+    const id = slice.sessionId;
+    const previous = slice.provider;
+    if (next === previous) return;
+    slice.setProvider(next); // 乐观更新
+    if (!id) return;
+    try {
+      const res = await setSessionProvider(id, next);
+      if (res.context) slice.setContext(res.context as ContextUsage);
+    } catch (err) {
+      slice.setProvider(previous);
+      slice.setBanner(`切换模型服务失败: ${(err as Error).message}`);
+    }
+  };
+
   return {
     newSession,
     openSession,
@@ -209,5 +232,6 @@ export function useSessions(
     setShowWorkspace,
     toggleApproval,
     changeReasoning,
+    changeProvider,
   };
 }

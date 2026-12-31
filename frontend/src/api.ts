@@ -16,7 +16,7 @@ import type {
 
 /** 后端流式事件(NDJSON,每行一个);与 graphcode/api/__init__.py 的协议对应 */
 export type AgentEvent =
-  | { type: "meta"; session_id: string; model: string; cwd: string }
+  | { type: "meta"; session_id: string; provider?: string; model: string; cwd: string }
   | { type: "token"; content: string }
   /** 思考模式下模型输出的思维链增量 */
   | { type: "reasoning"; content: string }
@@ -143,6 +143,8 @@ export type ChatPayload = {
   reasoningEffort: ReasoningEffort;
   /** 工作区目录(绝对路径;空串 = 默认工作区) */
   workspace: string;
+  /** 这个会话用的模型服务(空串 = 沿用会话当前绑定的 / 新会话用全局默认) */
+  provider: string;
   /** 是否允许用模型给这个会话自动起标题(配置面板里的开关) */
   autoTitle: boolean;
 };
@@ -163,6 +165,7 @@ export async function chatStream(
       reasoning_effort: payload.reasoningEffort,
       workspace: payload.workspace,
       auto_title: payload.autoTitle,
+      provider: payload.provider || undefined,
     },
     onEvent,
     signal,
@@ -183,12 +186,13 @@ export async function fetchSkills(workspace: string): Promise<SlashCommand[]> {
 export async function fetchSuggestion(
   sessionId: string,
   draft: string,
+  provider: string,
   signal?: AbortSignal,
 ): Promise<string> {
   const res = await fetch("/api/suggest", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ session_id: sessionId, draft }),
+    body: JSON.stringify({ session_id: sessionId, draft, provider: provider || undefined }),
     signal,
   });
   if (!res.ok) return "";
@@ -341,6 +345,17 @@ export async function setReasoningEffort(
   effort: ReasoningEffort,
 ): Promise<void> {
   await postJson("/api/reasoning-effort", { session_id: sessionId, effort });
+}
+
+/** 切换会话绑定的模型服务(下一轮生效;模型与上下文窗口跟着这家走) */
+export async function setSessionProvider(
+  sessionId: string,
+  provider: string,
+): Promise<{ context?: ContextUsage; model?: string }> {
+  return postJson<{ ok?: boolean; context?: ContextUsage; model?: string }>("/api/provider", {
+    session_id: sessionId,
+    provider,
+  });
 }
 
 // ------------------------------------------------------------------ 配置(模型服务 / API Key)

@@ -40,12 +40,16 @@ class ChatRequest(BaseModel):
     workspace: str | None = None
     # 是否允许用模型给这个会话自动起标题(可空 = 用 settings.AUTO_TITLE 的默认值)
     auto_title: bool | None = None
+    # 模型服务(可空):给了就以它为准(新会话绑它,老会话切到它);不给 = 沿用会话当前绑定的
+    provider: str | None = None
 
 
 class SuggestRequest(BaseModel):
     session_id: str = Field(default="", max_length=100)
     # 输入框里已经打出来的内容(前端按它请求续写)
     draft: str = Field(default="", max_length=4000)
+    # 用哪家模型补全(可空:草稿会话还没建库,后端按它选 provider;不给 = 会话绑定的那家)
+    provider: str | None = None
 
 
 class SessionRequest(BaseModel):
@@ -85,8 +89,15 @@ class JobStartRequest(BaseModel):
 
 
 class ProviderRequest(BaseModel):
-    """切换当前生效的模型服务(provider 名,如 deepseek / local)。"""
+    """切换全局默认的模型服务(provider 名,如 deepseek / kimi);新会话照它建。"""
 
+    provider: str = Field(min_length=1, max_length=40)
+
+
+class SessionProviderRequest(BaseModel):
+    """切换某个会话绑定的模型服务(下一轮生效;不影响别的会话)。"""
+
+    session_id: str = Field(default="", max_length=100)
     provider: str = Field(min_length=1, max_length=40)
 
 

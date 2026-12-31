@@ -2,10 +2,11 @@
 模型还多两项:模型名与上下文窗口。
 
 取值优先级(每一项都是):**本地保存的值(网页端「配置」面板写入) > 环境变量 > provider 的默认值**。
-每家服务各存一份,另记「当前用哪个」:
+每家服务各存一份,另记「全局默认用哪个」(新会话照它建;已有会话各自绑定自己的那家,
+见 sessions 表的 provider 列与下面的 `bound_provider`):
 
     {
-      "provider": "deepseek",                      ← 当前生效的模型服务
+      "provider": "deepseek",                      ← 全局默认的模型服务(新会话用它)
       "providers": {
         "deepseek": {"api_key": "sk-…"},
         "local":    {"api_key": "sk-…", "base_url": "http://127.0.0.1:8000",
@@ -15,6 +16,10 @@
         "providers": {"deepseek": {"enabled": true}}
       }
     }
+
+**不传名字时用哪一家**:本次运行绑定的(`common.runtime.current_provider()`,worker 按会话设置)
+> 全局默认(`active_name()`)。所以 `api_key()` / `model_name()` / `context_window()` 这些
+不带名字的调用,在会话里跑就是那个会话绑定的那家;CLI 没绑,走全局默认。
 
 `context_window` 是从各家 `/v1/models` 带回来的整数(用户在模型下拉里选中哪个就存哪个),
 不存就用 provider 的兜底值 —— 见 `context_window()` 与 `fetch_models()`。
@@ -26,12 +31,15 @@
 收紧到 600(只有当前用户可读)。
 """
 
+import contextlib
 import json
 import os
 import threading
+from typing import Generator
 
 import httpx
 
+from graphcode.common import runtime
 from graphcode.providers import (
     DEFAULT_MODEL_PROVIDER,
     DEFAULT_SEARCH_PROVIDER,
@@ -144,16 +152,40 @@ def _save(data: dict) -> None:
 # ------------------------------------------------------------------ provider 选择
 
 def active_name() -> str:
-    """当前生效的模型服务名(配置里写的,永远是认识的名字)。"""
+    """全局默认的模型服务名(配置里写的,永远是认识的名字);新会话照它建。"""
     return str(_load().get("provider") or DEFAULT_MODEL_PROVIDER)
+
+
+def _name(name: str | None) -> str:
+    """不带名字时用哪一家:显式给的 > 本次运行绑定的(会话自己的) > 全局默认。"""
+    return name or runtime.current_provider() or active_name()
+
+
+@contextlib.contextmanager
+def bound_provider(name: str | None) -> Generator[None]:
+    """临时把「默认 provider」绑到某一家。
+
+    给在 worker 线程外读某会话数据的调用用(快照算上下文窗口、AI 补全):它们不在
+    会话的运行上下文里,ContextVar 得现设。空值 = 不绑(回落到全局默认)。
+    """
+    token = runtime.set_provider(name)
+    try:
+        yield
+    finally:
+        runtime.reset_provider(token)
 
 
 def active_provider() -> Provider:
     return get_model(active_name())
 
 
+def current_provider() -> Provider:
+    """当前生效的那家:会话绑定的(worker 设的 ContextVar) > 全局默认。"""
+    return get_model(_name(None))
+
+
 def set_active(name: str) -> None:
-    """切换当前生效的模型服务(不认识的名字抛 ValueError,由接口层转成 400)。"""
+    """切换全局默认的模型服务(不认识的名字抛 ValueError,由接口层转成 400)。"""
     if name not in MODEL_PROVIDERS:
         raise ValueError(f"未知的模型服务:{name}")
     with _lock:
@@ -183,7 +215,7 @@ def _default(provider: Provider, field: str) -> str:
 
 
 def _field(name: str | None, field: str) -> str:
-    provider = get_model(name or active_name())
+    provider = get_model(_name(name))
     return _saved(provider.name, field) or _env(provider, field) or _default(provider, field)
 
 
@@ -207,7 +239,7 @@ def model_name(name: str | None = None) -> str:
 
 def api_key_source(name: str | None = None) -> str:
     """key 来自哪里:`saved` / `env` / `none`。"""
-    provider = get_model(name or active_name())
+    provider = get_model(_name(name))
     if _saved(provider.name, "api_key"):
         return "saved"
     if _env(provider, "api_key"):
@@ -217,12 +249,12 @@ def api_key_source(name: str | None = None) -> str:
 
 def env_api_key(name: str | None = None) -> str:
     """环境变量里的 key(不看本地保存的)。"""
-    return _env(get_model(name or active_name()), "api_key")
+    return _env(get_model(_name(name)), "api_key")
 
 
 def saved_api_key(name: str | None = None) -> str:
     """本地保存的 key(不看环境变量)。"""
-    return _saved(get_model(name or active_name()).name, "api_key")
+    return _saved(get_model(_name(name)).name, "api_key")
 
 
 def context_window(name: str | None = None) -> int:
@@ -233,7 +265,7 @@ def context_window(name: str | None = None) -> int:
     按 1M 算自动压缩阈值(40%)会拖到 400K —— 早就报「context length exceeded」了。
     DeepSeek 的 /v1/models 自己给 context_window=1048576,所以两家都从列表拿。
     """
-    provider = get_model(name or active_name())
+    provider = get_model(_name(name))
     saved = _load().get("providers", {}).get(provider.name, {}).get("context_window")
     if isinstance(saved, int) and saved > 0:
         return saved
@@ -288,7 +320,7 @@ def set_fields(
 
 def clear_api_key(name: str | None = None) -> None:
     """清除某个 provider 保存的 key(环境变量里的不受影响)。"""
-    set_fields(name or active_name(), api_key="")
+    set_fields(_name(name), api_key="")
 
 
 def mask_api_key(key: str) -> str:

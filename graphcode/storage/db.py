@@ -133,10 +133,18 @@ _conn.execute(
         status     TEXT NOT NULL DEFAULT 'idle',
         approval_required INTEGER NOT NULL DEFAULT 0,
         reasoning_effort TEXT NOT NULL DEFAULT 'high',
-        workspace  TEXT NOT NULL DEFAULT ''
+        workspace  TEXT NOT NULL DEFAULT '',
+        provider   TEXT NOT NULL DEFAULT ''
     )
     """
 )
+# 会话绑定的模型服务(provider)是后加的一列:老库里 sessions 表没有它,补上
+# (SQLite 没有 ADD COLUMN IF NOT EXISTS,先查 table_info 再决定加不加,幂等)。
+_session_columns = {
+    row[1] for row in _conn.execute("PRAGMA table_info(sessions)").fetchall()
+}
+if "provider" not in _session_columns:
+    _conn.execute("ALTER TABLE sessions ADD COLUMN provider TEXT NOT NULL DEFAULT ''")
 _conn.execute(
     "CREATE INDEX IF NOT EXISTS idx_sessions_updated_at ON sessions (updated_at DESC)"
 )

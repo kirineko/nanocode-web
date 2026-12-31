@@ -104,6 +104,8 @@ export type Health = {
 export type ProviderView = {
   name: string;
   label: string;
+  /** 名字下面那行一句话说明(「DeepSeek 官方 API」之类) */
+  hint: string;
   /** 生效中的模型名 / 接口地址(已把「默认值」「环境变量」「本地保存」合成最终结果) */
   model: string;
   base_url: string;
@@ -158,13 +160,13 @@ export type SearchProviderView = {
 
 /** 配置概览(/api/config):模型服务 + 搜索服务(都脱敏) */
 export type ConfigView = {
-  /** 当前生效的模型服务名 */
+  /** 全局默认的模型服务名(新会话照它建;每个会话可以单独绑别家) */
   provider: string;
   providers: ProviderView[];
   /** 搜索服务(目前只有 DeepSeek 一家) */
   search: { providers: SearchProviderView[] };
   config_path: string;
-  /** 当前生效的那家的 key 是否就绪(侧栏入口 / 顶栏「缺少 API Key」用) */
+  /** 全局默认那家的 key 是否就绪(界面按当前会话绑定的那家再判断) */
   api_key_set: boolean;
 };
 
@@ -184,6 +186,8 @@ export type SessionMeta = {
   reasoning_effort: ReasoningEffort;
   /** 工作区目录(绝对路径;空串 = 用默认工作区) */
   workspace: string;
+  /** 这个会话绑定的模型服务名(deepseek / local / kimi);换它 = 模型与上下文窗口一起换 */
+  provider: string;
 };
 
 /** 单个会话详情:元数据 + 一页对话历史(默认最新一页,history 说明窗口范围) */

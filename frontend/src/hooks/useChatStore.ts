@@ -73,6 +73,8 @@ export type SessionState = {
   approvalRequired: boolean;
   reasoningEffort: ReasoningEffort;
   workspace: string;
+  /** 会话绑定的模型服务名(空串 = 还没选过,界面按全局默认显示) */
+  provider: string;
 };
 
 const emptyState = (): SessionState => ({
@@ -94,6 +96,7 @@ const emptyState = (): SessionState => ({
   approvalRequired: NEW_SESSION_APPROVAL,
   reasoningEffort: NEW_SESSION_EFFORT,
   workspace: "",
+  provider: "",
 });
 
 /** 一个桶上的读写接口:读的是桶里的当前值,`setX` 直接写回这个桶 */
@@ -140,6 +143,8 @@ export type ChatSlice = {
   setReasoning: Dispatch<SetStateAction<ReasoningEffort>>;
   workspace: string;
   setWorkspacePath: Dispatch<SetStateAction<string>>;
+  provider: string;
+  setProvider: Dispatch<SetStateAction<string>>;
   /** 这一轮流的中断句柄(切走不断流,所以它跟着桶走) */
   abortRef: { current: AbortController | null };
   /** 用后端返回的整页历史替换本桶的窗口 */
@@ -328,6 +333,10 @@ export function useChatStore(): ChatStore {
         return read(k()).workspace;
       },
       setWorkspacePath: field(k, "workspace"),
+      get provider() {
+        return read(k()).provider;
+      },
+      setProvider: field(k, "provider"),
       abortRef: {
         get current() {
           return abortsRef.current[k()] ?? null;
@@ -359,6 +368,7 @@ export function useChatStore(): ChatStore {
           compaction: detail.compaction ?? null,
           approvalRequired: Boolean(detail.approval_required),
           ...(detail.reasoning_effort ? { reasoningEffort: detail.reasoning_effort } : {}),
+          ...(detail.provider ? { provider: detail.provider } : {}),
           // 只在后端没给这个字段(= undefined)时跳过,不能用真值判断:
           // 后端把会话的工作区回落到默认工作区,真值判断会把「空串」这种情况漏掉,
           // 本地就一直留着旧值
@@ -448,7 +458,9 @@ export function useChatStore(): ChatStore {
     const key = `${DRAFT_PREFIX}${draftSeqRef.current}`;
     dataRef.current[key] = {
       ...emptyState(),
-      // 新会话沿用当前工作区(在"工作区 A"里点新会话,新会话就在 A 里)
+      // 新会话沿用当前工作区(在"工作区 A"里点新会话,新会话就在 A 里);
+      // **模型服务不跟着走**:新会话用配置面板里设的「新会话默认」那家(provider 留空 =
+      // 后端按全局默认解析,发完第一条消息后 meta 事件会把实际用的那家写回桶里)
       workspace: read(activeKeyRef.current).workspace,
     };
     activeKeyRef.current = key;
@@ -538,6 +550,9 @@ export function useChatStore(): ChatStore {
     get workspace() {
       return active.workspace;
     },
+    get provider() {
+      return active.provider;
+    },
     // 方法本身就是闭包(每次读写都现取激活 key),直接转发即可
     setHistory: active.setHistory,
     setStreaming: active.setStreaming,
@@ -556,6 +571,7 @@ export function useChatStore(): ChatStore {
     setApprovalRequired: active.setApprovalRequired,
     setReasoning: active.setReasoning,
     setWorkspacePath: active.setWorkspacePath,
+    setProvider: active.setProvider,
     abortRef: {
       get current() {
         return active.abortRef.current;

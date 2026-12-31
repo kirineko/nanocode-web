@@ -13,7 +13,7 @@ from langchain.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.errors import GraphRecursionError
 from langgraph.types import Command
 
-from graphcode import jobs, storage
+from graphcode import config, jobs, storage
 from graphcode.agent import agent as agent_graph
 from graphcode.agent import naming
 from graphcode.agent.graph import RECURSION_LIMIT
@@ -29,11 +29,13 @@ from graphcode.api.snapshot import (
 from graphcode.common.runtime import (
     reset_approval_switch,
     reset_forced_approval,
+    reset_provider,
     reset_reasoning_effort,
     reset_stop_event,
     reset_workspace,
     set_approval_switch,
     set_forced_approval,
+    set_provider,
     set_reasoning_effort,
     set_stop_event,
     set_workspace,
@@ -281,19 +283,22 @@ def start_title_task(session: Session, events: queue.Queue, user_message: str | 
         return None  # 标题已经不是「首条消息截断版」了:不是第一轮 / 用户改过名
 
     def work() -> None:
-        try:
-            title = naming.generate_title(message)
-        except Exception:
-            return  # 命名只是锦上添花:失败就保留截断标题,不打扰用户
-        if not title:
-            return
-        # 这段时间里会话可能被删了、或标题被改过:只在还等于截断版时才覆盖
-        cur = storage.get_session(session.session_id)
-        if cur is None or cur.get("title") != derived:
-            return
-        storage.set_title(session.session_id, title)
-        # 立刻推给前端:侧栏在新会话的答案还没吐完时就换成新标题了
-        events.put({"type": "title", "session_id": session.session_id, "title": title})
+        # 另起的线程不继承 ContextVar:得自己把 provider 绑到会话那家(否则命名的
+        # aux_model 会打到全局默认那家)
+        with config.bound_provider(session.provider):
+            try:
+                title = naming.generate_title(message)
+            except Exception:
+                return  # 命名只是锦上添花:失败就保留截断标题,不打扰用户
+            if not title:
+                return
+            # 这段时间里会话可能被删了、或标题被改过:只在还等于截断版时才覆盖
+            cur = storage.get_session(session.session_id)
+            if cur is None or cur.get("title") != derived:
+                return
+            storage.set_title(session.session_id, title)
+            # 立刻推给前端:侧栏在新会话的答案还没吐完时就换成新标题了
+            events.put({"type": "title", "session_id": session.session_id, "title": title})
 
     thread = threading.Thread(target=work, name="auto-title", daemon=True)
     thread.start()
@@ -331,6 +336,9 @@ def agent_worker(
         set_forced_approval(pending_approval(session.session_id)),
         set_reasoning_effort(session.reasoning_effort),
         set_workspace(session.workspace),
+        # 本会话绑定的模型服务:config.api_key() / model_name() / context_window() 都按它
+        # (空串 = 回落到全局默认那家)
+        set_provider(session.provider),
         # job_start 产生的后台任务记在这个会话名下(抽屉按会话过滤)
         jobs.set_session(session.session_id),
     ]
@@ -371,7 +379,8 @@ def agent_worker(
         reset_forced_approval(tokens[2])
         reset_reasoning_effort(tokens[3])
         reset_workspace(tokens[4])
-        jobs.reset_session(tokens[5])
+        reset_provider(tokens[5])
+        jobs.reset_session(tokens[6])
         # 命名线程通常在答案还没吐完时就结束了;这里等一会儿,让 title 事件排在 done 前,
         # 也让「流结束后前端刷新会话列表」能拿到新标题(超时就先收尾,标题下次刷新再出现)
         if title_thread is not None:

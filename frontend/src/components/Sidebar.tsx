@@ -10,7 +10,7 @@
  */
 
 import { ConfigToggle } from "./ConfigToggle";
-import type { ConfigView, SessionMeta } from "../types";
+import type { ConfigView, ProviderView, SessionMeta } from "../types";
 import type { WorkspaceGroup } from "../utils/workspace";
 import { formatTime, workspaceLabel } from "../utils/workspace";
 
@@ -32,6 +32,8 @@ type Props = {
   onOpenSession: (id: string) => void;
   onRemoveSession: (id: string) => void;
   config: ConfigView | null;
+  /** 当前会话绑定的模型服务(底部「配置」入口的圆点看它,不是全局默认那家) */
+  provider: ProviderView | null;
   /** 打开配置弹窗(配置本体在 components/ConfigModal.tsx) */
   onOpenConfig: () => void;
 };
@@ -40,7 +42,7 @@ export function Sidebar(props: Props) {
   const {
     groups, sessionsCount, currentWorkspace, sessionId, streaming, remoteRunning,
     pendingApprovals, streamingIds, collapsedGroups, onToggleGroup, onOpenWorkspace,
-    onNewSession, onOpenSession, onRemoveSession, config, onOpenConfig,
+    onNewSession, onOpenSession, onRemoveSession, config, provider, onOpenConfig,
   } = props;
   const busy = streaming || remoteRunning;
 
@@ -97,7 +99,7 @@ export function Sidebar(props: Props) {
         ))}
       </div>
 
-      <ConfigToggle config={config} onOpen={onOpenConfig} />
+      <ConfigToggle config={config} provider={provider} onOpen={onOpenConfig} />
     </aside>
   );
 }

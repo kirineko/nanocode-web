@@ -5,18 +5,20 @@
  *  边栏只有 260px,塞不下。
  */
 
-import type { ConfigView } from "../types";
+import type { ConfigView, ProviderView } from "../types";
 
 type Props = {
   config: ConfigView | null;
+  /** 当前会话绑定的那家(圆点看它的 key 就绪状况);不给就看全局默认那家 */
+  provider: ProviderView | null;
   onOpen: () => void;
 };
 
-export function ConfigToggle({ config, onOpen }: Props) {
-  // 状态看「当前生效的 provider」:它的 key 就绪就算已配置
-  const active = config?.providers.find((p) => p.name === config.provider);
-  const source = active?.api_key_source ?? (config?.api_key_set ? "saved" : "none");
-  const ready = Boolean(config?.api_key_set);
+export function ConfigToggle({ config, provider, onOpen }: Props) {
+  // 状态看「这个会话要用的那家 provider」:它的 key 就绪就算已配置
+  const active = provider ?? config?.providers.find((p) => p.name === config.provider);
+  const source = active?.api_key_source ?? "none";
+  const ready = Boolean(active?.api_key_set);
   const stateText = !ready ? "未配置" : source === "env" ? "环境变量" : "已配置";
 
   return (

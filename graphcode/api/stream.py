@@ -6,7 +6,7 @@ import queue
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from graphcode import config
-from graphcode.api.runtime import SHUTDOWN, EventQueue, session_workspace
+from graphcode.api.runtime import SHUTDOWN, EventQueue, session_provider, session_workspace
 from graphcode.settings import DEFAULT_CWD
 
 
@@ -16,13 +16,17 @@ def stream_response(
     """把队列里的事件按 NDJSON 逐行推给前端(首行固定是 meta)。"""
 
     def stream():
-        meta = {
-            "type": "meta",
-            "session_id": session_id,
-            "model": config.model_name(),
-            # 该会话实际使用的工作区(空值回落默认工作区)
-            "cwd": workspace if workspace is not None else session_workspace(session_id),
-        }
+        # 这个生成器跑在请求线程里(不在 worker 的 ContextVar 里):模型名要按会话绑定的
+        # 那家算,得现绑一下 provider
+        with config.bound_provider(session_provider(session_id)):
+            meta = {
+                "type": "meta",
+                "session_id": session_id,
+                "provider": config.current_provider().name,
+                "model": config.model_name(),
+                # 该会话实际使用的工作区(空值回落默认工作区)
+                "cwd": workspace if workspace is not None else session_workspace(session_id),
+            }
         yield json.dumps(meta, ensure_ascii=False) + "\n"
         try:
             # 带超时地取事件:服务退出时能及时结束生成器,让这条响应关闭

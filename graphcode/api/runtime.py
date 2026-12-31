@@ -8,7 +8,7 @@ from typing import Any
 
 from langchain_core.runnables import RunnableConfig
 
-from graphcode import storage
+from graphcode import config, storage
 from graphcode.agent.graph import RECURSION_LIMIT
 from graphcode.common.runtime import ApprovalSwitch
 from graphcode.settings import AUTO_TITLE, DEFAULT_CWD
@@ -31,6 +31,8 @@ class Session:
     reasoning_effort: str = storage.DEFAULT_REASONING_EFFORT
     # 工作区(绝对路径;空串 = 用默认工作区),每次运行开始时设置
     workspace: str = ""
+    # 这个会话绑定的模型服务(provider 名;空串 = 回落到全局默认那家)
+    provider: str = ""
     # 是否允许用模型自动起标题(前端配置面板的开关,随 /api/chat 一起带上来;
     # 不落库:每次请求都会带,没带就沿用这里的默认值)
     auto_title: bool = AUTO_TITLE
@@ -78,8 +80,15 @@ def get_session(session_id: str) -> tuple[str, Session]:
                     meta.get("reasoning_effort") or storage.DEFAULT_REASONING_EFFORT
                 )
                 session.workspace = str(meta.get("workspace") or "")
+                session.provider = str(meta.get("provider") or "")
             SESSIONS[session_id] = session
         return session_id, session
+
+
+def session_provider(session_id: str) -> str:
+    """会话绑定的模型服务名(没存过就用全局默认那家 —— 老会话 / 新会话都按它显示)。"""
+    meta = storage.get_session(session_id)
+    return str((meta or {}).get("provider") or "") or config.active_name()
 
 
 def session_workspace(session_id: str) -> str:

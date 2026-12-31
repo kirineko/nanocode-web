@@ -2,10 +2,10 @@
 
 from langchain_core.messages import BaseMessage
 
-from graphcode import storage
+from graphcode import config, storage
 from graphcode.agent import agent as agent_graph
 from graphcode.agent.usage import context_usage
-from graphcode.api.runtime import config_for
+from graphcode.api.runtime import config_for, session_provider
 from graphcode.settings import CANCELLED_TOOL_RESULT, INTERRUPTED_TOOL_RESULT
 
 
@@ -82,14 +82,17 @@ def session_state(session_id: str, running: bool = False) -> dict:
     values = (snapshot.values if snapshot and snapshot.values else {}) or {}
     compaction = values.get("compaction")
     messages = list(values.get("messages", []))
-    return {
-        "can_resume": not running and _pending_work(snapshot),
-        "pending_approval": _pending_approval(snapshot),
-        "context": context_usage(
+    # 上下文窗口跟着会话绑定的那家模型服务走(不在 worker 线程里,得现绑一下 provider)
+    with config.bound_provider(session_provider(session_id)):
+        context = context_usage(
             messages,
             str(values.get("summary") or ""),
             compaction,
-        ),
+        )
+    return {
+        "can_resume": not running and _pending_work(snapshot),
+        "pending_approval": _pending_approval(snapshot),
+        "context": context,
         "summary": str(values.get("summary") or ""),
         "compaction": compaction if isinstance(compaction, dict) else None,
         # 本会话累计用量(缓存命中率用它):每次模型调用在 llm_call / summarize 里累加
@@ -106,11 +109,12 @@ def load_messages(session_id: str) -> list[BaseMessage]:
 def load_context(session_id: str) -> dict:
     """该会话的上下文占用(供 /api/sessions/{id} 与 meta 事件使用)"""
     values = state_values(session_id)
-    return context_usage(
-        list(values.get("messages", [])),
-        str(values.get("summary") or ""),
-        values.get("compaction"),
-    )
+    with config.bound_provider(session_provider(session_id)):
+        return context_usage(
+            list(values.get("messages", [])),
+            str(values.get("summary") or ""),
+            values.get("compaction"),
+        )
 
 
 def context_brief(context: dict) -> dict:

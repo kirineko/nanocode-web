@@ -28,16 +28,17 @@ from graphcode.settings import (
     USER_AGENT,
 )
 
-# 模型客户端按「当前生效的 provider + 它的 key/base/model」延迟构造并缓存:这些值来自
-# config(网页端「配置」面板保存的优先,其次环境变量,再次 provider 默认值)。这样在面板里
-# 换 provider / 换 key / 换模型都立刻生效,不用重启服务;相同的组合复用同一个客户端实例。
+# 模型客户端按「本会话绑定的 provider(没绑就用全局默认) + 它的 key/base/model」延迟
+# 构造并缓存:这些值来自 config(网页端「配置」面板保存的优先,其次环境变量,再次 provider
+# 默认值)。这样换 provider / 换 key / 换模型都立刻生效,不用重启服务;相同的组合复用同一
+# 个客户端实例。
 _models: dict[tuple[str, str, str, str, int | None, float | None], Any] = {}
 _models_lock = threading.Lock()
 
 
 def chat_model(max_tokens: int | None = None, timeout: float | None = None):
-    """按当前生效的 provider 取聊天模型(同 provider/model/base/key 复用缓存)。"""
-    provider = config.active_provider()
+    """按当前生效的 provider(会话绑定的那家)取聊天模型(同 provider/model/base/key 复用缓存)。"""
+    provider = config.current_provider()
     key = config.api_key()
     if not key:
         raise RuntimeError(
@@ -66,8 +67,9 @@ def chat_model(max_tokens: int | None = None, timeout: float | None = None):
             if timeout is not None:
                 kwargs["timeout"] = timeout
             cached = init_chat_model(model, **kwargs)
-            # 换 provider / 换 key 以后旧实例不会被命中,这里顺手清掉,免得缓存无限增长
-            for stale in [k for k in _models if k[0] != provider.name or k[3] != key]:
+            # 同一家换了 key(面板里改过)旧实例不会再命中,顺手清掉,免得缓存无限增长。
+            # 只清这家的:会话之间可以各用各的 provider,别把别家正在用的也清了
+            for stale in [k for k in _models if k[0] == provider.name and k[3] != key]:
                 _models.pop(stale, None)
             _models[cache_key] = cached
         return cached

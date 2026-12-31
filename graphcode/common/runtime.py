@@ -45,6 +45,13 @@ _workspace: contextvars.ContextVar[str] = contextvars.ContextVar(
     "graphcode_workspace", default=""
 )
 
+# 本会话绑定的模型服务(provider 名);空串 = 没绑,用配置里全局默认那家。
+# 同一个进程里不同会话可以各用各的(worker 每次运行开始时按会话设置),
+# `config.api_key()` / `model_name()` / `context_window()` 都按它解析。
+_provider: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "graphcode_provider", default=""
+)
+
 
 # ------------------------------------------------------------- 停止信号
 def set_stop_event(event: threading.Event | None):
@@ -107,6 +114,21 @@ def forced_approval(tool_call_id: str) -> dict | None:
     if not request or not tool_call_id:
         return None
     return request if str(request.get("id") or "") == tool_call_id else None
+
+
+# ------------------------------------------------------------- 模型服务
+def set_provider(name: str | None):
+    """绑定本次运行的模型服务(worker 线程按会话设置);空值 = 回落到全局默认。"""
+    return _provider.set(name or "")
+
+
+def reset_provider(token) -> None:
+    _provider.reset(token)
+
+
+def current_provider() -> str:
+    """本次运行绑定的模型服务名(没绑就是空串)。"""
+    return _provider.get()
 
 
 # ------------------------------------------------------------- 思考强度

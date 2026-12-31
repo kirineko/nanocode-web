@@ -35,6 +35,7 @@ class Provider:
 
     name: str  # 存 config.json 里的键,也是接口里的标识
     label: str  # 「配置」面板显示的名字
+    hint: str  # 配置面板里名字下面那行一句话说明
     model_provider: str  # init_chat_model 的 model_provider(三家都是 deepseek)
     default_base: str  # 接口根地址,不带末尾 /v1(统一由调用方拼)
     default_model: str
@@ -51,6 +52,7 @@ MODEL_PROVIDERS: dict[str, Provider] = {
         Provider(
             name="deepseek",
             label="DeepSeek",
+            hint="DeepSeek 官方 API",
             model_provider="deepseek",
             default_base="https://api.deepseek.com",
             default_model=MODEL,
@@ -62,6 +64,7 @@ MODEL_PROVIDERS: dict[str, Provider] = {
         Provider(
             name="local",
             label="本地模型",
+            hint="本机 OpenAI 兼容服务（omlx / llama.cpp / vLLM）",
             model_provider="deepseek",
             # 本机 omlx 的 /v1/models:Qwen4-35B-A3B-UD-Q4_K_XL 报 128000、export 32768;
             # 这里只是查不到时的兜底(选模型时按它自己报的值存)。
@@ -75,6 +78,7 @@ MODEL_PROVIDERS: dict[str, Provider] = {
         Provider(
             name="kimi",
             label="Kimi Code",
+            hint="Kimi Code 会员订阅（OpenAI 兼容）",
             model_provider="deepseek",
             # base 带 /coding:OpenAI 兼容端是 https://api.kimi.com/coding/v1
             # (海外把域名换成 api.kimi.ai)。

@@ -2,7 +2,8 @@
 
 两类服务各存各的:
   - 模型服务:每个 provider 一份(api_key / base_url / model / context_window),
-    另记一个「当前用哪个」,`agent/llm.py` 按它构造模型客户端;
+    另记一个「全局默认用哪个」(新会话照它建;会话绑定的那家在 sessions 表里),
+    `agent/llm.py` 按当前运行绑定的那家构造模型客户端;
   - 搜索服务:web_search / web_fetch 打它(`/v1/tools/*`),现在是 DeepSeek 一家;
     没单独填 key 时沿用同名模型服务的 key(见 config.search_api_key)。
 
@@ -35,6 +36,7 @@ def provider_view(provider: Provider) -> dict:
     return {
         "name": provider.name,
         "label": provider.label,
+        "hint": provider.hint,
         "model": config.model_name(provider.name),
         "base_url": config.base_url(provider.name),
         "default_base": provider.default_base,
@@ -85,6 +87,7 @@ def config_view() -> dict:
     """配置概览:模型服务与搜索服务各一份(脱敏)。"""
     active = config.active_provider()
     return {
+        # 全局默认的模型服务(新会话照它建;每个会话可以在输入区单独绑别家)
         "provider": active.name,
         "providers": [provider_view(provider) for provider in MODEL_PROVIDERS.values()],
         "search": {
@@ -93,7 +96,7 @@ def config_view() -> dict:
             ],
         },
         "config_path": config.CONFIG_PATH,
-        # 当前生效的那家的 key 是否就绪:侧栏入口与顶栏「缺少 API Key」只关心这一个
+        # 全局默认那家的 key 是否就绪(界面按当前会话绑定的那家算,见 HeaderBar)
         "api_key_set": bool(config.api_key()),
     }
 
@@ -110,10 +113,10 @@ def _unknown_search(name: str) -> dict:
 def health():
     return {
         "ok": True,
+        # 报的是全局默认那家;某个会话实际用哪家看会话自身的 provider
         "provider": config.active_name(),
         "model": config.model_name(),
         "cwd": DEFAULT_CWD,
-        # 当前生效 provider 的 key 是否就绪
         "has_api_key": bool(config.api_key()),
         "api_key_source": config.api_key_source(),
     }
@@ -127,7 +130,7 @@ def get_config():
 
 @router.post("/api/config/active")
 def set_active_provider(req: ProviderRequest):
-    """切换当前生效的模型服务(切完下一轮对话就用它)"""
+    """切换全局默认的模型服务 —— 新会话照它建;已有会话各自绑着自己的那家,不受影响"""
     if req.provider not in MODEL_PROVIDERS:
         return _unknown(req.provider)
     config.set_active(req.provider)

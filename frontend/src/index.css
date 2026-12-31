@@ -789,7 +789,8 @@ body {
   background: rgba(9, 105, 218, 0.08);
 }
 
-/* 思考强度选择(输入区工具条):与 .context-btn / .approval-toggle 同款胶囊 */
+/* 会话的模型服务 / 思考强度选择(输入区工具条):与 .context-btn / .approval-toggle 同款胶囊 */
+.provider-select,
 .effort-select {
   display: inline-flex;
   align-items: center;
@@ -806,6 +807,7 @@ body {
 
 /* 原生 select 会按最长选项撑宽,还自带一层箭头内边距 —— 去掉原生外观,
    改用背景里的细箭头,宽度就只跟着当前文字的宽度走 */
+.provider-select select,
 .effort-select select {
   appearance: none;
   -webkit-appearance: none;
@@ -823,10 +825,12 @@ body {
   outline: none;
 }
 
+.provider-select select:focus-visible,
 .effort-select select:focus-visible {
   color: var(--accent);
 }
 
+.provider-select:has(select:disabled),
 .effort-select:has(select:disabled) {
   opacity: 0.5;
 }
@@ -3051,6 +3055,52 @@ body {
   display: flex;
   flex-direction: column;
   gap: 10px;
+}
+
+/* 右栏抬头:哪一家 + 一句话说明 + 「新会话默认」角标(左栏只有名字,放不下这句) */
+.config-pane-head {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 12px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border);
+}
+
+.config-pane-title {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.config-pane-badge {
+  font-size: 10px;
+  font-weight: 500;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  color: var(--accent);
+}
+
+.config-pane-hint {
+  flex: 1 1 100%;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+/* 表单底部那一行汇总:生效模型 + 上下文窗口 */
+.config-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.config-meta b {
+  font-weight: 500;
+  color: var(--text);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
 .config-field {

@@ -5,7 +5,7 @@ import threading
 from fastapi import APIRouter
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from graphcode import storage
+from graphcode import config, storage
 from graphcode.api.runtime import (
     SESSIONS,
     SESSIONS_LOCK,
@@ -13,6 +13,7 @@ from graphcode.api.runtime import (
     Session,
     get_session,
 )
+from graphcode.providers import MODEL_PROVIDERS
 from graphcode.api.schemas import (
     ApproveRequest,
     ChatRequest,
@@ -128,6 +129,14 @@ def chat(req: ChatRequest):
         workspace, workspace_error = resolve_workspace(req.workspace)
         if workspace_error:
             return error_stream(workspace_error)
+    # 模型服务:会话绑定的那家;请求里带了就以它为准(新会话绑它 / 老会话切过去)。
+    # 谁都没指定(新建的会话还没选过)就用全局默认那家。
+    provider = session.provider
+    if req.provider is not None:
+        if req.provider not in MODEL_PROVIDERS:
+            return error_stream(f"未知的模型服务:{req.provider}")
+        provider = req.provider
+    provider = provider or config.active_name()
 
     if not session.lock.acquire(blocking=False):
         return conflict_response()
@@ -146,19 +155,22 @@ def chat(req: ChatRequest):
         if req.auto_title is not None:
             session.auto_title = bool(req.auto_title)
         session.workspace = workspace
+        session.provider = provider
         # 落库要在起线程**之前**做完(见 spawn_worker_locked 的锁契约):起线程之后锁
         # 就归 worker 了,那里再抛异常没法安全收尾。touch_session 先建记录(标题取首条
-        # 消息),后面三个 set_* 才有行可更新。
+        # 消息),后面那几个 set_* 才有行可更新。
         # 标题取「用户真正说的话」:`/web-research 帮我调研 …` 不该让标题以斜杠命令开头
         title = strip_command(message, session.workspace or None)
         storage.touch_session(
             session_id,
             message=title,
             approval_required=session.approval_switch.enabled,
+            provider=session.provider,
         )
         storage.set_approval_required(session_id, session.approval_switch.enabled)
         storage.set_reasoning_effort(session_id, session.reasoning_effort)
         storage.set_workspace(session_id, session.workspace)
+        storage.set_provider(session_id, session.provider)
         spawn_worker_locked(session, events, message, message=title, images=images or None)
         handed_off = True
     except Exception as err:

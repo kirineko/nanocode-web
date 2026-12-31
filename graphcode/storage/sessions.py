@@ -16,7 +16,7 @@ from graphcode.storage.db import (
 _lock = threading.Lock()
 _COLUMNS = (
     "session_id, title, created_at, updated_at, status, approval_required, "
-    "reasoning_effort, workspace"
+    "reasoning_effort, workspace, provider"
 )
 
 
@@ -33,11 +33,13 @@ def touch_session(
     message: str | None = None,
     status: str | None = None,
     approval_required: bool | None = None,
+    provider: str | None = None,
 ) -> None:
     """创建会话记录或刷新其 updated_at。
 
     message 只在标题为空时用来生成标题(即首条消息);status 为 None 时保持不变。
-    approval_required 只在新建时生效(None 用默认值),之后由 set_approval_required 改。
+    approval_required / provider 只在新建时生效(None 用默认值),之后由
+    set_approval_required / set_provider 改。
     """
     now = time.time()
     with _lock, _conn:
@@ -48,8 +50,9 @@ def touch_session(
             title = derive_title(message) if message else ""
             _conn.execute(
                 "INSERT INTO sessions "
-                "(session_id, title, created_at, updated_at, status, approval_required) "
-                "VALUES (?, ?, ?, ?, ?, ?)",
+                "(session_id, title, created_at, updated_at, status, approval_required, "
+                "provider) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
                 (
                     session_id,
                     title,
@@ -57,6 +60,7 @@ def touch_session(
                     now,
                     status or STATUS_IDLE,
                     int(DEFAULT_APPROVAL if approval_required is None else approval_required),
+                    provider or "",
                 ),
             )
             return
@@ -87,6 +91,11 @@ def set_reasoning_effort(session_id: str, effort: str) -> None:
 def set_workspace(session_id: str, workspace: str) -> None:
     """设置会话的工作区(绝对路径;空串 = 用默认工作区)。会话不存在时忽略。"""
     _update(session_id, "workspace", workspace)
+
+
+def set_provider(session_id: str, provider: str) -> None:
+    """设置会话绑定的模型服务(provider 名)。会话不存在时忽略。"""
+    _update(session_id, "provider", provider)
 
 
 def set_title(session_id: str, title: str) -> None:

@@ -4,10 +4,13 @@
 
 import { ContextBar } from "./ContextBar";
 import { PROCESS_LABEL_DONE } from "../constants";
-import type { ConfigView, ContextUsage, SessionUsage } from "../types";
+import type { ContextUsage, SessionUsage } from "../types";
 
 type Props = {
-  config: ConfigView | null;
+  /** 这个会话要用的那家模型服务的 key 是否缺:缺就弹红色提示(点它开配置弹窗) */
+  missingKey: boolean;
+  /** 这个会话用的那家名字(提示里写清是哪家) */
+  providerLabel: string;
   onOpenConfig: () => void;
   jobCounts: { total: number; running: number };
   onToggleJobs: () => void;
@@ -21,7 +24,7 @@ type Props = {
 };
 
 export function HeaderBar(props: Props) {
-  const { config, jobCounts } = props;
+  const { jobCounts } = props;
   return (
     <header className="header">
       <div className="header-title">
@@ -29,11 +32,11 @@ export function HeaderBar(props: Props) {
           <Logo size={22} />
           <span className="brand-name">graphcode</span>
         </span>
-        {config && !config.api_key_set && (
+        {props.missingKey && (
           <button
             className="key-missing"
             onClick={props.onOpenConfig}
-            title="在「配置」里填写当前模型服务的 API Key,或设置对应的环境变量"
+            title={`这个会话用的是「${props.providerLabel}」,还没配 API Key —— 点这里去填,或设置对应环境变量`}
           >
             ⚠ 缺少 API Key
           </button>

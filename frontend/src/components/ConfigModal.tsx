@@ -1,5 +1,10 @@
 /** 配置弹窗:左边一列导航(模型服务 / 搜索服务 + 两个 AI 辅助开关),右边是选中那项的表单。
  *
+ *  **这里是「全局」设置**:每家服务一份(Key / 地址 / 模型 / 窗口),外加一个「新会话默认用
+ *  哪家」。某个会话实际用哪家是**会话级**的(输入区工具条的「模型」,见
+ *  components/SessionTools.tsx 与 sessions 表的 provider 列);会话换家以后它的模型与上下文
+ *  窗口(用量条 / 自动压缩阈值)都跟着那家走。
+ *
  *  为什么分「模型」和「搜索」两块:聊天模型用哪家,跟 web_search / web_fetch 用不用、
  *  打哪儿,是两件事 —— 模型切到本机 omlx,照样能用 DeepSeek 的搜索。**但凭据是一套**:
  *  搜索用的就是 DeepSeek 那份 API Key(两边哪个面板填都行、清也一起清),搜索这里只多
@@ -9,7 +14,7 @@
  *  横排 tab 塞不下「模型 / 搜索」两级分组;左栏还能一眼看到每家配没配(圆点)。
  *
  *  为什么这么素:说明、默认值提示、配置文件路径都去掉(默认值在 placeholder 里,
- *  路径属于排错信息),只留「改哪儿、现在是什么状态」。
+ *  路径属于排错信息),只留「改哪儿、现在是什么状态」;每家的身份说明放右栏抬头那行。
  *
  *  模型:打开时若这家有 key 就自动拉一次 /v1/models,拉到了变下拉(选项后面带它报的
  *  上下文窗口 —— 本机 Qwen4-35B 只有 128K,按 1M 算用量/自动压缩会一路超窗),选中时
@@ -123,6 +128,7 @@ export function ConfigModal(props: Props) {
                 key={item.name}
                 role="tab"
                 aria-selected={selectedModel?.name === item.name}
+                title={item.hint}
                 className={`config-nav-item ${
                   selectedModel?.name === item.name ? "active" : ""
                 }`}
@@ -131,7 +137,7 @@ export function ConfigModal(props: Props) {
                 <span className={`config-nav-dot ${item.api_key_source}`} />
                 <span className="config-nav-name">{item.label}</span>
                 {item.name === config?.provider && (
-                  <span className="config-tab-badge">使用中</span>
+                  <span className="config-tab-badge">默认</span>
                 )}
               </button>
             ))}
@@ -181,20 +187,38 @@ export function ConfigModal(props: Props) {
 
           <div className="config-pane">
             {selectedModel && (
-              // key:换一家就重置输入框(不然上一家的草稿会留在框里)
-              <ProviderForm
-                key={`model:${selectedModel.name}`}
-                provider={selectedModel}
-                active={selectedModel.name === config?.provider}
-                onChange={onChange}
-              />
+              <>
+                {/* 右栏抬头:哪一家 + 一句话说明(左栏只有名字,放不下这句) */}
+                <div className="config-pane-head">
+                  <span className="config-pane-title">{selectedModel.label}</span>
+                  {selectedModel.name === config?.provider && (
+                    <span className="config-pane-badge">新会话默认</span>
+                  )}
+                  <span className="config-pane-hint">{selectedModel.hint}</span>
+                </div>
+                {/* key:换一家就重置输入框(不然上一家的草稿会留在框里) */}
+                <ProviderForm
+                  key={`model:${selectedModel.name}`}
+                  provider={selectedModel}
+                  active={selectedModel.name === config?.provider}
+                  onChange={onChange}
+                />
+              </>
             )}
             {selectedSearch && (
-              <SearchForm
-                key={`search:${selectedSearch.name}`}
-                provider={selectedSearch}
-                onChange={onChange}
-              />
+              <>
+                <div className="config-pane-head">
+                  <span className="config-pane-title">{selectedSearch.label}</span>
+                  <span className="config-pane-hint">
+                    联网搜索 / 抓网页（web_search / web_fetch）
+                  </span>
+                </div>
+                <SearchForm
+                  key={`search:${selectedSearch.name}`}
+                  provider={selectedSearch}
+                  onChange={onChange}
+                />
+              </>
             )}
           </div>
         </div>
@@ -375,7 +399,10 @@ function ProviderForm({
           return;
         }
         if (res.config) onChange(res.config);
-        setNotice({ kind: "ok", text: `已切换到 ${provider.label}，下一轮对话生效` });
+        setNotice({
+          kind: "ok",
+          text: `「${provider.label}」已成为新会话的默认；这个会话用哪家在输入区的「模型」里切`,
+        });
       } finally {
         setSwitching(false);
       }
@@ -472,6 +499,16 @@ function ProviderForm({
         {modelsError && <span className="config-hint none">{modelsError}</span>}
       </div>
 
+      {/* 汇总一行:已保存生效的模型与窗口(窗口是按它算用量条与自动压缩阈值的) */}
+      <div className="config-meta" title="按已保存的值算;改完点「保存」才会变">
+        <span>
+          生效模型 <b>{provider.model}</b>
+        </span>
+        <span>
+          上下文窗口 <b>{formatTokens(provider.context_window)}</b>
+        </span>
+      </div>
+
       <div className="config-actions">
         <button
           className="config-btn primary"
@@ -485,9 +522,9 @@ function ProviderForm({
             className="config-btn"
             onClick={() => void activate()}
             disabled={busy || switching}
-            title="把这一家设为当前使用的模型服务"
+            title="设为新会话的默认模型服务（已有会话仍用各自绑定的那家；在会话里切换用输入区工具条的「模型」）"
           >
-            切换使用
+            设为新会话默认
           </button>
         )}
         {provider.saved_key_set && (

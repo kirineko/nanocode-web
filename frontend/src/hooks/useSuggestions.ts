@@ -35,6 +35,8 @@ export function useSuggestions(
 
   const draft = store.input;
   const sessionId = store.sessionId;
+  // 用哪家模型补全(会话绑定的那家;草稿会话是空串,后端按它自己那套回落)
+  const provider = store.provider;
   const busy = store.streaming || store.remoteRunning;
 
   useEffect(() => {
@@ -57,7 +59,7 @@ export function useSuggestions(
       if (composingRef.current) return; // 输入法组合中:等组合结束(草稿会变)再问
       const abort = new AbortController();
       abortRef.current = abort;
-      fetchSuggestion(sessionId, draft, abort.signal)
+      fetchSuggestion(sessionId, draft, provider, abort.signal)
         .then((text) => {
           if (abort.signal.aborted || !text) return;
           // 这期间用户又打了字 / 切走 / 发送了:这份补全已经过时
@@ -73,7 +75,7 @@ export function useSuggestions(
       timerRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [enabled, draft, sessionId, busy]);
+  }, [enabled, draft, sessionId, provider, busy]);
 
   const accept = () => {
     const slice = store.slice();

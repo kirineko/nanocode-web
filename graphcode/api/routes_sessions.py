@@ -4,20 +4,23 @@ from pathlib import Path
 
 from fastapi import APIRouter
 
-from graphcode import jobs, storage
+from graphcode import config, jobs, storage
 from graphcode.api.runtime import SESSIONS, SESSIONS_LOCK, get_session
 from graphcode.api.schemas import (
     ApprovalModeRequest,
     ReasoningEffortRequest,
+    SessionProviderRequest,
     WorkspaceRequest,
 )
 from graphcode.api.snapshot import (
+    load_context,
     pending_approval,
     records_to_turns,
     session_state,
 )
 from graphcode.api.stream import workspace_or_default
 from graphcode.common.runtime import resolve_workspace
+from graphcode.providers import MODEL_PROVIDERS
 from graphcode.settings import (
     DEFAULT_CWD,
     HISTORY_MAX_MESSAGES,
@@ -96,7 +99,12 @@ def _history_page(
 @router.get("/api/sessions")
 def sessions():
     """会话列表:按最近活动时间倒序,数据来自 SQLite sessions 表"""
-    return {"sessions": storage.list_sessions()}
+    return {
+        "sessions": [
+            {**meta, "provider": meta.get("provider") or config.active_name()}
+            for meta in storage.list_sessions()
+        ]
+    }
 
 
 @router.get("/api/sessions/{session_id}")
@@ -124,6 +132,8 @@ def session_detail(
         **meta,
         "can_resume": state["can_resume"],
         "approval_required": bool(meta["approval_required"]),
+        # 会话绑定的模型服务:库里没存过(还没发过消息 / 建库前的会话)就报全局默认那家
+        "provider": meta.get("provider") or config.active_name(),
         # 实际工作区:库里存的为空时回落到默认工作区
         "workspace": workspace_or_default(str(meta.get("workspace") or "")),
         "pending_approval": approval,
@@ -274,6 +284,33 @@ def reasoning_effort(req: ReasoningEffortRequest):
     session.reasoning_effort = req.effort
     storage.set_reasoning_effort(session_id, req.effort)
     return {"ok": True, "session_id": session_id, "reasoning_effort": req.effort}
+
+
+@router.post("/api/provider")
+def session_provider_switch(req: SessionProviderRequest):
+    """会话级模型服务:把这一条会话绑到某家 provider(下一轮生效)。
+
+    只动这一个会话:模型 / 上下文窗口 / 思考强度以外的相关设置都跟着那家走
+    (窗口是「provider 配置里的那个模型」报的,用量条与自动压缩阈值也随之变)。
+    全局默认那家(`POST /api/config/active`)只影响新会话。
+    """
+    session_id = req.session_id.strip()
+    if not session_id or storage.get_session(session_id) is None:
+        return {"ok": False, "error": "会话不存在"}
+    if req.provider not in MODEL_PROVIDERS:
+        return {"ok": False, "error": f"未知的模型服务:{req.provider}"}
+    session_id, session = get_session(session_id)
+    session.provider = req.provider
+    storage.set_provider(session_id, req.provider)
+    # 换了一家,上下文窗口跟着变:把最新占用按新 provider 重算一遍回给前端
+    context = load_context(session_id)
+    return {
+        "ok": True,
+        "session_id": session_id,
+        "provider": req.provider,
+        "model": config.model_name(req.provider),
+        "context": context,
+    }
 
 
 @router.post("/api/approval-mode")

@@ -45,6 +45,13 @@ export default function App() {
   const [showJobs, setShowJobs] = useState(false);
   const [jobCounts, setJobCounts] = useState({ total: 0, running: 0 });
 
+  // 这个会话用哪家模型服务:会话自己绑的 > 全局默认(新会话 / 还没选过的会话)
+  const providerName = store.provider || shell.config?.provider || "";
+  const providerView =
+    shell.config?.providers.find((item) => item.name === providerName) ?? null;
+  // 「缺少 API Key」看的是**这个会话**要用的那家,不是全局默认那家
+  const missingKey = Boolean(providerView && !providerView.api_key_set);
+
   // 侧栏的会话按工作区归拢(当前工作区排最前)
   const groups = useMemo(
     () => groupByWorkspace(store.sessions, shell.currentWorkspace, shell.defaultWorkspace),
@@ -75,11 +82,13 @@ export default function App() {
         onRemoveSession={(id) => void sessions.removeSession(id)}
         config={shell.config}
         onOpenConfig={() => shell.setShowConfig(true)}
+        provider={providerView}
       />
 
       <div className="main">
         <HeaderBar
-          config={shell.config}
+          missingKey={missingKey}
+          providerLabel={providerView?.label ?? ""}
           onOpenConfig={() => shell.setShowConfig(true)}
           jobCounts={jobCounts}
           onToggleJobs={() => setShowJobs((v) => !v)}
@@ -135,6 +144,9 @@ export default function App() {
               approvalPending={store.approval !== null}
               reasoningEffort={store.reasoningEffort}
               onChangeReasoning={(next) => void sessions.changeReasoning(next)}
+              providers={shell.config?.providers ?? []}
+              provider={providerName}
+              onChangeProvider={(next) => void sessions.changeProvider(next)}
               remoteRunning={store.remoteRunning}
               compacting={store.compacting}
               compaction={store.compaction}

@@ -73,7 +73,8 @@ def context_usage(
         cache_read = 0
         exact = False
 
-    # 窗口大小按当前 provider + 选中的模型来(见 config.context_window);不能写死 1M
+    # 窗口大小按「本会话绑定的 provider + 选中的模型」来(见 config.context_window);
+    # 不能写死 1M —— 换 provider 窗口就跟着换,自动压缩阈值同理
     window = config.context_window()
     return {
         "tokens": tokens,

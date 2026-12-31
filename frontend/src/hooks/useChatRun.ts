@@ -79,6 +79,8 @@ export function createEventHandler(store: ChatStore, slice: ChatSlice, parts: Pa
       case "meta":
         // 草稿会话拿到真实 id:把这一轮的桶搬到 session_id 上
         slice.rebind(event.session_id);
+        // 后端回的是这一轮真正用的那家 provider(没选过的会话回全局默认):对齐显示
+        if (event.provider) slice.setProvider(event.provider);
         // 后端建库发生在请求开始时,这里刷新一次让新会话立刻出现在侧栏
         void store.refreshSessions();
         break;
@@ -253,6 +255,7 @@ export function useChatRun(
           approvalRequired: slice.approvalRequired,
           reasoningEffort: slice.reasoningEffort,
           workspace: slice.workspace,
+          provider: slice.provider,
           // 配置面板里的开关(全局偏好,所以每次发消息都现读一次)
           autoTitle: readFlag(AUTO_TITLE_KEY),
         },

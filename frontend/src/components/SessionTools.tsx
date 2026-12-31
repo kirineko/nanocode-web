@@ -6,7 +6,8 @@
 
 import { useState } from "react";
 import { EFFORT_HINTS, EFFORT_LABELS } from "../constants";
-import type { CompactionInfo, ReasoningEffort } from "../types";
+import type { CompactionInfo, ProviderView, ReasoningEffort } from "../types";
+import { formatTokens } from "./ContextBar";
 import { SummaryPanel } from "./SummaryPanel";
 
 type Props = {
@@ -17,6 +18,10 @@ type Props = {
   approvalPending: boolean;
   reasoningEffort: ReasoningEffort;
   onChangeReasoning: (effort: ReasoningEffort) => void;
+  /** 可选的模型服务(全局配置里的那几家)与这个会话当前绑定的那家 */
+  providers: ProviderView[];
+  provider: string;
+  onChangeProvider: (provider: string) => void;
   remoteRunning: boolean;
   compacting: boolean;
   compaction: CompactionInfo | null;
@@ -40,6 +45,12 @@ export function SessionTools(props: Props) {
               ? undefined
               : "发送第一条消息时会带上当前开关状态"
         }
+      />
+      <ProviderSelect
+        providers={props.providers}
+        value={props.provider}
+        onChange={props.onChangeProvider}
+        disabled={props.remoteRunning}
       />
       <EffortSelect
         value={props.reasoningEffort}
@@ -116,6 +127,40 @@ function ApprovalToggle({
       </span>
       <span className="approval-toggle-label">{`人工审批 ${enabled ? "开" : "关"}`}</span>
     </button>
+  );
+}
+
+/** 模型服务下拉:这个会话用哪家(切换 = 模型与上下文窗口一起换,只影响本会话) */
+function ProviderSelect(props: {
+  providers: ProviderView[];
+  value: string;
+  onChange: (provider: string) => void;
+  disabled: boolean;
+}) {
+  if (props.providers.length === 0) return null;
+  const current = props.providers.find((item) => item.name === props.value);
+  return (
+    <label
+      className="provider-select"
+      title={
+        `本会话的模型服务（只影响这条会话，下一轮生效；配置面板里的「设为新会话默认」只管新会话）` +
+        (current ? `\n当前:${current.label} / ${current.model} · 窗口 ${formatTokens(current.context_window)}` : "")
+      }
+    >
+      <span>模型</span>
+      <select
+        value={props.value}
+        onChange={(e) => props.onChange(e.target.value)}
+        disabled={props.disabled}
+        aria-label="模型服务"
+      >
+        {props.providers.map((item) => (
+          <option key={item.name} value={item.name}>
+            {item.label}
+          </option>
+        ))}
+      </select>
+    </label>
   );
 }
 
