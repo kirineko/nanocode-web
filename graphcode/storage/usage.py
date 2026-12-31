@@ -13,8 +13,6 @@ import threading
 import time
 from typing import Any
 
-from langchain_core.messages import BaseMessage
-
 from graphcode.storage.db import _conn
 
 _lock = threading.Lock()
@@ -91,56 +89,6 @@ def _summary(row: Any) -> dict:
         "output_tokens": int(row["output_tokens"] or 0),
         "hit_rate": round(cache_hit / input_tokens * 100, 1) if input_tokens else 0.0,
     }
-
-
-def seed(session_id: str, messages: list[BaseMessage]) -> None:
-    """该会话还没有累计记录时,用 checkpoint 里现存消息的 usage 补一份。
-
-    升级前就存在的会话没有累计记录;checkpoint 里的 AIMessage 带着每次调用的
-    usage_metadata,按它们累加能得到一份可用的数字。已经压缩过的会话只补得回
-    「保留下来的那段」——更早的消息不在 checkpoint 里了(但之后会继续累加)。
-    只在库里一行都没有时生效,不会有重复计数。
-    """
-    if not session_id or not messages:
-        return
-    try:
-        # 已经有记录就直接返回:这条路径每次读会话状态都会走,先做一次廉价的查询,
-        # 别为了「要不要补」把整段消息扫一遍(几千条消息的会话在轮询时会很浪费)
-        with _lock:
-            exists = _conn.execute(
-                "SELECT 1 FROM session_usage WHERE session_id = ? LIMIT 1", (session_id,)
-            ).fetchone()
-        if exists is not None:
-            return
-        rows = [
-            n
-            for n in (usage_numbers(getattr(m, "usage_metadata", None)) for m in messages)
-            if n is not None
-        ]
-        if not rows:
-            return
-        with _lock, _conn:
-            # 上面查过之后可能有别的线程(或另一次请求)已经插了:再确认一次
-            exists = _conn.execute(
-                "SELECT 1 FROM session_usage WHERE session_id = ? LIMIT 1", (session_id,)
-            ).fetchone()
-            if exists is not None:
-                return
-            _conn.execute(
-                "INSERT INTO session_usage "
-                "(session_id, calls, input_tokens, cache_hit_tokens, output_tokens, updated_at) "
-                "VALUES (?, ?, ?, ?, ?, ?)",
-                (
-                    session_id,
-                    len(rows),
-                    sum(r[0] for r in rows),
-                    sum(r[1] for r in rows),
-                    sum(r[2] for r in rows),
-                    time.time(),
-                ),
-            )
-    except Exception:
-        pass  # 补历史同样只是展示用
 
 
 def delete(session_id: str) -> None:

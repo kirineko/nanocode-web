@@ -11,20 +11,15 @@
         "local":    {"api_key": "sk-…", "base_url": "http://127.0.0.1:8000",
                      "model": "export", "context_window": 32768}
       },
-      "search": {                                  ← 联网工具(web_search / web_fetch)用哪家
-        "provider": "deepseek",
-        "providers": {"deepseek": {"api_key": "sk-…", "base_url": "…"}}
+      "search": {                                  ← 联网工具(web_search / web_fetch)的开关
+        "providers": {"deepseek": {"enabled": true}}
       }
     }
 
 `context_window` 是从各家 `/v1/models` 带回来的整数(用户在模型下拉里选中哪个就存哪个),
 不存就用 provider 的兜底值 —— 见 `context_window()` 与 `fetch_models()`。
-
-搜索那段是后加的:老配置里没有它,这时搜索 key 回落到**同名模型服务**的 key
-(`search_api_key`),所以之前用 DeepSeek 模型 key 联网的人升级后不用重填。
-
-向后兼容:旧版只有顶层 `"api_key"` 一个字段,读到时自动当作 deepseek 的 key(写回时
-换成新格式)。不知道名字的 provider 段直接忽略(配置被手改坏时不至于起不来)。
+搜索那段只存开关:key / 地址跟同名模型服务共用(见 `search_api_key`)。
+不知道名字的 provider 段直接忽略(配置被手改坏时不至于起不来)。
 
 存储位置:`~/.graphcode/config.json`(可用 `GRAPHCODE_CONFIG` 环境变量指定别的路径),
 跟项目目录无关,所以同一台机器上的多个工作区共用一份。文件里是密钥,写入时把权限
@@ -63,12 +58,12 @@ FIELDS = ("api_key", "base_url", "model", "context_window")
 
 
 def _normalize(raw: object) -> dict:
-    """读出来的原始 JSON → 规范形状(迁移旧格式 + 丢掉不认识的 provider/字段)。"""
+    """读出来的原始 JSON → 规范形状(丢掉不认识的服务/字段、类型不对的值)。"""
     if not isinstance(raw, dict):
         return {
             "provider": DEFAULT_MODEL_PROVIDER,
             "providers": {},
-            "search": {"provider": DEFAULT_SEARCH_PROVIDER, "providers": {}},
+            "search": {"providers": {}},
         }
 
     providers: dict[str, dict] = {}
@@ -94,27 +89,20 @@ def _normalize(raw: object) -> dict:
             if kept:
                 providers[name] = kept
 
-    # 旧格式:顶层只有一个 api_key(当年只有 DeepSeek 一家)
-    legacy_key = str(raw.get("api_key") or "").strip()
-    if legacy_key and not providers.get(DEFAULT_MODEL_PROVIDER, {}).get("api_key"):
-        providers.setdefault(DEFAULT_MODEL_PROVIDER, {})["api_key"] = legacy_key
-
     active = str(raw.get("provider") or DEFAULT_MODEL_PROVIDER)
     if active not in MODEL_PROVIDERS:
         active = DEFAULT_MODEL_PROVIDER
     return {
         "provider": active,
         "providers": providers,
-        "search": _normalize_search(raw.get("search"), providers),
+        "search": _normalize_search(raw.get("search")),
     }
 
 
-def _normalize_search(raw: object, models: dict[str, dict]) -> dict:
+def _normalize_search(raw: object) -> dict:
     """搜索配置段 → 规范形状:每家只有 `{"enabled": bool}` 一项。
 
-    搜索的 key / 地址跟同名模型服务共用(见 search_api_key),所以这里不再存凭据。
-    上一版把 api_key / base_url 存在这一段的写法还认:读到时把 key 挪到同名模型服务去
-    (模型那边已经填了就不动),免得存过搜索 key 的人升级后 key 没了。
+    搜索的 key / 地址跟同名模型服务共用(见 search_api_key),这一段不存凭据。
     """
     out: dict[str, dict] = {}
     source = raw.get("providers") if isinstance(raw, dict) else None
@@ -123,15 +111,8 @@ def _normalize_search(raw: object, models: dict[str, dict]) -> dict:
     for name, fields in source.items():
         if name not in SEARCH_PROVIDERS or not isinstance(fields, dict):
             continue
-        legacy_key = str(fields.get("api_key") or "").strip()
-        model_name = SEARCH_PROVIDERS[name].model_provider
-        if legacy_key and not (models.get(model_name) or {}).get("api_key"):
-            models.setdefault(model_name, {})["api_key"] = legacy_key
-        kept = {}
         if isinstance(fields.get("enabled"), bool):
-            kept["enabled"] = fields["enabled"]
-        if kept:
-            out[name] = kept
+            out[name] = {"enabled": fields["enabled"]}
     return {"providers": out}
 
 

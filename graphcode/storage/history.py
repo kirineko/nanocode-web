@@ -10,8 +10,7 @@ checkpoint 里存的是「模型的上下文」——压缩会把旧消息换成
   tool   {"tool_call_id": "...", "name": "...", "result": "..."}
 
 payload 进库前先 zlib 压缩(存成 BLOB):文本类内容能压到原来的 1/3 左右(中文/代码重复度高),
-图片 data URL 只能压掉 base64 带来的膨胀(约 1/4)。读的时候按存储类型区分:
-BLOB = zlib 压缩过的,明文 TEXT = 早期版本写的老行(compress_legacy 会把它们压掉)。
+图片 data URL 只能压掉 base64 带来的膨胀(约 1/4)。
 
 写入按「去重键」幂等:恢复运行时同一个节点可能被重放,同一条消息会再次送进来。
 前端按 seq(会话内从 1 开始连续自增)分页 / 增量拉取。
@@ -48,10 +47,8 @@ def _compress(text: str) -> bytes:
 
 
 def _decompress(raw: Any) -> str:
-    """入库的 payload → 原始 JSON 文本(兼容明文 TEXT 与压缩后的 BLOB 两种存法)"""
-    if isinstance(raw, (bytes, bytearray, memoryview)):
-        return zlib.decompress(raw).decode("utf-8")
-    return str(raw)
+    """入库的 payload(哪个版本都是 zlib 压缩后的字节)→ 原始 JSON 文本"""
+    return zlib.decompress(raw).decode("utf-8")
 
 
 # ---------------------------------------------------------------- 序列化
@@ -121,7 +118,7 @@ def append(session_id: str, messages: list[BaseMessage]) -> int:
 
 
 def append_records(session_id: str, records: list[dict]) -> int:
-    """追加已经是记录形态的消息(补历史、测试用),返回新增条数。"""
+    """追加已经是记录形态的消息,返回新增条数。"""
     if not session_id or not records:
         return 0
     with _lock:
@@ -150,24 +147,6 @@ def append_records(session_id: str, records: list[dict]) -> int:
                     seq += 1
                     added += 1
     return added
-
-
-def backfill(session_id: str, messages: list[BaseMessage]) -> int:
-    """用 checkpoint 里的消息补齐流水(升级前就存在的会话第一次被读写时调用)。
-
-    只在流水为空时生效:有数据说明已经在记了,再补会重复。
-    """
-    if has_records(session_id):
-        return 0
-    return append(session_id, messages)
-
-
-def has_records(session_id: str) -> bool:
-    with _lock:
-        row = _conn.execute(
-            "SELECT 1 FROM messages WHERE session_id = ? LIMIT 1", (session_id,)
-        ).fetchone()
-    return row is not None
 
 
 def delete(session_id: str) -> None:
@@ -329,28 +308,3 @@ def _record(row: sqlite3.Row) -> dict:
     if isinstance(payload, dict):
         record.update(payload)
     return record
-
-
-def compress_legacy(batch: int = 200) -> int:
-    """把早期版本以明文 TEXT 存的 payload 压成 BLOB(幂等,返回压了多少行)。
-
-    启动时跑一次(`storage/__init__.py`):老库里的行都是明文,压完能省掉一半以上空间。
-    分批做,避免一次性把整个表读进内存;压过的行 typeof 变成 'blob',不会再被选中。
-    """
-    total = 0
-    while True:
-        with _lock:
-            rows = _conn.execute(
-                "SELECT session_id, seq, payload FROM messages "
-                "WHERE typeof(payload) = 'text' LIMIT ?",
-                (batch,),
-            ).fetchall()
-            if not rows:
-                return total
-            with _conn:
-                for row in rows:
-                    _conn.execute(
-                        "UPDATE messages SET payload = ? WHERE session_id = ? AND seq = ?",
-                        (_compress(str(row["payload"])), row["session_id"], row["seq"]),
-                    )
-        total += len(rows)

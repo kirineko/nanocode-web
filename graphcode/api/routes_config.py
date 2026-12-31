@@ -93,9 +93,7 @@ def config_view() -> dict:
             ],
         },
         "config_path": config.CONFIG_PATH,
-        # 下面三个是「当前生效的」扁平快照(顶栏的「缺少 API Key」等老读者用)
-        "model": config.model_name(),
-        "api_base": config.base_url(),
+        # 当前生效的那家的 key 是否就绪:侧栏入口与顶栏「缺少 API Key」只关心这一个
         "api_key_set": bool(config.api_key()),
     }
 

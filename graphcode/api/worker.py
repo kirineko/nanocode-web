@@ -21,7 +21,6 @@ from graphcode.api.runtime import SESSIONS, SESSIONS_LOCK, Session, config_for
 from graphcode.api.snapshot import (
     approval_payload,
     context_brief,
-    ensure_history,
     has_pending_work,
     load_context,
     load_messages,
@@ -345,8 +344,6 @@ def agent_worker(
     except Exception:
         pass
     try:
-        # 升级前就存在的会话只有 checkpoint:先把旧消息补进界面历史流水,再追加这次的新消息
-        ensure_history(session.session_id)
         interrupted = run_stream(
             session, events, user_message, compact_request, approval, images
         )

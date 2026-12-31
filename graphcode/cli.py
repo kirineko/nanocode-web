@@ -1,4 +1,4 @@
-"""命令行交互入口:python -m graphcode.cli(或根目录 agent.py)。
+"""命令行交互入口:python -m graphcode.cli。
 
 支持 /q 退出、/c 清空会话、/compact [重点] 主动压缩;需要人工审批时在终端里询问。
 """

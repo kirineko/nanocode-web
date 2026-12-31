@@ -35,9 +35,3 @@ from graphcode.storage.sessions import (
     set_workspace,
     touch_session,
 )
-
-# 启动时的整理:把早期版本明文存的流水 payload 压成 zlib(没有老数据时只是一次空查询)
-try:
-    history.compress_legacy()
-except Exception:
-    pass  # 整理失败不该拖垮启动,老数据照旧能读(明文 TEXT 也支持)

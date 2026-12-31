@@ -1,7 +1,6 @@
 """HTTP 服务模块(FastAPI):把 Agent 包成流式 API 给前端用。
 
 启动: uv run uvicorn graphcode.api.app:app --host 127.0.0.1 --port 8001
-(根目录的 web_server.py 是同一个 app 的别名,老的启动命令仍然可用)
 
   app.py               装配:中间件 + 各路由 + 前端静态文件
   schemas.py           请求体模型 + 图片 data URL 校验
@@ -24,7 +23,7 @@
              # usage = 本会话累计用量(缓存命中率):每次模型调用后累加,压缩不影响
   compacting {"type":"compacting","manual":bool,"focus":str}  # 开始压缩历史
   compaction {"type":"compaction",...}           # 压缩完成(前后 token、保留条数)
-  approval_request {"type":"approval_request","id","name","args"}  # 待人工审批
+  approval_request {"type":"approval_request","id","name","args","rule","target"?}  # 待人工审批
   stopped    {"type":"stopped","resumable":bool} # 用户停止,状态已保存在 checkpoint
   error      {"type":"error","content"}
   done       {"type":"done"}

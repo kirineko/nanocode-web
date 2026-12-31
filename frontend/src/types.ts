@@ -31,8 +31,8 @@ export type ApprovalRequest = {
   id: string;
   name: string;
   args: Record<string, unknown>;
-  /** 后端 approval_payload 给的规则(旧版后端可能没有) */
-  rule?: ApprovalRule;
+  /** 后端 approval_payload 给的规则:哪条规则拦下这次调用 */
+  rule: ApprovalRule;
   /** rule === "path" 时:解析后的工作区外绝对路径 */
   target?: string;
 };
@@ -164,9 +164,7 @@ export type ConfigView = {
   /** 搜索服务(目前只有 DeepSeek 一家) */
   search: { providers: SearchProviderView[] };
   config_path: string;
-  /** 「当前生效的」扁平快照(顶栏的「缺少 API Key」等用) */
-  model: string;
-  api_base: string;
+  /** 当前生效的那家的 key 是否就绪(侧栏入口 / 顶栏「缺少 API Key」用) */
   api_key_set: boolean;
 };
 

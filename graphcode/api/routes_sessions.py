@@ -12,7 +12,6 @@ from graphcode.api.schemas import (
     WorkspaceRequest,
 )
 from graphcode.api.snapshot import (
-    ensure_history,
     pending_approval,
     records_to_turns,
     session_state,
@@ -111,8 +110,6 @@ def session_detail(
     running = meta["status"] == storage.STATUS_RUNNING
     state = session_state(session_id, running=running)
     approval = state["pending_approval"]
-    # 升级前就存在的会话只有 checkpoint:顺手补出界面历史流水
-    ensure_history(session_id)
     page = _history_page(
         session_id,
         limit=limit,
@@ -147,7 +144,6 @@ def session_history(
     """历史分页(「加载更早的消息」用它:只查流水,不读 checkpoint,很轻)"""
     if storage.get_session(session_id) is None:
         return {"error": "会话不存在"}
-    ensure_history(session_id)
     return _history_page(
         session_id, limit=limit, turns=turns, before_seq=before_seq, from_seq=from_seq
     )
@@ -166,7 +162,6 @@ def session_status(session_id: str, after_seq: int = 0):
     running = meta["status"] == storage.STATUS_RUNNING
     state = session_state(session_id, running=running)
     approval = state["pending_approval"]
-    ensure_history(session_id)
     records = storage.history.after(
         session_id, max(0, after_seq), limit=HISTORY_MAX_MESSAGES
     )

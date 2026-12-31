@@ -40,7 +40,7 @@ export type AgentEvent =
       name: string;
       args: Record<string, unknown>;
       /** "path" = 路径级守卫拦下来的(目标在工作区外);"tool" = 会话的人工审批开关 */
-      rule?: ApprovalRule;
+      rule: ApprovalRule;
       /** rule === "path" 时的解析后绝对路径 */
       target?: string;
     }

@@ -82,9 +82,6 @@ def session_state(session_id: str, running: bool = False) -> dict:
     values = (snapshot.values if snapshot and snapshot.values else {}) or {}
     compaction = values.get("compaction")
     messages = list(values.get("messages", []))
-    # 升级前就存在的会话没有用量累计记录:用 checkpoint 里还在的消息 usage 补一份
-    # (只有在库里一行都没有时才写,已经累计过的会话什么都不做)
-    storage.usage.seed(session_id, messages)
     return {
         "can_resume": not running and _pending_work(snapshot),
         "pending_approval": _pending_approval(snapshot),
@@ -104,17 +101,6 @@ def load_messages(session_id: str) -> list[BaseMessage]:
     """从 checkpoint 读取该会话的消息历史(重启后依然可用)。"""
     snapshot = get_snapshot(session_id)
     return list(snapshot.values.get("messages", [])) if snapshot and snapshot.values else []
-
-
-def ensure_history(session_id: str) -> None:
-    """保证该会话有界面历史流水:升级前就存在的会话(只有 checkpoint)第一次被读写时补齐。
-
-    补的是 checkpoint 里的消息——如果它已被压缩过,补出来的就是压缩后剩下的那些
-    (更早的消息在被压缩时就真的删掉了,补不回来)。
-    """
-    if storage.history.has_records(session_id):
-        return
-    storage.history.backfill(session_id, load_messages(session_id))
 
 
 def load_context(session_id: str) -> dict:
