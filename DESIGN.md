@@ -924,39 +924,88 @@ DeepSeek 的**上下文硬盘缓存**对所有请求默认开启,规则和 Anthr
 要注意的边界:换模型 / 换 API Key / 改思考强度到 `none`、以及**压缩本身**,都会让前缀冷掉;
 压缩之后那一次调用无论如何都是全量未命中(上下文已经被换掉了),能做的只是让它尽量小。
 
-## 配置(API Key)
+## 配置(模型服务 / API Key)
 
-DeepSeek API Key 有两种来源,**本地保存的优先,其次环境变量**:
+配置的是**模型服务(provider)** —— 一家一份设置(API Key / 接口地址 / 模型名),另记
+「当前用哪家」。`providers.py` 是 provider 表,`config.py` 负责存与取。
 
-1. **网页端「配置」面板**(左侧边栏底部 ⚙):粘贴 key →「保存」,后端先调 `GET /models`
-   验证(401 直接拒绝保存,402 余额不足会提示但仍可保存),通过后写入
-   `~/.graphcode/config.json`(目录 700、文件 600,`GRAPHCODE_CONFIG` 可改路径;跟项目目录
-   无关,同一台机器的多个工作区共用一份 Key)。
-   保存后**立即生效**,不需要重启服务——`agent.llm.chat_model()`
-   按当前生效的 key 懒加载并缓存模型客户端,换 key 后下一轮 LLM 调用就用新客户端。
-2. **环境变量 `DEEPSEEK_API_KEY`**:面板里的「检测环境变量」按钮会显示是否检测到
-   以及脱敏后的提示(`sk-…abcd`);环境变量存在但没有保存值时直接用它。「清除」按钮
-   只删本地保存的值,环境变量里的不受影响。
+| provider | label | 接口地址(默认) | 模型(默认) | 联网工具 |
+|---|---|---|---|---|
+| `deepseek` | DeepSeek | `https://api.deepseek.com` | `deepseek-flash` | 有 |
+| `local` | 本地模型 | `http://127.0.0.1:8000` | `Qwen4-35B-A3B-UD-Q4_K_XL` | 无 |
 
-面板本身只有一行(⚙ 配置 · 状态圆点 · 已配置/环境变量/未配置),展开后是一个密码输入框 +
-「保存」和一个文字链接「检测环境变量」,不再铺开接口地址、完整文件路径等说明(路径放在按钮
-的悬停提示里)。展开后下面还有两个 **AI 辅助开关**(输入框补全 / 自动命名会话标题,默认都开,
-存在 localStorage,见「AI 辅助」一节)。
+**为什么本地模型也用 `model_provider="deepseek"`(ChatDeepSeek 适配器)**:本机的 omlx
+服务在 OpenAI 兼容响应里带 `reasoning_content`(思维链),而 langchain 的 ChatOpenAI 会把
+它整个丢掉 —— 实测同一台服务、同一句「17*23=?」:ChatDeepSeek 拿到 56 字思维链,
+ChatOpenAI 是 0 字。ChatDeepSeek 就是「DeepSeek 风格的 OpenAI 兼容客户端」,模型名随手填,
+它发的 `reasoning_effort` 本地服务也认(`none` 关思考、`low/high/max` 开)。
+所以两家共用同一个适配器,区别只在 base_url / 模型名 / 有没有联网工具。
 
-未配置 key 时:顶栏会显示红色「⚠ 缺少 API Key」按钮(点它展开配置面板),发消息时
-后端返回明确错误「未配置 DeepSeek API Key」;`web_search`/`web_fetch` 也复用同一个 key。
+**三档取值**:每一项都是 **本地保存(面板写入) > 环境变量 > provider 默认值**。
+环境变量名按家分开:`DEEPSEEK_API_KEY` / `DEEPSEEK_API_BASE` / `DEEPSEEK_MODEL`,
+`LOCAL_API_KEY` / `LOCAL_API_BASE` / `LOCAL_MODEL`(定义在 `providers.py` 的 `Provider` 上)。
+
+**配置文件** `~/.graphcode/config.json`(目录 700、文件 600,`GRAPHCODE_CONFIG` 可改路径):
+
+```json
+{
+  "provider": "deepseek",
+  "providers": {
+    "deepseek": {"api_key": "sk-…"},
+    "local": {"api_key": "sk-…", "base_url": "http://127.0.0.1:8000", "model": "…"}
+  }
+}
+```
+
+旧格式(顶层只有一个 `"api_key"`)读到时自动当成 deepseek 的 key(写回时换成新格式);
+不认识的 provider 段直接忽略(配置被手改坏时不至于起不来)。保存后**立即生效**,不用
+重启 —— `agent.llm.chat_model()` 按 (provider, model, base, key) 懒加载并缓存客户端。
+
+**配置弹窗**(`ConfigModal.tsx`):左侧边栏底部只有一行入口(⚙ 配置 · 状态圆点 ·
+已配置/环境变量/未配置),点它打开弹窗:
+
+- 上面一排**服务商 tab**(DeepSeek / 本地模型,圆点表示这家配没配、徽标表示是否正在用);
+- 下面是选中那家的表单:**API Key**(密码框 + 👁,下面一行绿/灰字说明当前是「已保存
+  `sk-…bfzK`」「来自环境变量 `LOCAL_API_KEY`」还是「未配置」)、**接口地址**、
+  **模型名**(两个输入框的占位提示是默认值);
+- 按钮:**保存** / **检测环境变量** / **清除 Key**(只清本地保存的,环境变量仍生效) /
+  **切换使用**(不是当前那家时才出现);
+- 保存语义:API Key 留空 = 不改(只改地址/模型不会把 key 弄丢);填了就先校验再存
+  (`POST /api/config/providers/{name}` 给的 `api_key` 会走 `verify_api_key`:
+  **401/403 拒绝保存**,402 余额不足提示仍可存,网络不通也提示但放行);
+  接口地址 / 模型名总是随表单一起提交(空串 = 清掉,回落到默认值);
+- 最下面是**界面辅助**两个开关(输入框补全 / 自动命名会话标题,默认都开,存在
+  localStorage,见「AI 辅助」一节)和配置文件路径。
+
+为什么从侧栏内联面板改成弹窗:配置项从「一个 key」长成了「多家 provider 各一份」,边栏
+260px 塞不下三个输入框 + 服务商切换;后面还要放 search provider 的设置。
+
+**key 校验**走 `GET {base}/v1/models` + Bearer:路径带 `/v1` 是因为本机 omlx 只有
+`/v1/models`(`/models` 是 404),DeepSeek 两个都通(实测 200);与 `llm.py` 拼的 base_url
+保持一致。
+
+**联网工具**目前只有 DeepSeek 有(`/v1/tools/search|fetch`),所以 `web.py` 固定用
+`config.api_key("deepseek")` / `config.base_url("deepseek")` —— 聊天模型切到本地服务时,
+只要配置里还有 DeepSeek 的 key,联网工具照样能用;没有就回一条明确的错误
+(「web tools need a DeepSeek API key …」)。以后接独立 search provider 再改这里。
+
+未配置 key 时:顶栏会显示红色「⚠ 缺少 API Key」按钮(点它打开配置弹窗),发消息时
+后端返回明确错误「未配置<provider label>的 API Key:请在左侧「配置」面板填写,
+或设置环境变量 XXX」。
 
 接口:
 
 | 接口 | 说明 |
 |---|---|
-| `GET /api/config` | 配置概览:`api_key_set` / `api_key_source`(`saved`/`env`/`none`) / 脱敏提示,不含明文 |
-| `POST /api/config/api-key` | `{"api_key"}`:校验后保存,返回新的配置概览 |
-| `DELETE /api/config/api-key` | 清除本地保存的 key(回退到环境变量) |
-| `POST /api/config/detect` | 检测环境变量 `DEEPSEEK_API_KEY` 是否已设置 |
+| `GET /api/config` | 概览:`provider`(当前)、`providers`(每家一份,脱敏)、`config_path`,外加当前生效三字段 `model`/`api_base`/`api_key_set`(顶栏等老读者) |
+| `POST /api/config/active` | `{"provider"}`:切当前用哪家(下一轮生效) |
+| `POST /api/config/providers/{name}` | `{api_key?, base_url?, model?}`:保存这家设置(给了 key 先校验) |
+| `DELETE /api/config/providers/{name}/api-key` | 清除这家本地保存的 key(回退到环境变量) |
+| `POST /api/config/providers/{name}/detect` | 检测这家的环境变量 key |
+| `GET /api/health` | 带 `provider` / `model` / `has_api_key` |
 
-顶栏不再显示模型名(原来那个 `deepseek-flash` 徽标),只在缺 key 时显示上述警告按钮;
-模型名仍可通过 `GET /api/health` 取到。
+顶栏不显示模型名,只在缺 key 时显示警告按钮;模型名可从 `GET /api/health` 取到。
+`launch.py` / `cli.py` 启动时打印的是「当前 provider label / 模型名」。
 
 ### 出站请求的 User-Agent
 
@@ -966,7 +1015,7 @@ DeepSeek API Key 有两种来源,**本地保存的优先,其次环境变量**:
 - **模型客户端**(`agent/llm.py`):`init_chat_model(..., default_headers={"User-Agent": ...})`
   —— openai SDK 默认发 `OpenAI/Python 3.x`,我们把它覆盖掉;
 - **联网工具**(`agent/tools/web.py: tool_api_post`):`httpx.post` 的 headers 里带;
-- **key 校验**(`config.py: verify_api_key`):`httpx.get(... /models)` 的 headers 里带。
+- **key 校验**(`config.py: verify_api_key`):`httpx.get(.../v1/models)` 的 headers 里带。
 
 为什么:`httpx` 默认 UA 是 `python-httpx/0.28.x`、openai SDK 默认是 `OpenAI/Python 3.x`
 —— 两者都不带我们自己的身份;不少网关/WAF 会按 UA 拦掉不像正常客户端的请求,出问题时

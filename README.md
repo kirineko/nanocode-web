@@ -39,12 +39,21 @@ graphcode                       # 启动:随机空闲端口 + 自动打开浏览
 | `graphcode --no-browser` | 不自动开浏览器（也可 `GRAPHCODE_NO_BROWSER=1`） |
 | `graphcode chat` | 在终端里交互（`/q` 退出、`/c` 新会话、`/compact [重点]` 压缩） |
 
-## 配置 API Key
+## 配置模型服务
 
-两种方式，**面板里保存的优先**：
+点左下角「⚙ 配置」打开配置弹窗，选模型服务（DeepSeek / 本地模型），填 API Key、接口地址、模型名。
 
-1. 打开界面后点左下角「⚙ 配置」，粘贴 Key →「保存」（会先校验，无效会被拒绝）。存在 `~/.graphcode/config.json`（目录 700、文件 600）。
-2. 环境变量：`export DEEPSEEK_API_KEY=sk-...`（面板里的「检测环境变量」可以确认它有没有生效）。
+两种方式，**弹窗里保存的优先**：
+
+1. 弹窗里粘贴 Key →「保存」（会先校验，无效会被拒绝）。存在 `~/.graphcode/config.json`（目录 700、文件 600）。
+2. 环境变量：`export DEEPSEEK_API_KEY=sk-...`（弹窗里的「检测环境变量」可以确认它有没有生效）。
+
+| 服务 | 默认接口 | 默认模型 |
+|---|---|---|
+| DeepSeek | `https://api.deepseek.com` | `deepseek-flash` |
+| 本地模型 | `http://127.0.0.1:8000` | `Qwen4-35B-A3B-UD-Q4_K_XL`（本地 OpenAI 兼容服务，omlx / llama.cpp / vLLM 都行） |
+
+本地模型用 `LOCAL_API_KEY` / `LOCAL_API_BASE` / `LOCAL_MODEL` 环境变量。选好哪家后点「切换使用」，下一轮对话生效。
 
 ## 使用
 
@@ -54,7 +63,7 @@ graphcode                       # 启动:随机空闲端口 + 自动打开浏览
 
 - 顶部**工作区 + 新会话**：显示当前工作区（点开选目录），下面是「＋ 新会话」。
 - 中间是会话列表，**按工作区归拢**。每张卡片：标题 + 时间；圆点表示状态（蓝色脉动 = 正在运行，黄色 = 有挂起任务可以继续）；后台会话在等人工审批时会显示「待审批」。悬停在卡片上才出现 `×` 删除。
-- 底部「⚙ 配置」：API Key + 两个 AI 辅助开关。
+- 底部「⚙ 配置」：打开配置弹窗 —— 模型服务（DeepSeek / 本地模型）的 Key / 地址 / 模型名 + 两个 AI 辅助开关。
 
 ### 输入区
 
@@ -179,8 +188,11 @@ uv publish                         # 需要 UV_PUBLISH_TOKEN
 
 | 变量 | 作用 |
 |---|---|
-| `DEEPSEEK_API_KEY` | API Key（面板里没保存时用它） |
-| `DEEPSEEK_API_BASE` | 换 API 根地址（默认 `https://api.deepseek.com`） |
+| `DEEPSEEK_API_KEY` | DeepSeek 的 API Key（弹窗里没保存时用它） |
+| `DEEPSEEK_API_BASE` | 换 DeepSeek 接口根地址（默认 `https://api.deepseek.com`） |
+| `LOCAL_API_KEY` | 本地模型服务的 API Key（弹窗里没保存时用它） |
+| `LOCAL_API_BASE` | 本地模型接口根地址（默认 `http://127.0.0.1:8000`） |
+| `LOCAL_MODEL` | 本地模型名（默认 `Qwen4-35B-A3B-UD-Q4_K_XL`） |
 | `GRAPHCODE_DB` | 数据库路径（默认 `~/.graphcode/graphcode.db`） |
 | `GRAPHCODE_CONFIG` | 配置文件路径（默认 `~/.graphcode/config.json`） |
 | `GRAPHCODE_NO_BROWSER=1` | 启动时不自动开浏览器 |
