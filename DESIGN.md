@@ -241,8 +241,8 @@ checkpoint 互不相干,同一个进程里可以同时跑。实测 3 个会话�
 - 判定为要批准时,`tool_node` 在执行前调用
   `interrupt({reason:"approval", tool_call_id, name, args, rule, target?})`,
   **未批准前工具不会执行**,也不产生任何副作用;
-- 前端收到 `approval_request` 事件后弹出审批窗口(命令原文 / 写入内容 / old→new diff),
-  点「批准执行」或「拒绝」;
+- 前端收到 `approval_request` 事件后弹出确认窗口(命令原文 / 写入内容 / old→new diff),
+  点「允许执行」或「拒绝」;
   - 弹窗内容只由「工具名 + args」决定,所以有两个坑要防:`APPROVAL_TOOLS` 里有 5 个工具
     (`bash` / `write` / `edit` / `delete` / **`job_start`**),以前只写了前三个分支,`job_start`
     掉进 edit 的模板里 → 空路径 + 空 diff,一整个空白弹窗;
@@ -259,9 +259,12 @@ checkpoint 互不相干,同一个进程里可以同时跑。实测 3 个会话�
   `GET /api/sessions/{id}` 的 `pending_approval` 字段就是它;
 - 一批里有多个审批工具时逐个询问;每次新的 `bash`/`write`/`edit`/`delete` 都会重新询问(审批结论不会被记住);
 - 待审批时也可以直接发新消息(前端会确认),等于放弃这次审批,挂起的工具调用不会执行;
-- **安全约束**:checkpoint 里已有待审批挂起时,`/api/approve` 与 `/api/resume` 的这次运行
-  一定强制开启闸门,保证已经记录的决定被消费——否则关掉开关后点「拒绝」会被悄悄丢弃
-  (实测过:那样命令会被执行);同理,待审批期间 `/api/workspace` 会拒绝切换工作区
+- **安全约束(踩过的坑)**:checkpoint 里已有待审批挂起时,恢复运行的这次一定要让**那一条**
+  工具调用重新命中闸门(`common/runtime.py: set_forced_approval` 只认它的 `tool_call_id`),
+  否则关掉开关后点「拒绝」会被悄悄丢弃(实测过:那样命令会被执行)。
+  以前的做法是「有挂起就把审批开关整个强制打开」——**批完一次之后这条会话所有工具调用
+  都要审批**,用户明明关着开关也逃不掉(bug:路径守卫拦一次,之后每次 bash/write 都弹窗);
+  同理,待审批期间 `/api/workspace` 会拒绝切换工作区
   (路径级的判定依赖工作区,换了以后重新判定的结果会不一样);
 
 ## 持久化
