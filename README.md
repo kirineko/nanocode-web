@@ -44,10 +44,12 @@ graphcode                       # 启动:随机空闲端口 + 自动打开浏览
 点左下角「⚙ 配置」打开配置弹窗，左栏分两组：
 
 - **模型**：选聊天用哪家（DeepSeek / 本地模型），填 API Key、接口地址、模型；
-- **搜索**：选 `web_search` / `web_fetch` 用哪家（现在只有 DeepSeek Search），填 API Key、接口地址。
+- **搜索**：**启用联网** 的勾选框（`web_search` / `web_fetch` 要不要暴露给模型）+ API Key。
 
-两边各存各的：**模型切到本地也能用 DeepSeek 的搜索**。搜索的 Key 不填就沿用 DeepSeek
-模型服务那份（弹窗里会显示成「沿用「DeepSeek」模型服务的 Key」），想单独填一个也行。
+**凭据是一套**：搜索用的就是 DeepSeek 那份 API Key —— 在「模型」或「搜索」哪边填都行，
+一边填好另一边就不用再填（清 Key 也是两边一起清）。模型切到本地也能用 DeepSeek 的搜索。
+**只要填了 DeepSeek API Key，联网就默认是开的**；把「启用联网」的勾去掉，`web_search` /
+`web_fetch` 就不再暴露给模型（模型根本看不到这两个工具）。
 
 两种方式，**弹窗里保存的优先**：
 
@@ -63,8 +65,8 @@ graphcode                       # 启动:随机空闲端口 + 自动打开浏览
 标着这个模型的上下文窗口（如 `export · 32.8K`）；拉不到（服务没起、没填 key）就手打模型名。
 选中哪个模型，上下文用量条和自动压缩阈值就按它自己的窗口算（不会一律按 1M）。
 
-本地模型用 `LOCAL_API_KEY` / `LOCAL_API_BASE` / `LOCAL_MODEL` 环境变量，搜索用
-`DEEPSEEK_SEARCH_API_KEY` / `DEEPSEEK_SEARCH_API_BASE`。选好哪家模型后点「切换使用」，下一轮对话生效。
+本地模型用 `LOCAL_API_KEY` / `LOCAL_API_BASE` / `LOCAL_MODEL` 环境变量。选好哪家模型后点
+「切换使用」，下一轮对话生效。
 
 ## 使用
 
@@ -74,7 +76,7 @@ graphcode                       # 启动:随机空闲端口 + 自动打开浏览
 
 - 顶部**工作区 + 新会话**：显示当前工作区（点开选目录），下面是「＋ 新会话」。
 - 中间是会话列表，**按工作区归拢**。每张卡片：标题 + 时间；圆点表示状态（蓝色脉动 = 正在运行，黄色 = 有挂起任务可以继续）；后台会话在等人工审批时会显示「待审批」。悬停在卡片上才出现 `×` 删除。
-- 底部「⚙ 配置」：打开配置弹窗 —— 模型服务（DeepSeek / 本地模型）与搜索服务（DeepSeek Search）各自的 Key / 地址 / 模型，以及两个 AI 辅助开关。
+- 底部「⚙ 配置」：打开配置弹窗 —— 模型服务（DeepSeek / 本地模型）的 Key / 地址 / 模型、搜索（联网开关 + 共用的 DeepSeek Key），以及两个 AI 辅助开关。
 
 ### 输入区
 
@@ -94,7 +96,7 @@ graphcode                       # 启动:随机空闲端口 + 自动打开浏览
 | `ls` / `glob` / `grep` | 列目录 / 按名字找文件 / 用正则搜内容 |
 | `read` | 读文本文件（分页，第一行给出当前行范围与下一页的 offset） |
 | `write` / `edit` / `delete` | 写整份文件 / 精确替换 / 删文件或目录 |
-| `web_search` / `web_fetch` | 联网搜索 / 抓网页正文 |
+| `web_search` / `web_fetch` | 联网搜索 / 抓网页正文（只在「配置 → 搜索」开了联网时才有） |
 | `job_start` / `job_list` / `job_logs` / `job_stop` | 起后台常驻进程、看列表、看日志、停止 |
 
 输出过长的工具结果会截断显示，完整内容落盘在 `~/.graphcode/artifacts/<会话>/`，结果里会给路径让它自己去读。
@@ -199,10 +201,8 @@ uv publish                         # 需要 UV_PUBLISH_TOKEN
 
 | 变量 | 作用 |
 |---|---|
-| `DEEPSEEK_API_KEY` | DeepSeek 的 API Key（弹窗里没保存时用它） |
+| `DEEPSEEK_API_KEY` | DeepSeek 的 API Key（弹窗里没保存时用它；联网搜索也用它） |
 | `DEEPSEEK_API_BASE` | 换 DeepSeek 接口根地址（默认 `https://api.deepseek.com`） |
-| `DEEPSEEK_SEARCH_API_KEY` | 搜索服务单独的 Key（不填就沿用 DeepSeek 模型那份） |
-| `DEEPSEEK_SEARCH_API_BASE` | 换搜索接口根地址（默认同上） |
 | `LOCAL_API_KEY` | 本地模型服务的 API Key（弹窗里没保存时用它） |
 | `LOCAL_API_BASE` | 本地模型接口根地址（默认 `http://127.0.0.1:8000`） |
 | `LOCAL_MODEL` | 本地模型名（默认 `Qwen4-35B-A3B-UD-Q4_K_XL`） |
