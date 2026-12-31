@@ -208,3 +208,12 @@ export type JobInfo = {
   restarts: number;
   log_chars: number;
 };
+
+/** 输入框斜杠命令菜单里的一项(目前只有 skill 一种;见 utils/slashCommands.ts) */
+export type SlashCommand = {
+  /** 命令名(不带 `/`),同时也是 skill 的 name */
+  name: string;
+  description: string;
+  /** 这个 skill 是从哪个 skills 目录扫到的(同名覆盖时能看出谁赢了) */
+  source?: string;
+};

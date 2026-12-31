@@ -19,6 +19,8 @@ import { useEffect, useRef, useState } from "react";
 import type { ClipboardEvent, DragEvent, MutableRefObject, ReactNode } from "react";
 import { MAX_ATTACHMENTS } from "../constants";
 import type { PendingImage } from "../hooks/useAttachments";
+import type { SlashCommands } from "../hooks/useSlashCommands";
+import { SlashMenu } from "./SlashMenu";
 
 /** 文本框自动增高的上限(超过就内部滚动) */
 const MAX_TEXTAREA_HEIGHT = 220;
@@ -43,6 +45,8 @@ type Props = {
   onRemoveImage: (id: string) => void;
   onSend: () => void;
   onStop: () => void;
+  /** 输入框的斜杠命令(技能)菜单状态与动作(见 hooks/useSlashCommands) */
+  slash: SlashCommands;
   /** 输入卡片下方的会话级工具条(人工审批 / 思考强度 / 压缩 / 摘要) */
   tools?: ReactNode;
 };
@@ -55,6 +59,9 @@ export function Composer(props: Props) {
   // 输入法组合中(打拼音还没选字):这时候的草稿是拼音,不该拿去补全
   const [composing, setComposing] = useState(false);
   const showGhost = Boolean(props.suggestion) && !busy && !composing;
+  // 斜杠命令菜单:输入法组合中不弹(那会儿的字母是拼音);正在生成时输入框本来就是禁用的
+  const showMenu = props.slash.open && !busy && !composing;
+  const menuActive = props.slash.index;
 
   // 内容变化时把高度调到刚好装下(先归零再量 scrollHeight,才能跟着缩小回去)
   useEffect(() => {
@@ -86,6 +93,16 @@ export function Composer(props: Props) {
       onDrop={props.onDrop}
       onDragOver={(e) => e.preventDefault()}
     >
+      {showMenu && (
+        <SlashMenu
+          items={props.slash.items}
+          index={menuActive}
+          query={props.slash.query ?? ""}
+          onHover={props.slash.hover}
+          onChoose={props.slash.choose}
+        />
+      )}
+
       {props.images.length > 0 && (
         <div className="attachments">
           {props.images.map((image) => (
@@ -135,6 +152,26 @@ export function Composer(props: Props) {
             onKeyDown={(e) => {
               const el = e.currentTarget;
               const atEnd = el.selectionStart === el.value.length && el.selectionEnd === el.value.length;
+              // 斜杠命令菜单开着时,方向键/回车/Tab/Esc 归菜单(输入法组合中不拦)
+              if (showMenu && !e.nativeEvent.isComposing) {
+                const hasItems = props.slash.items.length > 0;
+                if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+                  e.preventDefault();
+                  props.slash.move(e.key === "ArrowDown" ? 1 : -1);
+                  return;
+                }
+                if (hasItems && (e.key === "Enter" || (e.key === "Tab" && !e.shiftKey))) {
+                  e.preventDefault();
+                  props.slash.choose(props.slash.index);
+                  return;
+                }
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  props.slash.dismiss();
+                  return;
+                }
+                // 没有候选时回车照常发送(「/usr/bin/python 报错」这种普通消息不该被挡住)
+              }
               // 有补全时:Tab / 光标在末尾按 → 接受,Esc 忽略(输入法组合中不拦)
               if (showGhost && !e.nativeEvent.isComposing) {
                 if ((e.key === "Tab" && !e.shiftKey) || (e.key === "ArrowRight" && atEnd)) {
@@ -158,7 +195,7 @@ export function Composer(props: Props) {
                 ? "该会话正在后台运行…"
                 : props.images.length > 0
                   ? "给图片补充说明(可留空),Enter 发送"
-                  : "输入消息,Enter 发送,Shift+Enter 换行;可粘贴/拖拽图片"
+                  : "输入消息,Enter 发送,Shift+Enter 换行;`/` 选技能,可粘贴/拖拽图片"
             }
             rows={1}
             disabled={busy}

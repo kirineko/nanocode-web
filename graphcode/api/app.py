@@ -18,6 +18,7 @@ from graphcode.api import (
     routes_config,
     routes_jobs,
     routes_sessions,
+    routes_skills,
 )
 
 # graphcode/api/app.py → graphcode/api → graphcode → 项目根目录
@@ -75,7 +76,14 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-for module in (routes_config, routes_sessions, routes_chat, routes_jobs, routes_aux):
+for module in (
+    routes_config,
+    routes_sessions,
+    routes_chat,
+    routes_jobs,
+    routes_aux,
+    routes_skills,
+):
     app.include_router(module.router)
 
 DIST_DIR = find_dist()

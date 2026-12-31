@@ -24,6 +24,7 @@ from graphcode.api.snapshot import has_pending_work, pending_approval
 from graphcode.api.stream import conflict_response, error_stream, stream_response
 from graphcode.api.worker import agent_worker
 from graphcode.common.runtime import resolve_workspace
+from graphcode.common.skills import strip_command
 from graphcode.settings import DEFAULT_CWD, REASONING_EFFORTS
 
 router = APIRouter()
@@ -148,17 +149,17 @@ def chat(req: ChatRequest):
         # 落库要在起线程**之前**做完(见 spawn_worker_locked 的锁契约):起线程之后锁
         # 就归 worker 了,那里再抛异常没法安全收尾。touch_session 先建记录(标题取首条
         # 消息),后面三个 set_* 才有行可更新。
+        # 标题取「用户真正说的话」:`/web-research 帮我调研 …` 不该让标题以斜杠命令开头
+        title = strip_command(message, session.workspace or None)
         storage.touch_session(
             session_id,
-            message=message,
+            message=title,
             approval_required=session.approval_switch.enabled,
         )
         storage.set_approval_required(session_id, session.approval_switch.enabled)
         storage.set_reasoning_effort(session_id, session.reasoning_effort)
         storage.set_workspace(session_id, session.workspace)
-        spawn_worker_locked(
-            session, events, message, message=message, images=images or None
-        )
+        spawn_worker_locked(session, events, message, message=title, images=images or None)
         handed_off = True
     except Exception as err:
         if not handed_off:

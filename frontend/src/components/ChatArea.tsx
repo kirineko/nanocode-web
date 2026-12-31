@@ -7,6 +7,7 @@ import ReactMarkdown from "react-markdown";
 import "highlight.js/styles/github.css";
 import { FALLBACK_TOOL_ICON, TOOL_ICONS } from "../constants";
 import type { ToolPart, Turn } from "../types";
+import { splitCommand } from "../utils/slashCommands";
 import {
   type Exchange,
   groupExchanges,
@@ -31,6 +32,8 @@ type Props = {
   earlierTurns: number;
   /** 精简模式:只显示用户提问与最终答案,中间过程折叠 */
   compact: boolean;
+  /** 当前工作区装了的 skill 名:用户消息开头的 `/name` 是其中之一时就渲染成芯片 */
+  skillNames: Set<string>;
   chatRef: { current: HTMLElement | null };
   onScroll: () => void;
   onResume: () => void;
@@ -68,9 +71,20 @@ export function ChatArea(props: Props) {
         </div>
       )}
       {props.compact
-        ? exchanges.map((exchange) => <ExchangeView key={exchange.key} exchange={exchange} />)
+        ? exchanges.map((exchange) => (
+            <ExchangeView
+              key={exchange.key}
+              exchange={exchange}
+              skillNames={props.skillNames}
+            />
+          ))
         : turns.map((turn, i) => (
-            <TurnView key={turn.seq ?? i} turn={turn} liveTurn={streaming && i === turns.length - 1} />
+            <TurnView
+              key={turn.seq ?? i}
+              turn={turn}
+              liveTurn={streaming && i === turns.length - 1}
+              skillNames={props.skillNames}
+            />
           ))}
       {props.canResume && !streaming && !props.remoteRunning && !props.approvalPending && (
         <div className="resume-hint">
@@ -86,7 +100,13 @@ export function ChatArea(props: Props) {
 }
 
 /** 精简模式的一组:用户提问 → 折叠的中间过程 → 最终答案 */
-const ExchangeView = memo(function ExchangeView({ exchange }: { exchange: Exchange }) {
+const ExchangeView = memo(function ExchangeView({
+  exchange,
+  skillNames,
+}: {
+  exchange: Exchange;
+  skillNames: Set<string>;
+}) {
   const { user, process, answer, status } = exchange;
   const hasProcess = process.length > 0;
   // 过程里什么都没有但仍在运行(刚发出、模型还没开始输出):也要显示呼吸灯
@@ -95,7 +115,7 @@ const ExchangeView = memo(function ExchangeView({ exchange }: { exchange: Exchan
     <>
       {user && (
         <div className="turn user">
-          <UserTurn turn={user} />
+          <UserTurn turn={user} skillNames={skillNames} />
         </div>
       )}
       {showProcess && <ProcessFold exchange={exchange} />}
@@ -229,12 +249,16 @@ function PreviewTool({ part }: { part: ToolPart }) {
 }
 
 /** 单个回合。memo 掉:流式期间只有最后一条在变(前面的回合对象引用不变),不必整屏重渲染 */
-const TurnView = memo(function TurnView(props: { turn: Turn; liveTurn: boolean }) {
+const TurnView = memo(function TurnView(props: {
+  turn: Turn;
+  liveTurn: boolean;
+  skillNames: Set<string>;
+}) {
   const { turn, liveTurn } = props;
   return (
     <div className={`turn ${turn.role}`}>
       {turn.role === "user" ? (
-        <UserTurn turn={turn} />
+        <UserTurn turn={turn} skillNames={props.skillNames} />
       ) : (
         <AssistantTurn turn={turn} liveTurn={liveTurn} />
       )}
@@ -242,19 +266,42 @@ const TurnView = memo(function TurnView(props: { turn: Turn; liveTurn: boolean }
   );
 });
 
-/** 用户回合:文本 + 附图缩略图 */
-const UserTurn = memo(function UserTurn({ turn }: { turn: Turn }) {
+/** 用户回合:文本 + 附图缩略图。
+ *
+ *  消息开头的 `/name` 如果是一个已安装的 skill,就渲染成芯片(`/web-research` 帮我调研…)——
+ *  让人一眼看出这条消息激活了哪个技能。只认「当前工作区装了的名字」,`/usr/bin/python`
+ *  这类路径按原文显示(后端同样只对得上名字的才当命令,两边规则一致)。 */
+const UserTurn = memo(function UserTurn({
+  turn,
+  skillNames,
+}: {
+  turn: Turn;
+  skillNames: Set<string>;
+}) {
   return (
     <div className="user-bubble">
-      {turn.parts.map((part, j) =>
-        part.kind === "image" ? (
-          <img key={j} className="user-image" src={part.url} alt="附图" />
-        ) : part.kind === "text" && part.text ? (
+      {turn.parts.map((part, j) => {
+        if (part.kind === "image") {
+          return <img key={j} className="user-image" src={part.url} alt="附图" />;
+        }
+        if (part.kind !== "text" || !part.text) return null;
+        const command = splitCommand(part.text);
+        const known = command !== null && skillNames.has(command.name);
+        return (
           <div key={j} className="user-text">
-            {part.text}
+            {known ? (
+              <>
+                <span className="skill-chip" title="这条消息按 /命令 展开了该技能的说明">
+                  /{command.name}
+                </span>
+                {command.rest && ` ${command.rest}`}
+              </>
+            ) : (
+              part.text
+            )}
           </div>
-        ) : null,
-      )}
+        );
+      })}
     </div>
   );
 });

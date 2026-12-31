@@ -17,6 +17,7 @@ import { useChatStore } from "./hooks/useChatStore";
 import { useRunControl } from "./hooks/useRunControl";
 import { useSessions } from "./hooks/useSessions";
 import { useSuggestions } from "./hooks/useSuggestions";
+import { useSlashCommands } from "./hooks/useSlashCommands";
 import { hasOlderHistory } from "./constants";
 import { groupByWorkspace } from "./utils/workspace";
 
@@ -36,6 +37,8 @@ export default function App() {
   // 输入法正在组合(拼音)时的标志:Composer 里改它,补全请求据此跳过
   const composingRef = useRef(false);
   const suggest = useSuggestions(store, shell.suggestEnabled, composingRef);
+  // 输入框的斜杠命令(技能)菜单:候选按当前工作区取(项目级 skill 随工作区变)
+  const slash = useSlashCommands(store.input, store.setInput, shell.currentWorkspace);
 
   // 后台任务(服务)抽屉:开关 + 角标计数(总数/运行中)
   const [showJobs, setShowJobs] = useState(false);
@@ -103,6 +106,7 @@ export default function App() {
           loadingMore={sessions.loadingOlder}
           earlierTurns={store.history.earlier_turns ?? 0}
           compact={shell.compactMode}
+          skillNames={slash.names}
           chatRef={shell.chatRef}
           onScroll={shell.onChatScroll}
           onResume={() => void control.resume()}
@@ -127,6 +131,7 @@ export default function App() {
           onRemoveImage={attachments.removeImage}
           onSend={() => void send()}
           onStop={() => void control.stop()}
+          slash={slash}
           tools={
             <SessionTools
               sessionId={store.sessionId}

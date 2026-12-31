@@ -128,6 +128,10 @@ SKILLS_NATIVE_ROOT = ".graphcode"  # graphcode 自己的:<scope>/.graphcode/skil
 SKILL_NAME_MAX = 64  # 规范:name 1-64 字符,小写字母/数字/连字符
 SKILL_DESCRIPTION_MAX = 1024  # 规范:description 1-1024 字符
 SKILL_FILE_MAX_BYTES = 1_000_000  # SKILL.md 超过 1MB 就不读了(正常一份几 KB)
+# 斜杠命令展开时,SKILL.md 正文最多塞多少字符进消息。正常一份 skill 几 KB;超过这个数
+# 多半是有人把整个文档库塞进了 SKILL.md,那会一轮就吃掉几万 token。截断时留一句
+# 「后面还有,自己去 read 那个文件」—— 正文里本来就写着它自己的路径。
+SKILL_BODY_MAX_CHARS = 30_000
 SKILLS_MAX_CHARS = 12_000  # 提示词里那段 skill 列表最多多少字符(超了截断并说明)。
 # 实测本机 14 个真 skill 未截断是 5970 字符(约 2000 token):说 4000 会把后一半 skill
 # 直接截掉。12K 字符 ≈ 4000 token,占 1M 窗口的 0.4%,留到 50 个 skill 也还够用。

@@ -1093,6 +1093,19 @@ body {
   background: var(--bg);
 }
 
+/* 用户消息开头的 `/skill-name`:标出这条消息激活了哪个技能(正文在后端展开,不显示) */
+.skill-chip {
+  display: inline-block;
+  margin-right: 4px;
+  padding: 0 6px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--accent);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.92em;
+  user-select: all;
+}
+
 /* 思考过程(思维链)折叠块 */
 .reasoning {
   border: 1px solid var(--border);
@@ -1763,12 +1776,91 @@ body {
 
 /* 输入区 */
 .composer {
+  position: relative; /* 斜杠命令菜单浮在它上方(见 .slash-menu),不把输入框顶下去 */
   display: flex;
   flex-direction: column;
   gap: 8px;
   padding: 10px 16px 12px;
   border-top: 1px solid var(--border);
   background: var(--bg);
+}
+
+/* 输入框上方的斜杠命令(技能)菜单:`bottom: 100%` 让它在输入框正上方浮着,
+   高度有限、内部滚动 —— 技能多的时候不该把聊天区挤没 */
+.slash-menu {
+  position: absolute;
+  left: 16px;
+  right: 16px;
+  bottom: 100%;
+  z-index: 5;
+  max-width: 620px;
+  max-height: 300px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 4px;
+  margin-bottom: 6px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: 0 6px 24px rgb(0 0 0 / 12%);
+}
+
+.slash-item {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  width: 100%;
+  padding: 6px 8px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.slash-item.active {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+
+.slash-name {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+/* 名字里命中查询串的那一段(不抢眼,只加一层底色) */
+.slash-name mark {
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+  color: inherit;
+  border-radius: 3px;
+}
+
+.slash-desc {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.slash-foot {
+  padding: 4px 8px;
+  margin-top: 2px;
+  border-top: 1px solid var(--border);
+  font-size: 11px;
+  color: color-mix(in srgb, var(--muted) 80%, transparent);
+}
+
+.slash-empty {
+  padding: 10px 8px;
+  font-size: 12px;
+  color: var(--muted);
 }
 
 /* 输入卡片:文本框 + 底部一行按钮,作为一个整体发亮(聚焦时描蓝边 + 一圈微光) */

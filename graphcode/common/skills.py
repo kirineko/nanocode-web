@@ -27,6 +27,11 @@ frontmatter 最流行的坏法是值里有冒号(`description: Use this skill wh
 缓存按 `(路径, mtime_ns, size)`:改完 SKILL.md 立刻生效,不用重启服务。一个 skill 都没有时
 **一个字都不加** —— 这段属于 system 提示词前缀,多一个字都会让整个会话的 DeepSeek 前缀
 缓存冷掉(跟 instructions.py 同一个纪律)。
+
+另一条入口是**斜杠命令**:用户打 `/web-research 帮我调研 …`,`expand_command()` 把这份
+SKILL.md 的正文展开进这一条消息(前端输入框里有 `/` 菜单,见 `api/routes_skills.py` 与
+`frontend/src/utils/slashCommands.ts`)。这条路上正文照样只出现一次、只进这一条消息 ——
+是用户明说要用的,就别再让模型多花一次 read 调用。
 """
 
 from __future__ import annotations
@@ -42,6 +47,7 @@ import yaml
 from graphcode import config
 from graphcode.common.runtime import workspace
 from graphcode.settings import (
+    SKILL_BODY_MAX_CHARS,
     SKILL_DESCRIPTION_MAX,
     SKILL_FILE,
     SKILL_FILE_MAX_BYTES,
@@ -63,6 +69,9 @@ _TOP_LEVEL = re.compile(r"^([A-Za-z0-9_-]+:[ \t]+)(.+)$")
 
 # 规范允许的 name:小写字母/数字/单个连字符(首尾不能是连字符,不能有 `--`)。
 _SPEC_NAME = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+
+# 消息开头的斜杠命令:`/name` + (可选)后面的正文。命令名不允许带空白,正文可以换行。
+_COMMAND = re.compile(r"\A\s*/(\S+)(?:\s+(.*))?\Z", re.DOTALL)
 
 
 @dataclass(frozen=True)
@@ -182,14 +191,17 @@ def _load_one(path: str, directory_name: str, source: str) -> Skill | None:
 
 
 # ---------------------------------------------------------------- 发现
-def candidate_sources() -> list[str]:
+def candidate_sources(workspace_dir: str | None = None) -> list[str]:
     """按优先级**从低到高**列出要扫描的 skills 目录(绝对路径)。
 
     用户级 < 项目级(项目里的更具体);同一级里标准目录 < graphcode 原生目录
     (原生意指「专门给这个客户端写的」,该它说话)。
+
+    workspace_dir 默认取运行期的 ContextVar(`runtime.workspace()`);接口层问「这个工作区
+    有什么 skill」时直接传路径 —— 请求线程里没有那个 ContextVar。
     """
     home = os.path.expanduser("~")
-    project = workspace()
+    project = workspace_dir or workspace()
     candidates = [
         os.path.join(home, SKILLS_STANDARD_ROOT, SKILLS_DIR),
         os.path.join(config.DATA_DIR, SKILLS_DIR),
@@ -236,17 +248,98 @@ def _discover(source: str) -> list[Skill]:
     return found
 
 
-def load_skills() -> list[Skill]:
+def load_skills(workspace_dir: str | None = None) -> list[Skill]:
     """扫描所有来源,返回去重后的 skill 列表(同名以优先级高的为准,按 name 排序)。
 
     按 name 排序是为了**输出稳定**:顺序一变,这段 system 提示词就变了,整个会话的
     DeepSeek 前缀缓存全冷掉。
     """
     by_name: dict[str, Skill] = {}
-    for source in candidate_sources():
+    for source in candidate_sources(workspace_dir):
         for skill in _discover(source):
             by_name[skill.name] = skill  # 来源按优先级从低到高扫,后来者覆盖
     return sorted(by_name.values(), key=lambda skill: skill.name)
+
+
+def find_skill(name: str, workspace_dir: str | None = None) -> Skill | None:
+    """按名字找 skill(找不到返回 None)。名字比较不分大小写、`_` 当 `-`。"""
+    wanted = _normalize(name)
+    for skill in load_skills(workspace_dir):
+        if _normalize(skill.name) == wanted:
+            return skill
+    return None
+
+
+def _normalize(name: str) -> str:
+    """比较用:小写、下划线当连字符(用户敲 `/web_research` 也应该命中 `web-research`)。"""
+    return name.strip().lower().replace("_", "-")
+
+
+# ---------------------------------------------------------------- 斜杠命令
+def skill_body(skill: Skill) -> str:
+    """SKILL.md 去掉 YAML frontmatter 的正文;读不了返回空串。
+
+    用户打 `/name` 时把这段展开进消息里 —— 他明说了要用这个 skill,就别再让模型多花
+    一次 read 工具调用(渐进披露是「不确定要不要用」时的省法,不是缺了它不行)。
+    """
+    try:
+        with open(skill.path, encoding="utf-8", errors="replace") as file:
+            text = file.read()
+    except OSError:
+        return ""
+    match = _FRONTMATTER.match(text)
+    body = (text[match.end() :] if match else text).strip()
+    if len(body) > SKILL_BODY_MAX_CHARS:
+        omitted = len(body) - SKILL_BODY_MAX_CHARS
+        body = (
+            body[:SKILL_BODY_MAX_CHARS].rstrip()
+            + f"\n\n... [SKILL.md truncated: {omitted} chars omitted, "
+            f"read the rest at {skill.path}]"
+        )
+    return body
+
+
+def split_command(text: str) -> tuple[str, str] | None:
+    """把消息开头的 `/name 其余` 拆成 (name, 其余);不以 `/` 开头返回 None。"""
+    match = _COMMAND.match(text)
+    if match is None:
+        return None
+    return match.group(1), (match.group(2) or "").strip()
+
+
+def expand_command(text: str, workspace_dir: str | None = None) -> tuple[str, Skill | None]:
+    """把用户消息开头的 `/skill-name` 展开成「skill 正文 + 用户剩下的话」。
+
+    返回 (给模型的内容, 命中的 skill 或 None);不是命令、或名字对不上任何 skill 时
+    原样返回 —— `不认识的 /xxx` 不能当命令(`/usr/bin/python 报错了` 是条普通消息)。
+    """
+    parts = split_command(text)
+    if parts is None:
+        return text, None
+    name, rest = parts
+    skill = find_skill(name, workspace_dir)
+    if skill is None:
+        return text, None
+    body = skill_body(skill)
+    if not body:
+        return text, None
+    block = f'<skill name="{skill.name}" path="{skill.path}">\n{body}\n</skill>'
+    return (f"{block}\n\n{rest}" if rest else block), skill
+
+
+def strip_command(text: str, workspace_dir: str | None = None) -> str:
+    """去掉开头的 `/skill-name`,留下用户真正想说的话(给会话标题用)。
+
+    只有命令没有正文时返回 skill 名;不是命令(或名字对不上)就返回原文。
+    """
+    parts = split_command(text)
+    if parts is None:
+        return text
+    name, rest = parts
+    skill = find_skill(name, workspace_dir)
+    if skill is None:
+        return text
+    return rest or skill.name
 
 
 # ---------------------------------------------------------------- 渲染
@@ -276,6 +369,9 @@ def skills_prompt() -> str:
         "1. When the task matches a skill's description, `read` its `SKILL.md` first.",
         "2. Follow the instructions in it. Relative paths inside a skill are relative to",
         "   the directory holding its `SKILL.md` (helper scripts, reference docs).",
+        "3. If the user's message starts with `/<name>`, its text is already in the message"
+        " inside a",
+        "   `<skill>` block — follow that directly, no need to read the file again.",
     ]
     text = "\n".join(lines)
     if len(text) > SKILLS_MAX_CHARS:

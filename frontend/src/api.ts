@@ -10,6 +10,7 @@ import type {
   SessionMeta,
   SessionStatus,
   SessionUsage,
+  SlashCommand,
 } from "./types";
 
 /** 后端流式事件(NDJSON,每行一个);与 graphcode/api/__init__.py 的协议对应 */
@@ -165,6 +166,16 @@ export async function chatStream(
     onEvent,
     signal,
   );
+}
+
+/** 输入框的幽灵补全:把已经打的草稿交给后端续写一段(失败一律当没有) */
+/** 当前工作区能用的 skill(输入框斜杠命令菜单的候选)。
+ *
+ *  失败一律当「没有技能」—— 菜单不弹就是了,不该让输入框报错。 */
+export async function fetchSkills(workspace: string): Promise<SlashCommand[]> {
+  const query = workspace ? `?workspace=${encodeURIComponent(workspace)}` : "";
+  const data = await getJson<{ skills?: SlashCommand[] }>(`/api/skills${query}`);
+  return data.skills ?? [];
 }
 
 /** 输入框的幽灵补全:把已经打的草稿交给后端续写一段(失败一律当没有) */

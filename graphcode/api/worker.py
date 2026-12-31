@@ -38,6 +38,7 @@ from graphcode.common.runtime import (
     set_stop_event,
     set_workspace,
 )
+from graphcode.common.skills import expand_command, strip_command
 from graphcode.common.text import message_text, user_content
 from graphcode.settings import AUTO_TITLE_JOIN_TIMEOUT, CANCELLED_TOOL_RESULT
 
@@ -185,13 +186,23 @@ def run_stream(
     elif compact_request is not None:
         input_state = {"compact_request": compact_request}
     elif user_message is not None:
-        # 用户消息可能带图片(content 是 content-block 数组);
-        # 自己给 id,流水按它去重(同一条消息不会因为重放写两遍)
-        human = HumanMessage(
-            content=user_content(user_message, images), id=uuid.uuid4().hex
+        # 用户消息可能带图片(content 是 content-block 数组);自己给 id,流水按它去重
+        #
+        # `/skill-name …` 开头的消息:把那份 SKILL.md 的正文展开进**给模型的内容**(见
+        # common/skills.py: expand_command)。**界面流水里记的仍是用户打的那行字** ——
+        # 否则历史回放一屏都是技能正文。两条消息共用同一个 id,按 id 去重不会多出一条。
+        message_id = uuid.uuid4().hex
+        expanded, skill = expand_command(user_message)
+        content = expanded if skill is not None else user_message
+        input_state = {
+            "messages": [
+                HumanMessage(content=user_content(content, images), id=message_id)
+            ]
+        }
+        log_messages(
+            session.session_id,
+            [HumanMessage(content=user_content(user_message, images), id=message_id)],
         )
-        input_state = {"messages": [human]}
-        log_messages(session.session_id, [human])
     else:
         input_state = None
 
@@ -259,6 +270,9 @@ def start_title_task(session: Session, events: queue.Queue, user_message: str | 
     message = (user_message or "").strip()
     if not session.auto_title or not message:
         return None
+    # `/skill-name 帮我…` 这种:标题取用户真正说的那句(跟 routes_chat 里 touch_session
+    # 写入的截断版保持一致,否则下面那行「标题还是截断版吗」的判断永远不成立)
+    message = strip_command(message)
     meta = storage.get_session(session.session_id)
     if meta is None:
         return None
