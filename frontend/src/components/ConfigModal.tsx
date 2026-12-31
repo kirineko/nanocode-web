@@ -1,31 +1,41 @@
-/** 配置弹窗:模型服务(provider)的选择与各自的 key / 地址 / 模型 + 界面辅助开关。
+/** 配置弹窗:左边一列导航(模型服务 / 搜索服务 + 两个 AI 辅助开关),右边是选中那项的表单。
  *
- *  为什么是弹窗:配置项从「一个 DeepSeek key」长成了「多家 provider 各一份设置」,
- *  边栏只有 260px 放不下;后面还要放 search provider 的设置。
+ *  为什么分「模型」和「搜索」两块:聊天模型用哪家,跟 web_search / web_fetch 打哪儿
+ *  是两件事 —— 模型切到本机 omlx,照样能用 DeepSeek 的搜索。以前搜索的 key 就是
+ *  DeepSeek 模型服务的 key,想单填一个都没地方填。
  *
- *  为什么这么素:上一版把每家的一句话说明、默认值提示、配置文件路径都铺在面板上,
- *  一屏全是灰字说明 —— 默认值已经在输入框的 placeholder 里了,配置路径属于排错信息,
- *  都去掉;只留「改哪儿、现在是什么状态」。
+ *  为什么从横排 tab 改成左栏导航:配置项从「一个 DeepSeek key」长成了两类服务好几家,
+ *  横排 tab 塞不下「模型 / 搜索」两级分组;左栏还能一眼看到每家配没配(圆点)。
  *
- *  模型:点「获取列表」→ GET /api/config/providers/{name}/models(就是各家的
- *  /v1/models)→ 下拉选一个。选项后面带它报的上下文窗口(本机 omlx 的 Qwen4-35B 只有
- *  128K,按 1M 算用量/自动压缩会一路超窗),选中时把那个窗口值一起存进 config。
- *  拉不到(服务没起/没 key)就退回手打模型名。
+ *  为什么这么素:说明、默认值提示、配置文件路径都去掉(默认值在 placeholder 里,
+ *  路径属于排错信息),只留「改哪儿、现在是什么状态」。
+ *
+ *  模型:打开时若这家有 key 就自动拉一次 /v1/models,拉到了变下拉(选项后面带它报的
+ *  上下文窗口 —— 本机 Qwen4-35B 只有 128K,按 1M 算用量/自动压缩会一路超窗),选中时
+ *  把窗口值一起存进 config;拉不到(服务没起)就退回手打模型名。
  *
  *  保存语义(与后端 routes_config 对应):
  *    - API Key:留空 = 不改(只改地址/模型不会把 key 弄丢);填了就先校验再存;
  *    - 接口地址 / 模型:总是随表单一起提交(空串 = 清掉,回落到默认值);
- *    - 「清除 Key」只清本地保存的,环境变量里的仍然生效。
+ *    - 「清除 Key」只清本地保存的,环境变量里的(以及搜索沿用的模型 key)都还在。
  */
 
 import { useEffect, useRef, useState } from "react";
+import type { RefObject } from "react";
 import {
   clearProviderKey,
+  clearSearchProviderKey,
   fetchProviderModels,
   saveProvider,
+  saveSearchProvider,
   setActiveProvider,
 } from "../api";
-import type { ConfigView, ModelOption, ProviderView } from "../types";
+import type {
+  ConfigView,
+  ModelOption,
+  ProviderView,
+  SearchProviderView,
+} from "../types";
 import { formatTokens } from "./ContextBar";
 
 type Props = {
@@ -42,6 +52,10 @@ type Props = {
 };
 
 type Notice = { kind: "ok" | "warn" | "err"; text: string };
+type KeyHint = { className: string; text: string; title?: string };
+
+/** 左栏选中的是哪一项(模型服务 / 搜索服务,按名字) */
+type Section = { kind: "model" | "search"; name: string };
 
 export function ConfigModal(props: Props) {
   const {
@@ -54,11 +68,25 @@ export function ConfigModal(props: Props) {
     onToggleAutoTitle,
   } = props;
 
-  // 当前在编辑哪一家:默认是生效中的那家
-  const [selected, setSelected] = useState(() => config?.provider ?? "");
-  const providers = config?.providers ?? [];
-  const provider =
-    providers.find((item) => item.name === selected) ?? providers[0] ?? null;
+  // 默认落在正在用的那家模型服务上(配置还没取到时名字是空串,下面按列表兜底)
+  const [section, setSection] = useState<Section>(() => ({
+    kind: "model",
+    name: config?.provider ?? "",
+  }));
+  const modelProviders = config?.providers ?? [];
+  const searchProviders = config?.search.providers ?? [];
+  const selectedModel =
+    section.kind === "model"
+      ? (modelProviders.find((item) => item.name === section.name) ??
+        modelProviders[0] ??
+        null)
+      : null;
+  const selectedSearch =
+    section.kind === "search"
+      ? (searchProviders.find((item) => item.name === section.name) ??
+        searchProviders[0] ??
+        null)
+      : null;
 
   // Esc 关闭(跟审批弹窗一致);输入法组合中用 isComposing 判
   useEffect(() => {
@@ -86,57 +114,86 @@ export function ConfigModal(props: Props) {
         </div>
 
         <div className="config-modal-body">
-          <div className="config-tabs" role="tablist">
-            {providers.map((item) => (
+          <nav className="config-nav">
+            <div className="config-nav-title">模型</div>
+            {modelProviders.map((item) => (
               <button
                 key={item.name}
                 role="tab"
-                aria-selected={item.name === provider?.name}
-                className={`config-tab ${item.name === provider?.name ? "active" : ""}`}
-                onClick={() => setSelected(item.name)}
+                aria-selected={selectedModel?.name === item.name}
+                className={`config-nav-item ${
+                  selectedModel?.name === item.name ? "active" : ""
+                }`}
+                onClick={() => setSection({ kind: "model", name: item.name })}
               >
-                <span className={`config-dot ${item.api_key_source}`} />
-                {item.label}
+                <span className={`config-nav-dot ${item.api_key_source}`} />
+                <span className="config-nav-name">{item.label}</span>
                 {item.name === config?.provider && (
                   <span className="config-tab-badge">使用中</span>
                 )}
               </button>
             ))}
-          </div>
 
-          {provider && (
-            // key:换一家就重置输入框(不然上一家的草稿会留在框里)
-            <ProviderForm
-              key={provider.name}
-              provider={provider}
-              active={provider.name === config?.provider}
-              onChange={onChange}
-            />
-          )}
+            <div className="config-nav-title">搜索</div>
+            {searchProviders.map((item) => (
+              <button
+                key={item.name}
+                role="tab"
+                aria-selected={selectedSearch?.name === item.name}
+                className={`config-nav-item ${
+                  selectedSearch?.name === item.name ? "active" : ""
+                }`}
+                onClick={() => setSection({ kind: "search", name: item.name })}
+              >
+                <span className={`config-nav-dot ${dotOf(item.api_key_source)}`} />
+                <span className="config-nav-name">{item.label}</span>
+              </button>
+            ))}
 
-          <div className="config-assist">
-            <label
-              className="config-check"
-              title="打字停顿后，用模型续写你接下来的话（灰字）。Tab / → 接受，Esc 忽略。"
-            >
-              <input
-                type="checkbox"
-                checked={suggestEnabled}
-                onChange={(e) => onToggleSuggest(e.target.checked)}
+            {/* 两个全局开关(输入框补全 / 自动命名标题):不挂在某家服务下面,常驻左栏底部 */}
+            <div className="config-assist">
+              <label
+                className="config-check"
+                title="打字停顿后，用模型续写你接下来的话（灰字）。Tab / → 接受，Esc 忽略。"
+              >
+                <input
+                  type="checkbox"
+                  checked={suggestEnabled}
+                  onChange={(e) => onToggleSuggest(e.target.checked)}
+                />
+                <span>输入框补全</span>
+              </label>
+              <label
+                className="config-check"
+                title="第一轮对话开始时让模型给会话起个短标题。"
+              >
+                <input
+                  type="checkbox"
+                  checked={autoTitleEnabled}
+                  onChange={(e) => onToggleAutoTitle(e.target.checked)}
+                />
+                <span>自动命名会话标题</span>
+              </label>
+            </div>
+          </nav>
+
+          <div className="config-pane">
+            {selectedModel && (
+              // key:换一家就重置输入框(不然上一家的草稿会留在框里)
+              <ProviderForm
+                key={`model:${selectedModel.name}`}
+                provider={selectedModel}
+                active={selectedModel.name === config?.provider}
+                onChange={onChange}
               />
-              <span>输入框补全</span>
-            </label>
-            <label
-              className="config-check"
-              title="第一轮对话开始时让模型给会话起个短标题。"
-            >
-              <input
-                type="checkbox"
-                checked={autoTitleEnabled}
-                onChange={(e) => onToggleAutoTitle(e.target.checked)}
+            )}
+            {selectedSearch && (
+              <SearchForm
+                key={`search:${selectedSearch.name}`}
+                provider={selectedSearch}
+                onChange={onChange}
               />
-              <span>自动命名会话标题</span>
-            </label>
+            )}
           </div>
         </div>
       </div>
@@ -144,7 +201,68 @@ export function ConfigModal(props: Props) {
   );
 }
 
-/** 一家 provider 的表单:API Key / 接口地址 / 模型(下拉)+ 保存 / 切换使用 / 清除 Key */
+/** 圆点颜色只有三档:配好了(绿)/ 没配(红);搜索的 `model`(沿用模型 key)也算配好了 */
+function dotOf(source: SearchProviderView["api_key_source"]): string {
+  return source === "saved" || source === "env" || source === "model" ? "saved" : "none";
+}
+
+/** API Key 那一格:密码框 + 眼睛 + 下面一行状态提示(模型/搜索两个表单共用) */
+function KeyField({
+  inputRef,
+  value,
+  onChange,
+  placeholder,
+  hint,
+  disabled,
+  onSubmit,
+}: {
+  inputRef?: RefObject<HTMLInputElement | null>;
+  value: string;
+  onChange: (value: string) => void;
+  placeholder: string;
+  hint: KeyHint;
+  disabled: boolean;
+  onSubmit: () => void;
+}) {
+  const [show, setShow] = useState(false);
+  return (
+    <label className="config-field">
+      <span>API Key</span>
+      <div className="config-key-input">
+        <input
+          ref={inputRef}
+          type={show ? "text" : "password"}
+          value={value}
+          placeholder={placeholder}
+          onChange={(e) => onChange(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+              e.preventDefault();
+              onSubmit();
+            }
+          }}
+          disabled={disabled}
+          spellCheck={false}
+          autoComplete="off"
+        />
+        <button
+          className="config-eye"
+          onClick={() => setShow((v) => !v)}
+          title={show ? "隐藏" : "显示"}
+          tabIndex={-1}
+          type="button"
+        >
+          {show ? "🙈" : "👁"}
+        </button>
+      </div>
+      <span className={`config-hint ${hint.className}`} title={hint.title}>
+        {hint.text}
+      </span>
+    </label>
+  );
+}
+
+/** 一家模型服务的表单:API Key / 接口地址 / 模型(下拉)+ 保存 / 切换使用 / 清除 Key */
 function ProviderForm({
   provider,
   active,
@@ -157,7 +275,6 @@ function ProviderForm({
   const [keyInput, setKeyInput] = useState("");
   const [baseInput, setBaseInput] = useState(provider.base_url);
   const [modelInput, setModelInput] = useState(provider.model);
-  const [showKey, setShowKey] = useState(false);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<Notice | null>(null);
   const keyRef = useRef<HTMLInputElement>(null);
@@ -263,7 +380,7 @@ function ProviderForm({
     });
 
   // API Key 状态(输入框下面那行):短,不写环境变量名(放 title 里)
-  const keyHint =
+  const keyHint: KeyHint =
     provider.api_key_source === "saved"
       ? { className: "saved", text: `已保存 ${provider.saved_key_hint}` }
       : provider.api_key_source === "env"
@@ -282,39 +399,15 @@ function ProviderForm({
 
   return (
     <div className="provider-form">
-      <label className="config-field">
-        <span>API Key</span>
-        <div className="config-key-input">
-          <input
-            ref={keyRef}
-            type={showKey ? "text" : "password"}
-            value={keyInput}
-            placeholder={provider.api_key_set ? "留空不修改" : "粘贴 API Key"}
-            onChange={(e) => setKeyInput(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.nativeEvent.isComposing) {
-                e.preventDefault();
-                void save();
-              }
-            }}
-            disabled={busy}
-            spellCheck={false}
-            autoComplete="off"
-          />
-          <button
-            className="config-eye"
-            onClick={() => setShowKey((v) => !v)}
-            title={showKey ? "隐藏" : "显示"}
-            tabIndex={-1}
-            type="button"
-          >
-            {showKey ? "🙈" : "👁"}
-          </button>
-        </div>
-        <span className={`config-hint ${keyHint.className}`} title={keyHint.title}>
-          {keyHint.text}
-        </span>
-      </label>
+      <KeyField
+        inputRef={keyRef}
+        value={keyInput}
+        onChange={setKeyInput}
+        placeholder={provider.api_key_set ? "留空不修改" : "粘贴 API Key"}
+        hint={keyHint}
+        disabled={busy}
+        onSubmit={() => void save()}
+      />
 
       <label className="config-field">
         <span>接口地址</span>
@@ -331,13 +424,13 @@ function ProviderForm({
 
       <div className="config-field">
         <span>模型</span>
-        {/* 下拉和「获取列表」并排:上一版把按钮塞进上面那行标题里,右边被边框挤掉了 */}
+        {/* 下拉和「获取列表」并排:按钮塞在标题行里会顶到右边框 */}
         <div className="config-model-row">
           {usingSelect ? (
             <select
               value={modelInput}
               disabled={busy}
-              title="从这一家的 /v1/models 拉来的模型;括号里是它报的上下文窗口"
+              title="从这一家的 /v1/models 拉来的模型;后面是它报的上下文窗口"
               onChange={(e) => {
                 const id = e.target.value;
                 setModelInput(id);
@@ -401,6 +494,130 @@ function ProviderForm({
             onClick={() => void clear()}
             disabled={busy}
             title="清除本地保存的 Key（环境变量里的不受影响）"
+          >
+            清除 Key
+          </button>
+        )}
+      </div>
+
+      {notice && <div className={`config-message ${notice.kind}`}>{notice.text}</div>}
+    </div>
+  );
+}
+
+/** 一个搜索服务的表单:API Key / 接口地址 + 保存 / 清除 Key(web_search / web_fetch 打它) */
+function SearchForm({
+  provider,
+  onChange,
+}: {
+  provider: SearchProviderView;
+  onChange: (config: ConfigView) => void;
+}) {
+  const [keyInput, setKeyInput] = useState("");
+  const [baseInput, setBaseInput] = useState(provider.base_url);
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState<Notice | null>(null);
+  const keyRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    keyRef.current?.focus();
+  }, []);
+
+  const run = async (fn: () => Promise<void>) => {
+    setBusy(true);
+    setNotice(null);
+    try {
+      await fn();
+    } catch (err) {
+      setNotice({ kind: "err", text: (err as Error).message });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const save = () =>
+    run(async () => {
+      const patch: { api_key?: string; base_url?: string } = {
+        base_url: baseInput.trim(),
+      };
+      const text = keyInput.trim();
+      if (text) patch.api_key = text;
+      const res = await saveSearchProvider(provider.name, patch);
+      if (!res.ok) {
+        setNotice({ kind: "err", text: res.error || "保存失败" });
+        return;
+      }
+      if (res.config) onChange(res.config);
+      setKeyInput("");
+      setNotice(
+        res.warning ? { kind: "warn", text: res.warning } : { kind: "ok", text: "已保存" },
+      );
+    });
+
+  const clear = () =>
+    run(async () => {
+      const res = await clearSearchProviderKey(provider.name);
+      if (res.config) onChange(res.config);
+      setNotice({ kind: "ok", text: "已清除本地保存的 Key" });
+    });
+
+  // 搜索 key 的第四档:没单独填,沿用同名模型服务的 key(拆配置之前的行为)
+  const keyHint: KeyHint =
+    provider.api_key_source === "saved"
+      ? { className: "saved", text: `已保存 ${provider.saved_key_hint}` }
+      : provider.api_key_source === "env"
+        ? {
+            className: "env",
+            text: `环境变量 ${provider.env_key_hint}`,
+            title: `来自环境变量 ${provider.env_key_name}`,
+          }
+        : provider.api_key_source === "model"
+          ? {
+              className: "env",
+              text: `沿用「${provider.model_label}」模型服务的 Key（${provider.model_key_hint}）`,
+              title: "没单填搜索 Key 时沿用同名模型服务的 Key；在这里填一个就会改用它",
+            }
+          : { className: "none", text: "未配置" };
+
+  return (
+    <div className="provider-form">
+      <KeyField
+        inputRef={keyRef}
+        value={keyInput}
+        onChange={setKeyInput}
+        placeholder={provider.api_key_set ? "留空不修改" : "粘贴 API Key"}
+        hint={keyHint}
+        disabled={busy}
+        onSubmit={() => void save()}
+      />
+
+      <label className="config-field">
+        <span>接口地址</span>
+        <input
+          type="text"
+          value={baseInput}
+          placeholder={provider.default_base}
+          onChange={(e) => setBaseInput(e.target.value)}
+          disabled={busy}
+          spellCheck={false}
+          autoComplete="off"
+        />
+      </label>
+
+      <div className="config-actions">
+        <button
+          className="config-btn primary"
+          onClick={() => void save()}
+          disabled={busy}
+        >
+          {busy ? "…" : "保存"}
+        </button>
+        {provider.saved_key_set && (
+          <button
+            className="config-link danger"
+            onClick={() => void clear()}
+            disabled={busy}
+            title="清除本地保存的 Key（环境变量里的、模型服务的都不受影响）"
           >
             清除 Key
           </button>

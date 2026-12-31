@@ -122,8 +122,6 @@ export type ProviderView = {
   /** 本地保存的 key 是否在 */
   saved_key_set: boolean;
   saved_key_hint: string;
-  /** 这一家有没有联网工具接口(现在只有 DeepSeek 有) */
-  web_tools: boolean;
 };
 
 /** /api/config/providers/{name}/models:模型列表里的一项 */
@@ -135,11 +133,36 @@ export type ModelOption = {
   type: string;
 };
 
-/** 配置概览(/api/config):当前 provider + 所有 provider 各一份(都脱敏) */
+/** 一个搜索服务(web_search / web_fetch 的后端)的配置概览(脱敏) */
+export type SearchProviderView = {
+  name: string;
+  label: string;
+  base_url: string;
+  default_base: string;
+  api_key_set: boolean;
+  /** `model` = 搜索没单独填 key,沿用同名模型服务的 key */
+  api_key_source: "saved" | "env" | "model" | "none";
+  api_key_hint: string;
+  /** 搜索服务自己的环境变量(如 DEEPSEEK_SEARCH_API_KEY) */
+  env_key_name: string;
+  env_key_set: boolean;
+  env_key_hint: string;
+  /** 本地保存的搜索 key */
+  saved_key_set: boolean;
+  saved_key_hint: string;
+  /** 同名模型服务的 key(兜底那一档,界面要说明「沿用谁的 key」) */
+  model_key_set: boolean;
+  model_key_hint: string;
+  model_label: string;
+};
+
+/** 配置概览(/api/config):模型服务 + 搜索服务(都脱敏) */
 export type ConfigView = {
-  /** 当前生效的 provider 名 */
+  /** 当前生效的模型服务名 */
   provider: string;
   providers: ProviderView[];
+  /** 搜索服务(目前只有 DeepSeek 一家) */
+  search: { provider: string; providers: SearchProviderView[] };
   config_path: string;
   /** 「当前生效的」扁平快照(顶栏的「缺少 API Key」等用) */
   model: string;

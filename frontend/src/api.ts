@@ -400,6 +400,28 @@ export async function fetchProviderModels(
   );
 }
 
+/** 保存某个搜索服务(web_search / web_fetch 的后端)的设置(给了 key 会先校验) */
+export async function saveSearchProvider(
+  name: string,
+  patch: { api_key?: string; base_url?: string },
+): Promise<{ ok: boolean; config?: ConfigView; error?: string; warning?: string }> {
+  return postJson<{ ok: boolean; config?: ConfigView; warning?: string }>(
+    `/api/config/search/${encodeURIComponent(name)}`,
+    patch,
+  );
+}
+
+/** 清除某个搜索服务本地保存的 API Key(环境变量里的、同名模型服务的都不受影响) */
+export async function clearSearchProviderKey(
+  name: string,
+): Promise<{ ok: boolean; config?: ConfigView; error?: string }> {
+  const res = await fetch(`/api/config/search/${encodeURIComponent(name)}/api-key`, {
+    method: "DELETE",
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+
 // ------------------------------------------------------------------ 后台任务(服务)
 
 /** 后台任务(服务)列表:sessionId 为空 = 列全部 */

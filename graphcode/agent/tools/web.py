@@ -1,4 +1,8 @@
-"""联网工具:web_search(搜索) 与 web_fetch(抓取单页),走 DeepSeek 工具 API。
+"""联网工具:web_search(搜索) 与 web_fetch(抓取单页),打的是**搜索服务**的工具 API。
+
+「搜索服务」是独立于模型服务的一份配置(见 config.json 的 search 段、providers.py 的
+SearchProvider):现在只有 DeepSeek(它的 `/v1/tools/search`、`/v1/tools/fetch`),
+所以聊天模型就算切到本机 omlx,联网工具照样能用 —— 只要搜索那边有 key。
 
 请求放在后台线程里执行,主线程轮询停止信号,这样用户点停止时能立刻返回,不用等整次
 HTTP 请求超时;408/429/5xx 按文档建议退避重试(接口只读,重试安全)。
@@ -23,9 +27,6 @@ from graphcode.settings import (
     WEB_RETRY_BACKOFF,
     WEB_TIMEOUT,
 )
-
-# 联网工具走哪一家的配置(key / 地址)。见 tool_api_post 的 docstring。
-WEB_PROVIDER = "deepseek"
 
 
 # ---------------------------------------------------------------- 工具 API 调用
@@ -58,20 +59,19 @@ def api_error_message(text: str) -> str:
 def tool_api_post(
     path: str, payload: dict[str, Any]
 ) -> tuple[dict[str, Any] | None, str | None]:
-    """POST 到 DeepSeek 工具 API,返回 (解析后的 JSON, 错误字符串)。
+    """POST 到搜索服务的工具 API,返回 (解析后的 JSON, 错误字符串)。
 
-    联网工具**固定走 deepseek 这一家的配置**(key / 地址):`/v1/tools/search`、
-    `/v1/tools/fetch` 目前只有 DeepSeek 官方有,跟聊天模型用哪家无关 —— 模型切到本地
-    服务时,只要配置里还有 DeepSeek 的 key,联网工具照样能用(以后接独立 search provider
-    再改这里)。
+    key / 地址取自**搜索配置**(config.search_api_key / search_base_url),跟聊天模型
+    用哪家无关:模型切到本地服务时,只要搜索那边有 key,联网工具照样能用。
     """
-    api_key = config.api_key(WEB_PROVIDER)
+    api_key = config.search_api_key()
     if not api_key:
         return None, (
-            "error: web tools need a DeepSeek API key (currently only DeepSeek provides "
-            "the search/fetch API). Add one under「配置」→ DeepSeek."
+            "error: web tools need a DeepSeek Search API key. Add one under"
+            "「配置」→「搜索」 (or set DEEPSEEK_SEARCH_API_KEY) — a DeepSeek model key"
+            " also works."
         )
-    url = f"{config.base_url(WEB_PROVIDER)}{path}"
+    url = f"{config.search_base_url()}{path}"
     # 出站请求统一带 User-Agent(见 settings.USER_AGENT);不写就是 python-httpx/…
     headers = {
         "Authorization": f"Bearer {api_key}",

@@ -101,3 +101,13 @@ class ProviderPatchRequest(BaseModel):
     base_url: str | None = Field(default=None, max_length=500)
     model: str | None = Field(default=None, max_length=200)
     context_window: int | None = Field(default=None, ge=0, le=100_000_000)
+
+
+class SearchPatchRequest(BaseModel):
+    """保存某个搜索服务的字段:给的才改(api_key 空串 = 清除保存值)。
+
+    搜索服务只有 key 与地址两项 —— 没有模型名,也没有上下文窗口。
+    """
+
+    api_key: str | None = Field(default=None, max_length=400)
+    base_url: str | None = Field(default=None, max_length=500)
