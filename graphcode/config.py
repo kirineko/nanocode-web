@@ -425,10 +425,9 @@ def fetch_models(
 ) -> tuple[list[dict], str]:
     """拉某家的模型列表(`GET {base}/v1/models`),返回 (列表, 错误说明)。
 
-    每项 `{"id", "context_window", "type"}`。窗口字段三家叫法不同 —— DeepSeek 是
-    `context_window`,omlx / vLLM 是 `max_model_len`,Kimi Code 是 `context_length`
-    (另有 `limit.context` 同一个数),这里统一成 context_window(拿不到就 0,前端显示
-    成「窗口未知」)。错误说明为空串表示成功。
+    每项 `{"id", "context_window", "type"}`。上下文窗口各家叫法不同
+    (`context_window` / `max_model_len` / `context_length`),这里统一成 context_window
+    (拿不到就 0,前端显示成「窗口未知」)。错误说明为空串表示成功。
 
     base 可以覆盖(用户在输入框里刚改了地址还没保存,下拉也得按新地址拉);
     key 用这家的生效值(本地保存 > 环境变量),没有就不带 Authorization 头。
