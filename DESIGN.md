@@ -285,7 +285,7 @@ checkpoint 互不相干,同一个进程里可以同时跑。实测 3 个会话�
 | 表 | 用途 |
 |---|---|
 | `checkpoints` / `writes` / `blobs` | `SqliteSaver` 管理,保存每步 Agent 状态与中断点 |
-| `sessions` | 会话列表:`session_id / title / created_at / updated_at / status / approval_required / reasoning_effort / workspace` |
+| `sessions` | 会话列表:`session_id / title / created_at / updated_at / status / approval_required / reasoning_effort / workspace / provider` |
 | `messages` | **界面历史流水**:`session_id / seq / key / kind / payload / created_at`,只追加不删除(见下节) |
 | `session_usage` | **会话级用量累计**:`session_id / calls / input_tokens / cache_hit_tokens / output_tokens / updated_at`,一行一个会话,给界面的缓存命中率用(见「DeepSeek 前缀缓存」) |
 
@@ -294,6 +294,7 @@ checkpoint 互不相干,同一个进程里可以同时跑。实测 3 个会话�
 - `approval_required` 为会话级人工审批开关(0=关闭,1=开启;老库启动时自动 `ALTER TABLE` 补列,默认 0)
 - `reasoning_effort` 为会话级思考强度(`none` / `low` / `high` / `max`,默认 `high`,同样自动补列)
 - `workspace` 为会话级工作区(绝对路径,空串 = 默认工作区;同样自动补列)
+- `provider` 为会话绑定的模型服务(provider 名;空串 = 还没绑,按全局默认那家解析;同样自动补列)
 - 重启 uvicorn 后历史、会话列表、待恢复的中断点都还在
 
 ### 界面历史流水(为什么聊天记录不会越聊越短)
@@ -419,15 +420,16 @@ worker 还要从它读出 reasoning 写进**界面历史流水**)。为什么放
 | 接口 | 说明 |
 |---|---|
 | `GET /api/sessions` | 会话列表,按最近活动时间倒序 |
-| `GET /api/sessions/{id}` | 会话元数据 + **一页**对话历史(`turns` / `history`,支持 `limit` / `before_seq` / `from_seq`) + `context`(占用)/`summary`(摘要)/`compaction`(最近一次压缩)/`pending_approval`(待审批的工具调用)/`approval_required`(人工审批开关)/`reasoning_effort`(思考强度) |
+| `GET /api/sessions/{id}` | 会话元数据 + **一页**对话历史(`turns` / `history`,支持 `limit` / `before_seq` / `from_seq`) + `context`(占用)/`summary`(摘要)/`compaction`(最近一次压缩)/`pending_approval`(待审批的工具调用)/`approval_required`(人工审批开关)/`reasoning_effort`(思考强度)/`provider`(会话绑定的模型服务;没绑过报全局默认那家) |
 | `GET /api/sessions/{id}/history` | 历史分页(「加载更早的消息」),只查流水不读 checkpoint |
 | `GET /api/sessions/{id}/status?after_seq=N` | 轻量轮询:会话状态 + `seq > N` 的新消息(增量),不重传整个历史 |
 | `POST /api/approval-mode` | 切换会话的人工审批开关(`{"session_id","enabled"}`),立即生效(本轮也生效) |
 | `POST /api/reasoning-effort` | 切换会话的思考强度(`{"session_id","effort"}`,取值 `none`/`low`/`high`/`max`),下一轮生效 |
 | `POST /api/workspace` | 切换会话的工作区(`{"session_id","workspace"}`,空串 = 默认工作区),下一轮生效 |
+| `POST /api/provider` | 切换**会话绑定**的模型服务(`{"session_id","provider"}`),下一轮生效;响应带回按新 provider 重算的 `context`(窗口变了)与 `model` |
 | `GET /api/fs/dirs?path=` | 列出某目录下的子目录(给前端的「选择工作区」用),返回 `path` / `parent` / `dirs` |
 | `DELETE /api/sessions/{id}` | 删除会话,同时清掉其 checkpoint 状态与界面历史流水(运行中会先取消并等待 worker 收尾,避免记录复活) |
-| `POST /api/suggest` | 输入框的幽灵补全(`{"session_id","draft"}` → `{"suggestion"}`;失败/超时/太短一律返回空串) |
+| `POST /api/suggest` | 输入框的幽灵补全(`{"session_id","draft"}` → `{"suggestion"}`;失败/超时/太短一律返回空串);`provider` 可空(草稿会话还没建库,不带就按会话绑定的那家) |
 
 ## 工作区
 
@@ -745,7 +747,13 @@ DeepSeek 的缓存按前缀匹配(见「DeepSeek 前缀缓存」),这样连打�
 
 顶栏只放「看一眼就知道状态」的东西:`graphcode` 品牌、缺 Key 警告、上下文占用条 + 缓存灯、
 「▶ 服务」、界面模式(`精简 / 详细`)。**会话级设置搬到输入区工具条**了(输入框下方那一行,
-`frontend/src/components/SessionTools.tsx`):人工审批开关、思考强度下拉、`📝 摘要`、`🗜 压缩上下文`。
+`frontend/src/components/SessionTools.tsx`):人工审批开关、**模型服务下拉**(这条会话用
+哪家,见「会话绑定的模型服务」)、思考强度下拉、`📝 摘要`、`🗜 压缩上下文`。
+
+「缺 Key 警告」看的是**这条会话要用的那家**(`App.tsx` 里按 `store.provider || 全局默认`
+找到那家的 `ProviderView`,再看它的 `api_key_set`),title 里写明是哪家 —— 以前看全局默认
+那家,会话绑到别家时提示是错的。侧栏底部「配置」入口的圆点同理(交给 `ConfigToggle`
+的 `provider` prop)。
 
 为什么搬:这些控件原来都在顶栏右侧,窄窗口下整行放不下,`.header-title` 会被压成 0 宽而里面的
 品牌 logo 溢出、**压在按钮上**。搬走之后顶栏常驻只有 5 项,900px 宽也不重叠(`.header-title`
@@ -929,11 +937,46 @@ DeepSeek 的**上下文硬盘缓存**对所有请求默认开启,规则和 Anthr
 配置分两类,**各存各的**:
 
 - **模型服务(provider)** —— 聊天用哪家:一家一份设置(API Key / 接口地址 / 模型名 /
-  上下文窗口),另记「当前用哪家」。`agent/llm.py` 按它构造模型客户端。
+  上下文窗口),另记「**新会话默认**用哪家」。**具体到每条会话用哪家是会话自己绑的**
+  (见下「会话绑定的模型服务」),`agent/llm.py` 按当前会话绑定的那家构造模型客户端。
 - **搜索服务(search provider)** —— web_search / web_fetch 打哪儿(见下面「搜索服务」
   一节)。
 
 两张表都在 `providers.py`,`config.py` 负责存与取。
+
+### 会话绑定的模型服务(全局默认只是「新会话的默认值」)
+
+以前「用哪家 provider」是**全局一个**开关,改一次全部会话一起变 —— 想「这条会话用本地
+小模型省钱、那条用 Kimi 写长代码」做不到;上下文窗口(以及按它算的用量条 / 自动压缩阈值)
+也只能全局跟着那一家。现在拆成两层:
+
+- **全局默认**(`config.json` 的 `provider`,配置面板里「设为新会话默认」):新会话照它建;
+- **会话绑定**(`sessions.provider` 列):每条会话自己一家。在输入区工具条的「模型」下拉里
+  切(会话级、下一轮生效,草稿会话随首条 `/api/chat` 的 `provider` 字段一起送上去),
+  也可以 `/api/chat` 直接带 `provider` 新建;`POST /api/provider` 单独切。
+
+**怎么让「会话自己的 provider」生效**(关键实现,免得以后再被全局状态绕进去):
+`common/runtime.py` 多了一个 `_provider` ContextVar,worker 每次运行开始时按
+`session.provider` 设上(`set_provider`),`config.py` 里所有「不带名字」的取值
+(`api_key()` / `base_url()` / `model_name()` / `context_window()`)都走 `_name()`:
+**显式给的 > 本次运行绑定的 > 全局默认**。这样同一个进程里两条会话可以同时跑、各用各的
+模型与窗口,互不干扰(ContextVar 按线程隔离,和停止信号 / 审批开关那套一样)。
+不在 worker 线程里的读(快照算上下文窗口、`/api/suggest` 的补全、meta 事件里的模型名、
+自动起标题那个另起的线程)用 `config.bound_provider(name)` 现绑一下。
+`agent/llm.py` 的客户端缓存清理也跟着改了:只清**同一家**换过 key 的旧实例(以前是
+「provider 不是当前那家或 key 不一样就清」,多会话并行时会把别家正在用的客户端清掉)。
+
+**换家以后相关配置跟着切**:模型名、上下文窗口、自动压缩阈值(`context_window() *
+AUTO_COMPACT_RATIO`)、`split_history` 的保留段预算(`keep_tokens = min(KEEP_RECENT_TOKENS,
+窗口 × 0.25)`)全部按新那家重算;`POST /api/provider` 与 `/api/chat` 都会把按新 provider
+算好的上下文占用带回来,前端立刻刷新用量条(实测:切成 `local` 后用量条从
+`6.1K / 1.00M` 变成 `6.1K / 128K`,百分比 0.6% → 4.7%)。思考强度仍是会话自己那份
+(`sessions.reasoning_effort`),三家都认 `none/low/high/max`,不随 provider 重置。
+
+**`meta` 事件多带一个 `provider`**(实际用的是哪家):没选过 provider 的会话(老会话 / 刚从
+「新会话」点出来的)桶里是空串,前端按它对齐显示;发起 `/api/chat` 时如果会话还没绑过,
+后端就把它定在当时的全局默认上并落库 —— 之后改全局默认不会把这条会话带走。「缺少 API Key」
+的红色提示和侧栏「配置」入口的圆点也都改成看**这条会话要用的那家**(不是全局默认那家)。
 
 | 模型 provider | label | 接口地址(默认) | 模型(默认) | 上下文窗口(兜底) |
 |---|---|---|---|---|
@@ -1060,7 +1103,7 @@ Kimi Code 是 `context_length`(另有同值的 `limit.context`),统一成 `conte
 omlx 里 Qwen4-35B 报的 `max_model_len` 只有 **128000**,`export` 只有 **32768**;按 1M 算
 自动压缩阈值(40%)会拖到 400K,早就「context length exceeded」了。现在 `config.context_window()`
 = **选模型时存下的值 > provider 兜底值**(`Provider.default_context_window`:deepseek 1M,
-local 128K,kimi 1048576),三处跟着它走:
+local 128K,kimi 1048576);**按会话绑定的那家算**(见「会话绑定的模型服务」),三处跟着它走:
 
 - 用量条:`context_usage()` 的 `window` / `percent`(顶栏显示成 `5.9K / 128K`);
 - 自动压缩:`needs_compaction` 的阈值 `context_window() * AUTO_COMPACT_RATIO`;
@@ -1073,29 +1116,35 @@ local 128K,kimi 1048576),三处跟着它走:
 回落兜底值。
 
 **配置弹窗**(`ConfigModal.tsx`):侧栏底部只有一行入口(⚙ 配置 · 状态圆点 ·
-已配置/环境变量/未配置),点它打开弹窗(560px 宽)。**左边一列导航,右边是选中那项的
-表单**(从横排 tab 改成左栏:模型 / 搜索两类服务得好几项,横排放不下两级分组;左栏还能
-一眼看到每家配没配):
+已配置/环境变量/未配置),点它打开弹窗(560px 宽)。**这里是全局设置**(每家服务一份 +
+「新会话默认」用哪家);某个会话实际用哪家在**输入区工具条**切(会话级,见「会话绑定的
+模型服务」)。**左边一列导航,右边是选中那项的表单**(从横排 tab 改成左栏:模型 / 搜索
+两类服务得好几项,横排放不下两级分组;左栏还能一眼看到每家配没配):
 
 ```
-模型            │  (选中那项的表单)
- ● DeepSeek 使用中│
- ● 本地模型      │
- ● Kimi Code     │
-搜索            │
- ● DeepSeek Search│
-────────────────│
-☑ 输入框补全     │
-☑ 自动命名会话标题│
+模型              │  Kimi Code  [新会话默认]          ← 右栏抬头:名字 + 角标 + 一句话说明
+ ● DeepSeek 默认  │  Kimi Code 会员订阅（OpenAI 兼容）
+ ● 本地模型        │  ─────────────────────────────
+ ● Kimi Code       │  API Key / 接口地址 / 模型 …
+搜索              │
+ ● DeepSeek Search │
+──────────────────│
+☑ 输入框补全       │
+☑ 自动命名会话标题  │
 ```
 
+左栏每一项的 `title` 是它的说明(`Provider.hint`,一句「谁家什么形态」),右栏抬头把那句
+说明和「新会话默认」角标一起显示 —— 左栏只有名字的宽度,放不下整句。
 模型服务的表单:**API Key**(密码框 + 👁,下面一行短状态:`已保存 sk-…bfzK` /
 `环境变量 sk-…d250`(环境变量名在 title 里)/ `未配置`)、**接口地址**、**模型**、
-按钮。模型那一格:打开时若这家有 key 就自动拉一次列表(`GET .../models`,约一次请求),
-拉到了就变成下拉(选项形如 `Qwen4-35B-A3B-UD-Q4_K_XL · 128K`),拉不到(服务没起/没 key)
-退回手打模型名;下拉右边并排一个「↻ / 获取列表」小按钮手动再拉(上一版把它塞在标题行
-里、顶到右边框,看着挤;下拉本身也用自绘箭头 + 右留 26px,别让原生箭头贴边)。
-按钮:**保存** / **切换使用**(不是当前那家才有) / **清除 Key**(有本地保存的 key 才有)。
+按钮,最后一行 `config-meta` 汇总「生效模型 + 上下文窗口」(按已保存的值算,给个
+「保存才变」的 title)。模型那一格:打开时若这家有 key 就自动拉一次列表
+(`GET .../models`,约一次请求),拉到了就变成下拉(选项形如
+`Qwen4-35B-A3B-UD-Q4_K_XL · 128K`),拉不到(服务没起/没 key)退回手打模型名;下拉右边
+并排一个「↻ / 获取列表」小按钮手动再拉(上一版把它塞在标题行里、顶到右边框,看着挤;
+下拉本身也用自绘箭头 + 右留 26px,别让原生箭头贴边)。
+按钮:**保存** / **设为新会话默认**(不是当前全局默认那家才有) / **清除 Key**(有本地
+保存的 key 才有)。
 
 搜索服务的表单:一个 **☑ 启用联网（DeepSeek Search）** 勾选框(立即生效,不用点保存) +
 API Key(就是 DeepSeek 那一份,状态行写着 `已保存 sk-…d250 · 与「DeepSeek」模型服务共用`)
