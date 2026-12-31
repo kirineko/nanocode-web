@@ -2234,6 +2234,42 @@ body {
   padding: 0 3px;
 }
 
+/* 警告块的标题:比正文重一点,让「为什么弹这个框」一眼可见 */
+.approval-warning-title {
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+
+/* 「目标 / 工作区」两行路径:左边标签固定宽度,右边路径可换行(长路径不能撑破弹窗) */
+.approval-paths {
+  margin: 0 0 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.approval-paths > div {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.approval-paths dt {
+  flex: 0 0 auto;
+  color: var(--muted);
+}
+
+.approval-paths dd {
+  margin: 0;
+  min-width: 0;
+  word-break: break-all;
+}
+
+.approval-warning-note {
+  color: inherit;
+  opacity: 0.92;
+}
+
 /* 未知工具(job_start 等)的参数列表:键在上面一行,值在下面 */
 .approval-args {
   margin: 0;

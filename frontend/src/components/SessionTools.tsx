@@ -35,7 +35,7 @@ export function SessionTools(props: Props) {
         disabled={props.approvalPending}
         hint={
           props.approvalPending
-            ? "请先批准或拒绝等待中的工具调用"
+            ? "请先处理掉正在等待确认的操作"
             : props.sessionId
               ? undefined
               : "发送第一条消息时会带上当前开关状态"

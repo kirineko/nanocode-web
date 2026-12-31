@@ -68,7 +68,7 @@ def tool_node(state: dict):
     # LangGraph 按调用顺序把 resume 值配给 interrupt(),不会重复弹窗。
     # 注意:如果 checkpoint 里已经有待审批的挂起,恢复运行必须保持闸门成立——
     # 所以审查开关有待审批时不许关(api/routes_sessions.py)、也不能改工作区(判定依赖它)。
-    gate = approval_request(name, tool_call["args"])
+    gate = approval_request(name, tool_call["args"], str(tool_call.get("id") or ""))
     if gate is not None:
         decision = interrupt(
             {

@@ -77,10 +77,13 @@ function Value(props: { value: string; className?: string; prefix?: string }) {
 /** 人工审批弹窗：bash / write / edit / delete / job_start 必须批准后才能执行 */
 export function ApprovalModal({
   request,
+  workspace,
   busy,
   onDecide,
 }: {
   request: ApprovalRequest;
+  /** 当前会话的工作区(用来告诉用户「在工作区之外」是相对哪儿说的) */
+  workspace?: string;
   busy: boolean;
   onDecide: (approved: boolean) => void;
 }) {
@@ -90,37 +93,55 @@ export function ApprovalModal({
   const missing = missingArgs(request.name, args);
   const given = Object.keys(args);
   const outside = request.rule === "path";
+  const target = request.target || path;
 
   return (
     <div className="approval-mask">
       <div className="approval-modal" role="dialog" aria-modal="true">
         <div className="approval-header">
           <span className="approval-icon">{icon}</span>
-          <span className="approval-title">需要人工审批</span>
+          <span className="approval-title">确认操作</span>
           <span className="approval-tool">{request.name}</span>
           <span className="approval-id" title={`tool_call_id: ${request.id}`}>
-            {request.id}
+            {request.id.length > 8 ? `#${request.id.slice(0, 8)}` : `#${request.id}`}
           </span>
         </div>
 
         <div className="approval-body">
           {outside && (
             <div className="approval-warning">
-              目标在工作区之外（不受本次会话的工作目录约束）：
-              <code>{request.target || path || "（未知路径）"}</code>
-              <br />
-              这条是路径级守卫,与会话的「人工审批」开关无关 —— 写工作区外的文件始终要你点头。
+              <div className="approval-warning-title">这次操作的目标在工作区之外</div>
+              <dl className="approval-paths">
+                <div>
+                  <dt>目标</dt>
+                  <dd>
+                    <code>{target || "（未知路径）"}</code>
+                  </dd>
+                </div>
+                {workspace && (
+                  <div>
+                    <dt>工作区</dt>
+                    <dd>
+                      <code>{workspace}</code>
+                    </dd>
+                  </div>
+                )}
+              </dl>
+              <div className="approval-warning-note">
+                工作区之外的文件改动不受「人工审批」开关控制：即使开关关着，也要每次确认。
+              </div>
             </div>
           )}
           {missing.length > 0 && (
             <div className="approval-warning">
-              这次调用的参数对不上工具要求:缺少 <code>{missing.join("、")}</code>
+              <div className="approval-warning-title">这次调用的参数不完整</div>
+              缺少 <code>{missing.join("、")}</code>
               {given.length > 0 && (
                 <>
-                  （模型给的是 <code>{given.join("、")}</code>）
+                  （模型提供的是 <code>{given.join("、")}</code>）
                 </>
               )}
-              ，批准后工具会直接报错。
+              。照这样执行的话工具会直接报错。
             </div>
           )}
 
@@ -144,7 +165,7 @@ export function ApprovalModal({
             <>
               <div className="approval-path">{path || "（未指定路径）"}</div>
               <div className="approval-note">
-                删除后无法恢复（目录会连同里面的内容一起删除）
+                删除后无法恢复；如果目标是目录，目录里的内容会一起删掉。
               </div>
             </>
           ) : (
@@ -155,7 +176,7 @@ export function ApprovalModal({
 
         <div className="approval-footer">
           <span className="approval-hint">
-            未批准前该工具不会执行（批准后仍可点「停止」中断）
+            确认前不会执行；拒绝后模型会收到这条结果并换一种做法。
           </span>
           <button
             className="approval-btn reject"
@@ -169,7 +190,7 @@ export function ApprovalModal({
             onClick={() => onDecide(true)}
             disabled={busy}
           >
-            批准执行
+            允许执行
           </button>
         </div>
       </div>

@@ -76,6 +76,39 @@ def is_approval_required() -> bool:
     return True if switch is None else switch.enabled
 
 
+# 「这一次工具调用必须继续走审批闸门」(见下面 set_forced_approval)。
+_forced_approval: contextvars.ContextVar[dict | None] = contextvars.ContextVar(
+    "graphcode_forced_approval", default=None
+)
+
+
+def set_forced_approval(request: dict | None):
+    """标记一个**已经在等审批**的工具调用:恢复运行时它必须重新命中闸门。
+
+    为什么需要它:恢复待审批的挂起时,LangGraph 会从 `interrupt()` 处重跑整个 tool_node,
+    `interrupt()` 要被再调用一次才能把 resume 值消费掉。以前的做法是「有挂起就把审批开关
+    整个强制打开」,结果**这条会话后面所有工具调用都被拦**(用户明明关着开关,批完一次
+    之后 bash/write 全都要再批)。现在只认这一个 tool_call_id:别的调用照会话开关来。
+
+    request 是挂在 checkpoint 里的那条审批请求(`{"id", "name", "rule", "target", ...}`),
+    记下 rule/target 是为了恢复时把同一个闸门原样再判一次(rule=path 的情况判据本来
+    就能重算出来,但工作区中途变了的话只有它还记得当初为什么拦)。
+    """
+    return _forced_approval.set(request)
+
+
+def reset_forced_approval(token) -> None:
+    _forced_approval.reset(token)
+
+
+def forced_approval(tool_call_id: str) -> dict | None:
+    """这个 tool_call_id 是不是那条正在等审批的调用;是 → 返回它当初的审批请求。"""
+    request = _forced_approval.get()
+    if not request or not tool_call_id:
+        return None
+    return request if str(request.get("id") or "") == tool_call_id else None
+
+
 # ------------------------------------------------------------- 思考强度
 def set_reasoning_effort(effort: str | None):
     """设置本次运行的思考强度;不认识的值按默认处理。"""

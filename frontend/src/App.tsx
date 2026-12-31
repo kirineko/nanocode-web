@@ -154,6 +154,7 @@ export default function App() {
       {store.approval && (
         <ApprovalModal
           request={store.approval}
+          workspace={shell.currentWorkspace}
           busy={store.streaming}
           onDecide={(approved) => void control.decide(approved)}
         />

@@ -55,7 +55,8 @@ def describe_approval(request: dict) -> str:
         # 路径级守卫(不看会话开关):说不清为什么拦,用户只能盲点
         body = (
             f"⚠ 目标在工作区之外: {request.get('target', '')}\n"
-            f"  (当前工作区 {workspace()})\n"
+            f"  (当前工作区: {workspace()})\n"
+            f"  (工作区之外的写操作不受「人工审批」开关控制,每次都要确认)\n"
             f"{body}"
         )
     return body
@@ -63,10 +64,10 @@ def describe_approval(request: dict) -> str:
 
 def ask_approval(request: dict) -> str:
     """命令行下询问是否批准;返回 approve / reject。"""
-    print(f"\n⏺ 需要人工审批: {request.get('name')}")
+    print(f"\n⏺ 需要确认: {request.get('name')}")
     print(f"  {describe_approval(request)}")
     try:
-        answer = input("  批准执行? [y/N] ").strip().lower()
+        answer = input("  允许执行? [y/N] ").strip().lower()
     except (KeyboardInterrupt, EOFError):
         return "reject"
     return "approve" if answer in ("y", "yes") else "reject"

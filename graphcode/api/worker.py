@@ -28,12 +28,13 @@ from graphcode.api.snapshot import (
     pending_approval,
 )
 from graphcode.common.runtime import (
-    ApprovalSwitch,
     reset_approval_switch,
+    reset_forced_approval,
     reset_reasoning_effort,
     reset_stop_event,
     reset_workspace,
     set_approval_switch,
+    set_forced_approval,
     set_reasoning_effort,
     set_stop_event,
     set_workspace,
@@ -320,13 +321,15 @@ def agent_worker(
     已有待审批的挂起,则本次运行强制开启闸门——否则那个 resume 值没有 interrupt() 去
     消费,用户的「拒绝」会被悄悄丢弃。
     """
+    # 审批开关始终是会话自己那个(运行中途翻转本轮即生效)。
+    # 只有「这次是来恢复一条正在等审批的挂起」时,才把**那一条**工具调用标成必须过闸门
+    # (`forced_approval`):恢复时 LangGraph 要重跑整个 tool_node、闸门得再成立一次才能
+    # 消费 resume 值。以前这里是「有挂起就把开关整个强制打开」——批完一次之后这条会话
+    # 所有工具调用都要审批,用户明明关着开关也逃不掉。
     tokens = [
         set_stop_event(session.stop_event),
-        set_approval_switch(
-            ApprovalSwitch(True)
-            if pending_approval(session.session_id) is not None
-            else session.approval_switch
-        ),
+        set_approval_switch(session.approval_switch),
+        set_forced_approval(pending_approval(session.session_id)),
         set_reasoning_effort(session.reasoning_effort),
         set_workspace(session.workspace),
         # job_start 产生的后台任务记在这个会话名下(抽屉按会话过滤)
@@ -368,9 +371,10 @@ def agent_worker(
         except Exception:
             pass  # 清理只是省空间,不能因此把后面的收尾(尤其是 done 事件)一起带走
         reset_approval_switch(tokens[1])
-        reset_reasoning_effort(tokens[2])
-        reset_workspace(tokens[3])
-        jobs.reset_session(tokens[4])
+        reset_forced_approval(tokens[2])
+        reset_reasoning_effort(tokens[3])
+        reset_workspace(tokens[4])
+        jobs.reset_session(tokens[5])
         # 命名线程通常在答案还没吐完时就结束了;这里等一会儿,让 title 事件排在 done 前,
         # 也让「流结束后前端刷新会话列表」能拿到新标题(超时就先收尾,标题下次刷新再出现)
         if title_thread is not None:

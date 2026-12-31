@@ -210,7 +210,7 @@ export function useChatRun(
     if ((!message && attached.length === 0) || slice.streaming || slice.remoteRunning) return;
     if (slice.approval) {
       // 有待审批的工具调用:继续发消息会让挂起的审批失效,先确认
-      if (!window.confirm("有工具调用等待人工审批，放弃它并发送新消息？")) return;
+      if (!window.confirm("有操作在等待你确认，放弃这次操作并发送新消息？")) return;
       slice.setApproval(null);
     } else if (slice.canResume && !window.confirm("仍有未完成的中断点，放弃它并发送新消息？")) {
       return;
