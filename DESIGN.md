@@ -958,6 +958,21 @@ DeepSeek API Key 有两种来源,**本地保存的优先,其次环境变量**:
 顶栏不再显示模型名(原来那个 `deepseek-flash` 徽标),只在缺 key 时显示上述警告按钮;
 模型名仍可通过 `GET /api/health` 取到。
 
+### 出站请求的 User-Agent
+
+所有出站 HTTP 统一带 `settings.USER_AGENT` = `graphcode/<版本>`(版本取安装元数据
+`importlib.metadata`,源码直接跑时是 `graphcode/dev`)。三个出口:
+
+- **模型客户端**(`agent/llm.py`):`init_chat_model(..., default_headers={"User-Agent": ...})`
+  —— openai SDK 默认发 `OpenAI/Python 3.x`,我们把它覆盖掉;
+- **联网工具**(`agent/tools/web.py: tool_api_post`):`httpx.post` 的 headers 里带;
+- **key 校验**(`config.py: verify_api_key`):`httpx.get(... /models)` 的 headers 里带。
+
+为什么:`httpx` 默认 UA 是 `python-httpx/0.28.x`、openai SDK 默认是 `OpenAI/Python 3.x`
+—— 两者都不带我们自己的身份;不少网关/WAF 会按 UA 拦掉不像正常客户端的请求,出问题时
+对方日志里也看不出是谁在调。注意 UA 只在**客户端构造时**读一次(模型客户端连
+`default_headers` 一起缓存),改了 `USER_AGENT` 要重启进程才生效。
+
 ## 启动与分发(`launch.py` / `pyproject.toml`)
 
 - 端口默认 **0 = 系统随机分配空闲端口**(同时开几个也不会撞车;先自己 bind 再把 socket 交给
