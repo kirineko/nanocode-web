@@ -84,10 +84,6 @@ class JobStartRequest(BaseModel):
     name: str = Field(default="", max_length=100)
 
 
-class ApiKeyRequest(BaseModel):
-    api_key: str = Field(min_length=1, max_length=400)
-
-
 class ProviderRequest(BaseModel):
     """切换当前生效的模型服务(provider 名,如 deepseek / local)。"""
 
@@ -95,8 +91,13 @@ class ProviderRequest(BaseModel):
 
 
 class ProviderPatchRequest(BaseModel):
-    """保存某个 provider 的字段:给的才改(api_key 空串 = 清除保存值)。"""
+    """保存某个 provider 的字段:给的才改(api_key 空串 = 清除保存值)。
+
+    context_window 是模型列表里带回来的上下文窗口(0 / 不传 = 按 provider 兜底);
+    传了 model 却没传 context_window 时,后端会清掉旧的窗口值(换了模型,旧数字不作数)。
+    """
 
     api_key: str | None = Field(default=None, max_length=400)
     base_url: str | None = Field(default=None, max_length=500)
     model: str | None = Field(default=None, max_length=200)
+    context_window: int | None = Field(default=None, ge=0, le=100_000_000)

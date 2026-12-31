@@ -61,8 +61,9 @@ HISTORY_PAGE_MESSAGES = 80
 HISTORY_PAGE_TURNS = 3
 HISTORY_MAX_MESSAGES = 500  # 单次请求最多返回多少条(防止前端传入过大值)
 
-# 上下文管理:窗口大小、自动压缩阈值、压缩策略
-CONTEXT_WINDOW = 1_000_000  # deepseek-flash 上下文窗口(官方文档 1M tokens)
+# 上下文管理:自动压缩阈值、压缩策略
+# 窗口大小不在这里写死:各家/各模型不一样(DeepSeek 1M、本机 Qwen4-35B 128K、export 32K),
+# 现在由 config.context_window() 决定(选模型时从 /v1/models 带回来的值,兜底见 providers.py)。
 AUTO_COMPACT_RATIO = 0.4  # 用到窗口的 40% 时自动压缩历史
 KEEP_RECENT_MESSAGES = 10  # 自动压缩后原样保留的最近消息条数(按完整分组切)
 # 压缩后原样保留的近期上下文 token 下限。
@@ -73,9 +74,14 @@ KEEP_RECENT_MESSAGES = 10  # 自动压缩后原样保留的最近消息条数(�
 # 冷启动只重读约 40K,其余靠摘要。想更保守(宁可多留原文)可以往上调大,
 # 代价就是每次压缩后多付这么多未命中 token。
 KEEP_RECENT_TOKENS = 40_000
+# 保留段最多占窗口的多少:小窗口模型(本机 export 只有 32K)不能按 40K 保留 ——
+# 那比整个窗口还大,split_history 会把全部历史都当成保留段、返回空的可压缩部分,
+# 自动压缩就变成「一直触发、每次都被跳过」。按窗口的 1/4 截断后:32K → 8K,
+# 128K → 32K,DeepSeek 1M → 仍是 40K(KEEP_RECENT_TOKENS 生效)。
+KEEP_RECENT_WINDOW_RATIO = 0.25
 # 保留段尽量从「一条用户消息」开始(别把某一轮劈开),但为此多留的 token 超过这个数
 # 就不干了 —— 一个长 agent loop 的用户回合可能有十几万 token,一路往前找用户消息
-# 会让保留段失控(同样撑大冷启动)。
+# 会让保留段失控(同样撑大冷启动)。小窗口时再被 keep_tokens 压一次(见 history.py)。
 KEEP_RECENT_TURN_EXTRA_TOKENS = 20_000
 KEEP_RECENT_MANUAL_MESSAGES = 4  # 手动压缩保留得更少,否则刚聊几轮点压缩等于没压
 KEEP_RECENT_MANUAL_TOKENS = 0  # 手动压缩不看 token 下限:点了就压,能压多少压多少

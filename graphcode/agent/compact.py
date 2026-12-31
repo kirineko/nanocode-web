@@ -19,6 +19,7 @@ from langchain_core.runnables import RunnableConfig
 from langgraph.graph.message import REMOVE_ALL_MESSAGES
 from langgraph.types import interrupt
 
+from graphcode import config
 from graphcode.agent.history import ensure_tool_results, split_history
 from graphcode.agent.llm import build_system_prompt, record_usage, summary_model
 from graphcode.agent.usage import context_usage
@@ -27,7 +28,6 @@ from graphcode.common.text import image_blocks, message_text, middle_truncate
 from graphcode.settings import (
     AUTO_COMPACT_RATIO,
     CACHE_WARM_RATIO,
-    CONTEXT_WINDOW,
     KEEP_RECENT_MANUAL_MESSAGES,
     KEEP_RECENT_MANUAL_TOKENS,
     KEEP_RECENT_MESSAGES,
@@ -276,7 +276,8 @@ def needs_compaction(state: Mapping[str, Any]) -> bool:
     if not to_summarize:
         return False
     usage = context_usage(messages, state.get("summary") or "", state.get("compaction"))
-    return usage["tokens"] >= CONTEXT_WINDOW * AUTO_COMPACT_RATIO
+    # 窗口按当前 provider/模型来(本地 128K 的模型用 1M 的阈值就等于不压缩了)
+    return usage["tokens"] >= config.context_window() * AUTO_COMPACT_RATIO
 
 
 def compact_node(state: dict, config: RunnableConfig | None = None) -> dict:

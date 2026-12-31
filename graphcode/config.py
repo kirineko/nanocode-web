@@ -1,4 +1,4 @@
-"""运行期配置:模型服务(provider)的选择与各自的 API Key / 地址 / 模型名。
+"""运行期配置:模型服务(provider)的选择与各自的 API Key / 地址 / 模型名 / 上下文窗口。
 
 取值优先级(每一项都是):**本地保存的值(网页端「配置」面板写入) > 环境变量 > provider 的默认值**。
 每个 provider 各存一份,另记「当前用哪个」:
@@ -7,9 +7,13 @@
       "provider": "deepseek",                      ← 当前生效的 provider
       "providers": {
         "deepseek": {"api_key": "sk-…"},
-        "local":    {"api_key": "sk-…", "base_url": "http://127.0.0.1:8000", "model": "…"}
+        "local":    {"api_key": "sk-…", "base_url": "http://127.0.0.1:8000",
+                     "model": "export", "context_window": 32768}
       }
     }
+
+`context_window` 是从各家 `/v1/models` 带回来的整数(用户在模型下拉里选中哪个就存哪个),
+不存就用 provider 的兜底值 —— 见 `context_window()` 与 `fetch_models()`。
 
 向后兼容:旧版只有顶层 `"api_key"` 一个字段,读到时自动当作 deepseek 的 key(写回时
 换成新格式)。不知道名字的 provider 段直接忽略(配置被手改坏时不至于起不来)。
@@ -36,8 +40,9 @@ CONFIG_PATH = (
 
 _lock = threading.Lock()
 
-# 每个 provider 可保存的三个字段;其余键一律不认(避免把脏数据写进文件)
-FIELDS = ("api_key", "base_url", "model")
+# 每个 provider 可保存的字段;其余键一律不认(避免把脏数据写进文件)
+# context_window 是从模型列表里带回来的整数(选中模型时存,见 fetch_models)
+FIELDS = ("api_key", "base_url", "model", "context_window")
 
 
 def _normalize(raw: object) -> dict:
@@ -51,7 +56,20 @@ def _normalize(raw: object) -> dict:
         for name, fields in source.items():
             if name not in PROVIDERS or not isinstance(fields, dict):
                 continue
-            kept = {key: str(fields[key]) for key in FIELDS if fields.get(key)}
+            kept = {}
+            for key in FIELDS:
+                value = fields.get(key)
+                if not value:
+                    continue
+                if key == "context_window":
+                    try:
+                        number = int(value)
+                    except (TypeError, ValueError):
+                        continue  # 脏数据:当没有
+                    if number > 0:
+                        kept[key] = number
+                else:
+                    kept[key] = str(value)
             if kept:
                 providers[name] = kept
 
@@ -175,6 +193,21 @@ def saved_api_key(name: str | None = None) -> str:
     return _saved(get(name or active_name()).name, "api_key")
 
 
+def context_window(name: str | None = None) -> int:
+    """生效的上下文窗口(tokens):模型列表带回来的值 > provider 兜底值。
+
+    为什么不能写死 1M(以前 settings.CONTEXT_WINDOW 就是 1M):本机 omlx 里
+    Qwen4-35B-A3B-UD-Q4_K_XL 报的 max_model_len 是 128000、export 只有 32768,
+    按 1M 算自动压缩阈值(40%)会拖到 400K —— 早就报「context length exceeded」了。
+    DeepSeek 的 /v1/models 自己给 context_window=1048576,所以两家都从列表拿。
+    """
+    provider = get(name or active_name())
+    saved = _load().get("providers", {}).get(provider.name, {}).get("context_window")
+    if isinstance(saved, int) and saved > 0:
+        return saved
+    return provider.default_context_window
+
+
 # ------------------------------------------------------------------ 写入
 
 def set_fields(
@@ -183,18 +216,35 @@ def set_fields(
     api_key: str | None = None,
     base_url: str | None = None,
     model: str | None = None,
+    context_window: int | str | None = None,
 ) -> None:
-    """保存某个 provider 的字段。None = 不改这一项;空串 = 清掉(回落到环境变量/默认值)。"""
+    """保存某个 provider 的字段。None = 不改这一项;空串 = 清掉(回落到环境变量/默认值)。
+
+    context_window 传空串 / 0 / 非法值 = 清掉(回落到 provider 的兜底窗口)。
+    """
     if name not in PROVIDERS:
         raise ValueError(f"未知的模型服务:{name}")
-    patch = {"api_key": api_key, "base_url": base_url, "model": model}
+    patch: dict[str, object] = {
+        "api_key": api_key,
+        "base_url": base_url,
+        "model": model,
+    }
+    if context_window is not None:
+        try:
+            number = int(str(context_window).strip())
+        except (TypeError, ValueError):
+            number = 0
+        patch["context_window"] = number if number > 0 else ""
     with _lock:
         data = _load()
         fields = data.setdefault("providers", {}).setdefault(name, {})
         for field, value in patch.items():
             if value is None:
                 continue
-            text = value.strip()
+            if isinstance(value, int):  # 只有 context_window 走这里
+                fields[field] = value
+                continue
+            text = str(value).strip()
             if text:
                 fields[field] = text
             else:
@@ -255,3 +305,57 @@ def verify_api_key(
     if response.status_code == 402:
         return True, "密钥有效,但账户余额不足(HTTP 402)"
     return None, f"校验未完成(HTTP {response.status_code})"
+
+
+# ------------------------------------------------------------------ 模型列表
+
+def fetch_models(
+    name: str, base: str | None = None, timeout: float = 15.0
+) -> tuple[list[dict], str]:
+    """拉某家的模型列表(`GET {base}/v1/models`),返回 (列表, 错误说明)。
+
+    每项 `{"id", "context_window", "type"}`。窗口字段两家叫法不同 —— DeepSeek 是
+    `context_window`,omlx / vLLM 是 `max_model_len`,这里统一成 context_window
+    (拿不到就 0,前端显示成「窗口未知」)。错误说明为空串表示成功。
+
+    base 可以覆盖(用户在输入框里刚改了地址还没保存,下拉也得按新地址拉);
+    key 用这家的生效值(本地保存 > 环境变量),没有就不带 Authorization 头。
+    """
+    root = (base or base_url(name)).rstrip("/")
+    if root.endswith("/v1"):
+        root = root[: -len("/v1")]
+    headers = {"User-Agent": USER_AGENT}
+    key = api_key(name)
+    if key:
+        headers["Authorization"] = f"Bearer {key}"
+    try:
+        response = httpx.get(f"{root}/v1/models", headers=headers, timeout=timeout)
+    except Exception as err:  # 服务没起、地址写错、超时
+        return [], f"无法连接: {err}"
+    if response.status_code != 200:
+        return [], f"获取模型列表失败(HTTP {response.status_code})"
+    try:
+        payload = response.json()
+    except ValueError:
+        return [], "模型列表不是合法 JSON"
+    items = payload.get("data") if isinstance(payload, dict) else None
+    models: list[dict] = []
+    for item in items if isinstance(items, list) else []:
+        if not isinstance(item, dict):
+            continue
+        model_id = str(item.get("id") or "").strip()
+        if not model_id:
+            continue
+        raw_window = item.get("context_window") or item.get("max_model_len") or 0
+        try:
+            window = int(raw_window)
+        except (TypeError, ValueError):
+            window = 0
+        models.append(
+            {
+                "id": model_id,
+                "context_window": window if window > 0 else 0,
+                "type": str(item.get("model_type") or ""),
+            }
+        )
+    return models, ""

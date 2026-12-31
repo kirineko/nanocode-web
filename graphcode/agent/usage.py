@@ -4,10 +4,11 @@ import json
 
 from langchain.messages import AIMessage, AnyMessage
 
+from graphcode import config
 from graphcode.agent.llm import build_system_prompt
 from graphcode.agent.tools import tools
 from graphcode.common.text import estimate_message_tokens, estimate_text_tokens
-from graphcode.settings import AUTO_COMPACT_RATIO, CONTEXT_WINDOW
+from graphcode.settings import AUTO_COMPACT_RATIO
 
 _TOOL_SCHEMA_TOKENS: int | None = None
 
@@ -68,10 +69,12 @@ def context_usage(
         cache_read = 0
         exact = False
 
+    # 窗口大小按当前 provider + 选中的模型来(见 config.context_window);不能写死 1M
+    window = config.context_window()
     return {
         "tokens": tokens,
-        "window": CONTEXT_WINDOW,
-        "percent": round(tokens / CONTEXT_WINDOW * 100, 1),
+        "window": window,
+        "percent": round(tokens / window * 100, 1),
         "auto_compact_percent": round(AUTO_COMPACT_RATIO * 100, 1),
         "messages": len(messages),
         "has_summary": bool(summary),

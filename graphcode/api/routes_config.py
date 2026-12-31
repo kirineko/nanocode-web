@@ -10,7 +10,7 @@
 from fastapi import APIRouter
 
 from graphcode import config
-from graphcode.api.schemas import ApiKeyRequest, ProviderPatchRequest, ProviderRequest
+from graphcode.api.schemas import ProviderPatchRequest, ProviderRequest
 from graphcode.providers import PROVIDERS, Provider
 from graphcode.settings import DEFAULT_CWD
 
@@ -20,22 +20,21 @@ router = APIRouter()
 def provider_view(provider: Provider) -> dict:
     """一个 provider 的配置概览(脱敏)。"""
     key = config.api_key(provider.name)
-    env_key = config.env_api_key(provider.name)
     saved_key = config.saved_api_key(provider.name)
     return {
         "name": provider.name,
         "label": provider.label,
-        "description": provider.description,
         "model": config.model_name(provider.name),
         "base_url": config.base_url(provider.name),
         "default_base": provider.default_base,
         "default_model": provider.default_model,
+        "context_window": config.context_window(provider.name),
         "api_key_set": bool(key),
         "api_key_source": config.api_key_source(provider.name),  # saved / env / none
         "api_key_hint": config.mask_api_key(key),
         "env_key_name": provider.env_key,
-        "env_key_set": bool(env_key),
-        "env_key_hint": config.mask_api_key(env_key),
+        "env_key_set": bool(config.env_api_key(provider.name)),
+        "env_key_hint": config.mask_api_key(config.env_api_key(provider.name)),
         "saved_key_set": bool(saved_key),
         "saved_key_hint": config.mask_api_key(saved_key),
         "web_tools": provider.web_tools,
@@ -116,6 +115,12 @@ def update_provider(name: str, req: ProviderPatchRequest):
         patch["base_url"] = req.base_url.strip()
     if req.model is not None:
         patch["model"] = req.model.strip()
+        # 换了模型,之前从模型列表里带回来的窗口值就不作数了:没带新值就清掉
+        patch["context_window"] = (
+            "" if req.context_window is None else str(req.context_window)
+        )
+    elif req.context_window is not None:
+        patch["context_window"] = str(req.context_window)
     if not patch:
         return {"ok": False, "error": "没有要保存的内容"}
 
@@ -132,17 +137,16 @@ def delete_provider_key(name: str):
     return {"ok": True, "config": config_view()}
 
 
-@router.post("/api/config/providers/{name}/detect")
-def detect_provider_env(name: str):
-    """检测某个 provider 的环境变量 key 是否可用(返回脱敏提示)"""
+@router.get("/api/config/providers/{name}/models")
+def list_provider_models(name: str, base_url: str = ""):
+    """拉某家的模型列表(配置弹窗的「模型」下拉)。
+
+    base_url 可覆盖(用户在输入框里刚改了地址、还没保存,下拉也得按新地址拉)。
+    每项带 context_window —— 选中模型时前端把它一并存下来。
+    """
     if name not in PROVIDERS:
         return _unknown(name)
-    provider = PROVIDERS[name]
-    env_key = config.env_api_key(name)
-    return {
-        "ok": True,
-        "detected": bool(env_key),
-        "hint": config.mask_api_key(env_key),
-        "env_key_name": provider.env_key,
-        "config": config_view(),
-    }
+    models, error = config.fetch_models(name, base_url.strip() or None)
+    if error:
+        return {"ok": False, "error": error, "models": []}
+    return {"ok": True, "models": models}

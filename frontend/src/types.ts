@@ -104,14 +104,14 @@ export type Health = {
 export type ProviderView = {
   name: string;
   label: string;
-  /** 一句话说明(面板里的副标题) */
-  description: string;
   /** 生效中的模型名 / 接口地址(已把「默认值」「环境变量」「本地保存」合成最终结果) */
   model: string;
   base_url: string;
   /** provider 自带的默认值(输入框的占位提示) */
   default_base: string;
   default_model: string;
+  /** 生效的上下文窗口(tokens):选模型时从 /v1/models 带回来的值,兜底见 providers.py */
+  context_window: number;
   api_key_set: boolean;
   api_key_source: "saved" | "env" | "none";
   api_key_hint: string;
@@ -124,6 +124,15 @@ export type ProviderView = {
   saved_key_hint: string;
   /** 这一家有没有联网工具接口(现在只有 DeepSeek 有) */
   web_tools: boolean;
+};
+
+/** /api/config/providers/{name}/models:模型列表里的一项 */
+export type ModelOption = {
+  id: string;
+  /** 上下文窗口(tokens);0 = 这家没报 */
+  context_window: number;
+  /** 模型类型(omlx 会给 llm / vlm,别的服务可能没有) */
+  type: string;
 };
 
 /** 配置概览(/api/config):当前 provider + 所有 provider 各一份(都脱敏) */

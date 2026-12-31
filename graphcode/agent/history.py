@@ -4,6 +4,7 @@ from typing import cast
 
 from langchain.messages import AIMessage, AnyMessage, HumanMessage, ToolMessage
 
+from graphcode import config
 from graphcode.common.text import (
     estimate_message_tokens,
     estimate_text_tokens,
@@ -20,6 +21,7 @@ from graphcode.settings import (
     KEEP_RECENT_MESSAGES,
     KEEP_RECENT_TOKENS,
     KEEP_RECENT_TURN_EXTRA_TOKENS,
+    KEEP_RECENT_WINDOW_RATIO,
     MALFORMED_TOOL_RESULT,
 )
 
@@ -315,6 +317,9 @@ def split_history(
     """
     keep_messages = KEEP_RECENT_MESSAGES if keep_messages is None else keep_messages
     keep_tokens = KEEP_RECENT_TOKENS if keep_tokens is None else keep_tokens
+    # 小窗口模型(本机 export 32K)按窗口的 1/4 截断保留段,否则保留段比整个窗口还大
+    # (split_history 会把全部历史都当成保留段,压缩永远「没有可压缩的内容」)
+    keep_tokens = min(keep_tokens, max(1_000, int(config.context_window() * KEEP_RECENT_WINDOW_RATIO)))
     groups = group_messages(messages)
     keep_from = len(groups)
     kept_count = 0
@@ -335,7 +340,7 @@ def split_history(
     while keep_from > 0 and not isinstance(groups[keep_from][0], HumanMessage):
         keep_from -= 1
         extra += sum(estimate_message_tokens(msg) for msg in groups[keep_from])
-        if extra > KEEP_RECENT_TURN_EXTRA_TOKENS:
+        if extra > min(KEEP_RECENT_TURN_EXTRA_TOKENS, keep_tokens):
             keep_from = boundary
             break
     if keep_from == 0:

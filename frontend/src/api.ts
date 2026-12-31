@@ -5,6 +5,7 @@ import type {
   Health,
   HistoryPage,
   JobInfo,
+  ModelOption,
   ReasoningEffort,
   SessionDetail,
   SessionMeta,
@@ -363,7 +364,13 @@ export async function setActiveProvider(
 /** 保存某个模型服务的设置(只传要改的字段;api_key 传空串 = 清除保存值) */
 export async function saveProvider(
   name: string,
-  patch: { api_key?: string; base_url?: string; model?: string },
+  patch: {
+    api_key?: string;
+    base_url?: string;
+    model?: string;
+    /** 模型列表里带回来的窗口(0 = 清掉,回落到 provider 兜底) */
+    context_window?: number;
+  },
 ): Promise<{ ok: boolean; config?: ConfigView; error?: string; warning?: string }> {
   return postJson<{ ok: boolean; config?: ConfigView; warning?: string }>(
     `/api/config/providers/${encodeURIComponent(name)}`,
@@ -382,19 +389,15 @@ export async function clearProviderKey(
   return res.json();
 }
 
-/** 检测某个模型服务的环境变量 key 是否可用 */
-export async function detectProviderEnv(name: string): Promise<{
-  ok: boolean;
-  detected: boolean;
-  hint: string;
-  env_key_name: string;
-  config?: ConfigView;
-}> {
-  const res = await fetch(`/api/config/providers/${encodeURIComponent(name)}/detect`, {
-    method: "POST",
-  });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  return res.json();
+/** 拉某个模型服务的模型列表(配置弹窗的「模型」下拉);baseUrl 用于还没保存的新地址 */
+export async function fetchProviderModels(
+  name: string,
+  baseUrl = "",
+): Promise<{ ok: boolean; models?: ModelOption[]; error?: string }> {
+  const query = baseUrl ? `?base_url=${encodeURIComponent(baseUrl)}` : "";
+  return getJson<{ ok: boolean; models?: ModelOption[] }>(
+    `/api/config/providers/${encodeURIComponent(name)}/models${query}`,
+  );
 }
 
 // ------------------------------------------------------------------ 后台任务(服务)
