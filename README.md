@@ -20,7 +20,7 @@
 
 ## 安装
 
-需要 [uv](https://docs.astral.sh/uv/)（Python ≥ 3.11）和一个 DeepSeek API Key。
+需要 [uv](https://docs.astral.sh/uv/)（Python ≥ 3.11）和一个模型服务的 API Key（DeepSeek，或 Kimi Code，或本地跑的模型服务）。
 
 ```bash
 uv tool install graphcode-cli   # 从 PyPI 安装
@@ -43,7 +43,7 @@ graphcode                       # 启动:随机空闲端口 + 自动打开浏览
 
 点左下角「⚙ 配置」打开配置弹窗，左栏分两组：
 
-- **模型**：选聊天用哪家（DeepSeek / 本地模型），填 API Key、接口地址、模型；
+- **模型**：选聊天用哪家（DeepSeek / 本地模型 / Kimi Code），填 API Key、接口地址、模型；
 - **搜索**：**启用联网** 的勾选框（`web_search` / `web_fetch` 要不要暴露给模型）+ API Key。
 
 **凭据是一套**：搜索用的就是 DeepSeek 那份 API Key —— 在「模型」或「搜索」哪边填都行，
@@ -60,13 +60,18 @@ graphcode                       # 启动:随机空闲端口 + 自动打开浏览
 |---|---|---|
 | DeepSeek | `https://api.deepseek.com` | `deepseek-flash` |
 | 本地模型 | `http://127.0.0.1:8000` | `Qwen4-35B-A3B-UD-Q4_K_XL`（本地 OpenAI 兼容服务，omlx / llama.cpp / vLLM 都行） |
+| Kimi Code | `https://api.kimi.com/coding` | `k3.2-flash`（会员订阅制编程套餐；海外接口把域名换成 `api.kimi.ai`） |
 
 **模型**那一栏：打开弹窗时会自动从服务商的 `/v1/models` 拉列表，拉到了就是下拉框，选项后面
 标着这个模型的上下文窗口（如 `export · 32.8K`）；拉不到（服务没起、没填 key）就手打模型名。
 选中哪个模型，上下文用量条和自动压缩阈值就按它自己的窗口算（不会一律按 1M）。
 
-本地模型用 `LOCAL_API_KEY` / `LOCAL_API_BASE` / `LOCAL_MODEL` 环境变量。选好哪家模型后点
-「切换使用」，下一轮对话生效。
+本地模型用 `LOCAL_API_KEY` / `LOCAL_API_BASE` / `LOCAL_MODEL` 环境变量，Kimi Code 用
+`KIMI_API_KEY` / `KIMI_API_BASE` / `KIMI_MODEL`。选好哪家模型后点「切换使用」，下一轮对话生效。
+
+Kimi Code 的 key 在 [Kimi Code 控制台](https://www.kimi.com/code/console) 里建（最多 5 个，
+只在创建时显示一次）；用什么模型取决于会员档位，弹窗里的下拉会把当前 key 能用的模型都列出来。
+接入第三方工具时官方要求保持工具的真实身份标识，别去改 `User-Agent`。
 
 ## 使用
 
@@ -76,7 +81,7 @@ graphcode                       # 启动:随机空闲端口 + 自动打开浏览
 
 - 顶部**工作区 + 新会话**：显示当前工作区（点开选目录），下面是「＋ 新会话」。
 - 中间是会话列表，**按工作区归拢**。每张卡片：标题 + 时间；圆点表示状态（蓝色脉动 = 正在运行，黄色 = 有挂起任务可以继续）；后台会话在等人工审批时会显示「待审批」。悬停在卡片上才出现 `×` 删除。
-- 底部「⚙ 配置」：打开配置弹窗 —— 模型服务（DeepSeek / 本地模型）的 Key / 地址 / 模型、搜索（联网开关 + 共用的 DeepSeek Key），以及两个 AI 辅助开关。
+- 底部「⚙ 配置」：打开配置弹窗 —— 模型服务（DeepSeek / 本地模型 / Kimi Code）的 Key / 地址 / 模型、搜索（联网开关 + 共用的 DeepSeek Key），以及两个 AI 辅助开关。
 
 ### 输入区
 
@@ -206,6 +211,9 @@ uv publish                         # 需要 UV_PUBLISH_TOKEN
 | `LOCAL_API_KEY` | 本地模型服务的 API Key（弹窗里没保存时用它） |
 | `LOCAL_API_BASE` | 本地模型接口根地址（默认 `http://127.0.0.1:8000`） |
 | `LOCAL_MODEL` | 本地模型名（默认 `Qwen4-35B-A3B-UD-Q4_K_XL`） |
+| `KIMI_API_KEY` | Kimi Code 的 API Key（弹窗里没保存时用它） |
+| `KIMI_API_BASE` | Kimi Code 接口根地址（默认 `https://api.kimi.com/coding`，海外 `https://api.kimi.ai/coding`） |
+| `KIMI_MODEL` | Kimi Code 模型名（默认 `k3.2-flash`） |
 | `GRAPHCODE_DB` | 数据库路径（默认 `~/.graphcode/graphcode.db`） |
 | `GRAPHCODE_CONFIG` | 配置文件路径（默认 `~/.graphcode/config.json`） |
 | `GRAPHCODE_NO_BROWSER=1` | 启动时不自动开浏览器 |

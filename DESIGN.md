@@ -939,22 +939,55 @@ DeepSeek 的**上下文硬盘缓存**对所有请求默认开启,规则和 Anthr
 |---|---|---|---|---|
 | `deepseek` | DeepSeek | `https://api.deepseek.com` | `deepseek-flash` | 1M |
 | `local` | 本地模型 | `http://127.0.0.1:8000` | `Qwen4-35B-A3B-UD-Q4_K_XL` | 128K |
+| `kimi` | Kimi Code | `https://api.kimi.com/coding` | `k3.2-flash` | 1M(1048576) |
 
 | 搜索 provider | label | 用哪家的凭据 | 环境变量 |
 |---|---|---|---|
 | `deepseek` | DeepSeek Search | `deepseek` 模型服务(同一套 DeepSeek API Key / 地址) | 还是 `DEEPSEEK_API_KEY` / `DEEPSEEK_API_BASE` —— 没有另起一套 |
 
-**为什么本地模型也用 `model_provider="deepseek"`(ChatDeepSeek 适配器)**:本机的 omlx
-服务在 OpenAI 兼容响应里带 `reasoning_content`(思维链),而 langchain 的 ChatOpenAI 会把
-它整个丢掉 —— 实测同一台服务、同一句「17*23=?」:ChatDeepSeek 拿到 56 字思维链,
-ChatOpenAI 是 0 字。ChatDeepSeek 就是「DeepSeek 风格的 OpenAI 兼容客户端」,模型名随手填,
-它发的 `reasoning_effort` 本地服务也认(`none` 关思考、`low/high/max` 开)。
-所以两家共用同一个适配器,区别只在 base_url / 模型名(联网工具是搜索服务那边的事,跟
+**为什么本地模型和 Kimi Code 也用 `model_provider="deepseek"`(ChatDeepSeek 适配器)**:
+本机 omlx 和 Kimi Code 的 OpenAI 兼容响应里都带 `reasoning_content`(思维链),而
+langchain 的 ChatOpenAI 会把它整个丢掉 —— 实测同一台 omlx 服务、同一句「17*23=?」:
+ChatDeepSeek 拿到 56 字思维链,ChatOpenAI 是 0 字。ChatDeepSeek 就是「DeepSeek 风格的
+OpenAI 兼容客户端」,模型名随手填,它发的 `reasoning_effort` 两家都认(`none` 关思考、
+`low/high/max` 开),usage 里的缓存命中也都映射到 `input_token_details.cache_read`
+(实测 Kimi 回 `prompt_tokens_details.cached_tokens`,ChatDeepSeek 读成 cache_read=98)。
+所以三家共用同一个适配器,区别只在 base_url / 模型名(联网工具是搜索服务那边的事,跟
 选哪家模型无关)。
+
+**Kimi Code(会员订阅制的编程套餐,不是按量付费的开放平台)实测要点**:
+
+- **地址带 `/coding`**:OpenAI 兼容端是 `https://api.kimi.com/coding/v1`(海外
+  `api.kimi.ai/coding/v1`;按量付费的开放平台是另一个域 `api.moonshot.cn/v1`,key 不通用)。
+  所以 `default_base` 填 `https://api.kimi.com/coding`,`base_url()` 统一不带末尾 `/v1`、
+  由 `chat_model()` 拼;`verify_api_key` / `fetch_models` 打 `/coding/v1/models` 通,
+  错 key 回 401(带 `invalid_authentication_error`)。
+- **模型 7 个**(`/v1/models` 实测):`k3.2-flash`(1M、图片/视频、默认 high 档,官方推荐
+  日常用,选它做默认)、`k3.1-pro` / `k3.1-pro-highspeed`(1M)、`k3`(1M) / `k3-256k`(262K,
+  两个即将下线)、`kimi-for-coding`(1M,K2.8 Preview,2027-01-12 下线)、
+  `kimi-for-coding-highspeed`(262K)。会员档位决定能用哪些、能不能解锁 1M,但 `/v1/models`
+  不看档位都报同一个 `context_length`。
+- **`reasoning_effort: "none"` 能关思考,和文档不一致**:官方文档说 K3.2 Flash / K3.1 Pro
+  系列「仅支持思考模式,`none` / `disabled` 会被 400 拒绝」,实测 OpenAI 兼容端传
+  `reasoning_effort: "none"` 仍 200 且思维链为 0(关思考真生效:同一句 prompt_tokens
+  98 → 26);真正 400 的是 `thinking: {"type": "disabled"}`
+  (`"K3.2 Flash does not support disabled thinking mode"`)。所以 `aux_model`(标题 /
+  补全恒绑 none)和「思考:关」都能用;万一以后收紧,这两条路失败是静默兜底(补全返回空
+  串、标题回落到截断版),不影响主对话。`low/high/max` 三档也都有效(思维链字数
+  3 / 27 / 117)。
+- **User-Agent 必须是真实身份**:官方接入文档写明「保持工具的真实身份标识,篡改客户端
+  标识(User-Agent)视为违规,可能导致会员权益暂停」—— 我们本来就发
+  `graphcode/<版本>`(`settings.USER_AGENT`),别为了「像官方客户端」去改 UA。
+- **Kimi 自己的联网搜索不走我们的搜索服务**:那个端点支持联网,但走的是 Responses API 的
+  内置工具(`web_search = "live"`);我们的 web_search / web_fetch 还是打 DeepSeek 的
+  `/v1/tools/*`(见下「搜索服务」),选 kimi 时如果没配 DeepSeek key 就没有联网工具。
+- 环境变量用 `KIMI_API_KEY`(跟官方 Codex 接入文档里的名字一致)、`KIMI_API_BASE`、
+  `KIMI_MODEL`。
 
 **三档取值**:每一项都是 **本地保存(面板写入) > 环境变量 > provider 默认值**。
 环境变量名按家分开:`DEEPSEEK_API_KEY` / `DEEPSEEK_API_BASE` / `DEEPSEEK_MODEL`,
-`LOCAL_API_KEY` / `LOCAL_API_BASE` / `LOCAL_MODEL`(定义在 `providers.py` 的 `Provider` 上)。
+`LOCAL_API_KEY` / `LOCAL_API_BASE` / `LOCAL_MODEL`,
+`KIMI_API_KEY` / `KIMI_API_BASE` / `KIMI_MODEL`(定义在 `providers.py` 的 `Provider` 上)。
 
 **配置文件** `~/.graphcode/config.json`(目录 700、文件 600,`GRAPHCODE_CONFIG` 可改路径):
 
@@ -1017,16 +1050,17 @@ ChatOpenAI 是 0 字。ChatDeepSeek 就是「DeepSeek 风格的 OpenAI 兼容客
 
 ### 模型列表与上下文窗口
 
-两家都有 `GET /v1/models`,配置弹窗据此给「模型」下拉(`config.fetch_models`)。两边报的
-窗口字段名不一样 —— DeepSeek 是 `context_window`,omlx / vLLM 是 `max_model_len`,统一成
-`context_window` 回给前端;选项后面就带着它(实测:`deepseek-flash` 1.05M、
-`Qwen4-35B-A3B-UD-Q4_K_XL` 128K、`export` 32.8K)。
+三家都有 `GET /v1/models`,配置弹窗据此给「模型」下拉(`config.fetch_models`)。各家报的
+窗口字段名不一样 —— DeepSeek 是 `context_window`,omlx / vLLM 是 `max_model_len`,
+Kimi Code 是 `context_length`(另有同值的 `limit.context`),统一成 `context_window` 回给
+前端;选项后面就带着它(实测:`deepseek-flash` 1.05M、`Qwen4-35B-A3B-UD-Q4_K_XL` 128K、
+`export` 32.8K、`k3.2-flash` 1.05M / `k3-256k` 262K)。
 
 **为什么窗口不能写死 1M**(以前 `settings.CONTEXT_WINDOW = 1_000_000` 就是常量):本机
 omlx 里 Qwen4-35B 报的 `max_model_len` 只有 **128000**,`export` 只有 **32768**;按 1M 算
 自动压缩阈值(40%)会拖到 400K,早就「context length exceeded」了。现在 `config.context_window()`
 = **选模型时存下的值 > provider 兜底值**(`Provider.default_context_window`:deepseek 1M,
-local 128K),三处跟着它走:
+local 128K,kimi 1048576),三处跟着它走:
 
 - 用量条:`context_usage()` 的 `window` / `percent`(顶栏显示成 `5.9K / 128K`);
 - 自动压缩:`needs_compaction` 的阈值 `context_window() * AUTO_COMPACT_RATIO`;
@@ -1047,6 +1081,7 @@ local 128K),三处跟着它走:
 模型            │  (选中那项的表单)
  ● DeepSeek 使用中│
  ● 本地模型      │
+ ● Kimi Code     │
 搜索            │
  ● DeepSeek Search│
 ────────────────│
@@ -1076,15 +1111,17 @@ API Key(就是 DeepSeek 那一份,状态行写着 `已保存 sk-…d250 · 与�
 保存语义:API Key 留空 = 不改(只改地址/模型不会把 key 弄丢);填了就先校验再存
 (`POST /api/config/providers/{name}` 给的 `api_key` 会走 `verify_api_key`:**401/403 拒绝
 保存**,402 余额不足提示仍可存,网络不通也提示但放行);接口地址 / 模型总是随表单提交
-(空串 = 清掉,回落到默认值)。「检测环境变量」按钮已去掉 —— `GET /api/config` 每次都会
-现算环境变量,原来那个按钮只是把同一件事再问一遍。
+(空串 = 清掉,回落到默认值)。校验用的地址是**这一家自己的**:表单带了 `base_url` 用它,
+没带就用 `config.base_url(name)`,不能落到 `verify_api_key` 的默认值(那个是「当前正在用的
+那家」的地址,验别家的 key 会拿错地址 → 明明有效却 401)。「检测环境变量」按钮已去掉 ——
+`GET /api/config` 每次都会现算环境变量,原来那个按钮只是把同一件事再问一遍。
 
 为什么从侧栏内联面板改成弹窗:配置项从「一个 key」长成了「两家服务好几家 provider 各一份」,
 边栏 260px 塞不下。
 
 **key 校验**走 `GET {base}/v1/models` + Bearer:路径带 `/v1` 是因为本机 omlx 只有
-`/v1/models`(`/models` 是 404),DeepSeek 两个都通(实测 200);与 `llm.py` 拼的 base_url
-保持一致。
+`/v1/models`(`/models` 是 404),DeepSeek 两个都通(实测 200),Kimi Code 也是
+`/coding/v1/models` 通;与 `llm.py` 拼的 base_url 保持一致。
 
 未配置 key 时:顶栏会显示红色「⚠ 缺少 API Key」按钮(点它打开配置弹窗),发消息时
 后端返回明确错误「未配置<provider label>的 API Key:请在左侧「配置」面板填写,
@@ -1325,8 +1362,11 @@ Web 端(顶栏「▶ 服务」按钮 + 右侧抽屉):
 
 两个工具都调用 DeepSeek 工具 API,key / 地址取的是**搜索服务**那份 —— 也就是 DeepSeek
 模型服务的 key / 地址(`config.search_api_key()` / `search_base_url()`,见「搜索服务」一节;
-环境变量还是 `DEEPSEEK_API_KEY` / `DEEPSEEK_API_BASE`)。模型切到本地 omlx 时联网工具照样
-能用;**没开联网(没 key,或用户显式关掉)时这两个工具不绑给模型**(见 `active_tools`)。
+环境变量还是 `DEEPSEEK_API_KEY` / `DEEPSEEK_API_BASE`)。模型切到本地 omlx 或 Kimi Code
+时联网工具照样能用(搜索跟模型服务无关);**没开联网(没 key,或用户显式关掉)时这两个工具
+不绑给模型**(见 `active_tools`)。Kimi Code 端点自带联网搜索,但那个走 Responses API 的
+内置工具(Codex 那边填 `web_search = "live"`),我们没接,所以选了 kimi 又没配 DeepSeek
+key 时就没有联网工具。
 
 | 工具 | 接口 | 参数 |
 |---|---|---|
