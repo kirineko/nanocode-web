@@ -519,6 +519,67 @@ worker 还要从它读出 reasoning 写进**界面历史流水**)。为什么放
 仓库根目录就有本项目自己的 `AGENTS.md`(开发命令、中文注释与「为什么」的要求、验证与
 清理临时文件的硬规矩、提交格式),在本仓库里跑 graphcode 时它会自动注入。
 
+## 技能(Agent Skills)
+
+把一份 `SKILL.md` 放对位置,就是给模型装了个「按需加载的能力说明书」。格式照
+[Agent Skills](https://agentskills.io) 标准:一个目录 + 一份 `SKILL.md`,YAML frontmatter 里的
+`name` / `description` 必需,正文写「这件事怎么做」(步骤、踩过的坑、配套脚本)。
+
+### 渐进披露:为什么提示词里只放名字和描述
+
+system 提示词里只有 `- **name**: description` 加一行 SKILL.md 的绝对路径,**正文一个字都不放**;
+模型觉得描述对得上,自己用 `read` 去读那份文件。一份 SKILL.md 动辄几千字,全塞进提示词
+= 每轮都为没用上的 skill 付 token(还是按未命中的高价算);只列描述,装 50 个 skill 也只多
+几 KB 提示词。配套脚本和参考文档不用另立机制:SKILL.md 里写相对路径,模型按它所在目录
+拼出来再 `read`。
+
+这一段在 system 提示词里的位置是 **AGENTS.md 之后、压缩摘要之前**(稳定段靠前),
+跟说明书一个道理:顺序一变前缀就变,整个会话的 DeepSeek 前缀缓存全冷。
+
+### 扫哪四个目录
+
+| 来源 | 路径 | 优先级 |
+|---|---|---|
+| 用户级 · 跨客户端约定 | `~/.agents/skills/` | 最低 |
+| 用户级 · graphcode 原生 | `~/.graphcode/skills/` | ↑ |
+| 项目级 · 跨客户端约定 | `<工作区>/.agents/skills/` | ↑ |
+| 项目级 · graphcode 原生 | `<工作区>/.graphcode/skills/` | 最高 |
+
+同名 skill **后者覆盖前者**(项目级压用户级;同一级里原生目录压标准目录)。`.agents/skills/`
+是 Agent Skills 规范的事实约定(规范只管 SKILL.md 里面长什么样,不管它放哪),认它 = 别的
+客户端装的 skill 自动就能用;`.graphcode/skills/` 是本项目自己的位置,跟
+`~/.graphcode/AGENTS.md` 一个路子。工作区恰好是 `~` 时两份来源会重合,按路径去重。
+
+发现规则:每个**含 `SKILL.md` 的子目录**算一个 skill(没有 SKILL.md 的目录、`README.md`
+这类散文件都不算);源目录自己直接放着 `SKILL.md` 时,整个源目录也算一个(名字取源目录名)。
+
+### 容错(照规范的宽松建议)
+
+- `name` 不合规范(不匹配目录名、超 64 字符、有大写或连续连字符)只告警,**仍然加载** ——
+  别的客户端写的 skill 不一定守规范,不能因为名字难看就整个看不见;
+- `description` 缺失或为空就**跳过**(打日志):描述是模型判断「什么时候该用」的唯一依据,
+  没有它这个 skill 装了也永远触发不了;
+- frontmatter 解析不了同样跳过。有一种常见的坏法要单独救:值里带「冒号 + 空格」
+  (`description: Use this skill when: the user asks about PDFs`)会被 YAML 当成嵌套映射,
+  解析失败时给含冒号的值补上引号再试一次(只救顶层单行的 `key: value`,别的坏法照样跳过);
+- description 超 1024 字符 → 截断到 1024(超出的那截模型看不到,日志里说明);SKILL.md
+  超 1MB → 跳过;
+- 目录不存在、没权限读:当没有 skill,不影响对话。
+
+### 缓存
+
+解析结果按 `(路径, mtime_ns, size)` 缓存(跟 `common/instructions.py` 一个路子):改完
+SKILL.md 立刻生效、不用重启;输出按 name 排序保持稳定(顺序一变就是白改前缀)。
+**一个 skill 都没有时一个字都不加** —— 空标题也是提示词变化,会让缓存冷掉。
+
+实现在 `common/skills.py`,`llm.py: build_system_prompt()` 调 `skills_prompt()`;`llm_call`、
+分叉摘要(`compact.summarize`)、用量估算(`usage.context_usage`)三处走同一个函数,提示词
+永远一致。技能本身的正文**不进提示词**,所以压缩上下文时不需要为它做任何特殊处理。
+
+**刻意没做的**:把 SKILL.md 正文作为一条消息插进对话(而不是让模型自己 `read`)、按 skill
+动态增删工具 schema。前者要动消息流水(压缩、前端回放都得跟着改),后者会把静态的
+`bind_tools(tools)` 变成动态工具集 —— 现在的 14 个工具常驻也没多大 schema 开销。
+
 ## 图片输入与思考强度
 
 `deepseek-flash` 支持**图片输入**和**思考模式**(可调思考强度),两者都已接入。

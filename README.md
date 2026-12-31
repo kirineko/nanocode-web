@@ -13,6 +13,7 @@
 - **多会话并行**：几个会话可以同时跑，切走不会停掉上一个，回来接着看实时进度。
 - **人工审批**：可要求执行命令 / 写文件前先问你；工作区之外的写、改、删**始终**要你批准。
 - **项目说明书**：工作区里的 `AGENTS.md` 自动塞进系统提示词，按项目调教它。
+- **技能（Skills）**：按 [Agent Skills](https://agentskills.io) 标准写的 `SKILL.md` 放进 `.agents/skills/` 或 `.graphcode/skills/`，模型按描述自己决定要不要读完整指令。
 - **上下文管理**：用量条实时显示占用并自动压缩旧历史（到 40%），也能手动压缩；界面上翻不到的旧对话不会丢。
 - **AI 辅助**：自动给会话起标题、输入框补全（灰字），都能在「配置」里关掉。
 - **可暂停、可续跑**：停止会真的中止当前命令并保留现场，点「继续运行」接着来；重启服务后也还在。
@@ -77,6 +78,22 @@ graphcode                       # 启动:随机空闲端口 + 自动打开浏览
 
 输出过长的工具结果会截断显示，完整内容落盘在 `~/.graphcode/artifacts/<会话>/`，结果里会给路径让它自己去读。
 
+### 技能（Skills）
+
+按 [Agent Skills](https://agentskills.io) 标准写的目录就是技能：一个目录 + 一份 `SKILL.md`（YAML 头写 `name` / `description`，正文写怎么干这件事）。
+
+```
+~/.agents/skills/web-research/      ← 用户级（对所有工作区生效）
+├── SKILL.md
+└── helper.py
+<工作区>/.agents/skills/pdf/         ← 项目级（同名时覆盖用户级）
+└── SKILL.md
+```
+
+可用的位置（按优先级从低到高）：`~/.agents/skills/` → `~/.graphcode/skills/` → `<工作区>/.agents/skills/` → `<工作区>/.graphcode/skills/`。
+
+系统提示词里**只列名字和描述**，正文由模型自己用 `read` 去读 —— 所以装一堆技能也不会把上下文撑爆；`SKILL.md` 旁边的脚本和参考文档，技能正文里写相对路径就行。`name` 不合规范只会告警仍然加载，缺 `description` 的技能会被跳过（模型没有别的依据知道什么时候该用它）。
+
 ### 人工审批
 
 默认**关**。打开后，`bash` / `write` / `edit` / `delete` / `job_start` 每次执行前都会弹窗，你批准才真的跑，拒绝则告诉模型换个做法。
@@ -107,6 +124,7 @@ graphcode                       # 启动:随机空闲端口 + 自动打开浏览
 | `~/.graphcode/config.json` | API Key（权限 600） |
 | `~/.graphcode/artifacts/<会话>/` | 超大工具输出的落盘文件、压缩前的历史全文 |
 | `~/.graphcode/AGENTS.md` | 全局项目说明书（可选，对所有工作区生效） |
+| `~/.graphcode/skills/` | 全局技能（可选，也可以放 `~/.agents/skills/`） |
 
 数据在用户目录里，跟项目目录无关：换工作区、重装、重新 clone 都不会丢。删除会话会连带清掉它的落盘文件和后台服务。
 
