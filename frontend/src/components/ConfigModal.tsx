@@ -114,8 +114,11 @@ export function ConfigModal(props: Props) {
         onMouseDown={(e) => e.stopPropagation()}
       >
         <div className="config-modal-header">
-          <span className="config-modal-title">⚙ 配置</span>
-          <button className="config-modal-close" onClick={onClose} title="关闭 (Esc)">
+          <div className="config-modal-heading">
+            <span className="config-modal-title">设置</span>
+            <span className="config-modal-subtitle">模型服务、搜索与辅助功能</span>
+          </div>
+          <button className="config-modal-close" onClick={onClose} title="关闭 (Esc)" aria-label="关闭设置">
             ✕
           </button>
         </div>
@@ -160,6 +163,7 @@ export function ConfigModal(props: Props) {
 
             {/* 两个全局开关(输入框补全 / 自动命名标题):不挂在某家服务下面,常驻左栏底部 */}
             <div className="config-assist">
+              <div className="config-nav-title">辅助功能</div>
               <label
                 className="config-check"
                 title="打字停顿后，用模型续写你接下来的话（灰字）。Tab / → 接受，Esc 忽略。"
@@ -190,11 +194,13 @@ export function ConfigModal(props: Props) {
               <>
                 {/* 右栏抬头:哪一家 + 一句话说明(左栏只有名字,放不下这句) */}
                 <div className="config-pane-head">
-                  <span className="config-pane-title">{selectedModel.label}</span>
-                  {selectedModel.name === config?.provider && (
-                    <span className="config-pane-badge">新会话默认</span>
-                  )}
-                  <span className="config-pane-hint">{selectedModel.hint}</span>
+                  <div className="config-pane-title-row">
+                    <span className="config-pane-title">{selectedModel.label}</span>
+                    {selectedModel.name === config?.provider && (
+                      <span className="config-pane-badge">新会话默认</span>
+                    )}
+                  </div>
+                  <div className="config-pane-hint">{selectedModel.hint}</div>
                 </div>
                 {/* key:换一家就重置输入框(不然上一家的草稿会留在框里) */}
                 <ProviderForm
@@ -208,10 +214,10 @@ export function ConfigModal(props: Props) {
             {selectedSearch && (
               <>
                 <div className="config-pane-head">
-                  <span className="config-pane-title">{selectedSearch.label}</span>
-                  <span className="config-pane-hint">
-                    联网搜索 / 抓网页（web_search / web_fetch）
-                  </span>
+                  <div className="config-pane-title-row">
+                    <span className="config-pane-title">{selectedSearch.label}</span>
+                  </div>
+                  <div className="config-pane-hint">联网搜索与网页读取，独立于聊天模型配置</div>
                 </div>
                 <SearchForm
                   key={`search:${selectedSearch.name}`}
@@ -230,6 +236,18 @@ export function ConfigModal(props: Props) {
 /** 搜索那一项的圆点:看联网是不是真的生效(有 Key 且没被关掉) */
 function dotOf(item: SearchProviderView): string {
   return item.enabled ? "saved" : "none";
+}
+
+/** 保存结果轻量显示在操作栏里:成功不是错误,不再铺一条抢眼的整行文字。 */
+function ConfigNotice({ notice }: { notice: Notice }) {
+  return (
+    <div className={`config-message ${notice.kind}`} role="status">
+      <span className="config-message-icon" aria-hidden="true">
+        {notice.kind === "ok" ? "✓" : notice.kind === "warn" ? "!" : "×"}
+      </span>
+      <span>{notice.text}</span>
+    </div>
+  );
 }
 
 /** API Key 那一格:密码框 + 眼睛 + 下面一行状态提示(模型/搜索两个表单共用) */
@@ -510,36 +528,33 @@ function ProviderForm({
       </div>
 
       <div className="config-actions">
-        <button
-          className="config-btn primary"
-          onClick={() => void save()}
-          disabled={busy}
-        >
-          {busy ? "…" : "保存"}
+        <div className="config-action-secondary">
+          {!active && (
+            <button
+              className="config-link"
+              onClick={() => void activate()}
+              disabled={busy || switching}
+              title="设为新会话的默认模型服务（已有会话仍用各自绑定的那家；在会话里切换用输入区工具条的「模型」）"
+            >
+              设为新会话默认
+            </button>
+          )}
+          {provider.saved_key_set && (
+            <button
+              className="config-link danger"
+              onClick={() => void clear()}
+              disabled={busy}
+              title="清除本地保存的 Key（环境变量里的不受影响）"
+            >
+              清除 Key
+            </button>
+          )}
+        </div>
+        {notice && <ConfigNotice notice={notice} />}
+        <button className="config-btn primary config-save" onClick={() => void save()} disabled={busy}>
+          {busy ? "保存中…" : "保存更改"}
         </button>
-        {!active && (
-          <button
-            className="config-btn"
-            onClick={() => void activate()}
-            disabled={busy || switching}
-            title="设为新会话的默认模型服务（已有会话仍用各自绑定的那家；在会话里切换用输入区工具条的「模型」）"
-          >
-            设为新会话默认
-          </button>
-        )}
-        {provider.saved_key_set && (
-          <button
-            className="config-link danger"
-            onClick={() => void clear()}
-            disabled={busy}
-            title="清除本地保存的 Key（环境变量里的不受影响）"
-          >
-            清除 Key
-          </button>
-        )}
       </div>
-
-      {notice && <div className={`config-message ${notice.kind}`}>{notice.text}</div>}
     </div>
   );
 }
@@ -662,26 +677,23 @@ function SearchForm({
       />
 
       <div className="config-actions">
-        <button
-          className="config-btn primary"
-          onClick={() => void save()}
-          disabled={busy}
-        >
-          {busy ? "…" : "保存"}
+        <div className="config-action-secondary">
+          {provider.saved_key_set && (
+            <button
+              className="config-link danger"
+              onClick={() => void clear()}
+              disabled={busy}
+              title="清除保存的 Key（跟 DeepSeek 模型服务共用那一份；环境变量里的不受影响）"
+            >
+              清除 Key
+            </button>
+          )}
+        </div>
+        {notice && <ConfigNotice notice={notice} />}
+        <button className="config-btn primary config-save" onClick={() => void save()} disabled={busy}>
+          {busy ? "保存中…" : "保存更改"}
         </button>
-        {provider.saved_key_set && (
-          <button
-            className="config-link danger"
-            onClick={() => void clear()}
-            disabled={busy}
-            title="清除保存的 Key（跟 DeepSeek 模型服务共用那一份；环境变量里的不受影响）"
-          >
-            清除 Key
-          </button>
-        )}
       </div>
-
-      {notice && <div className={`config-message ${notice.kind}`}>{notice.text}</div>}
     </div>
   );
 }
