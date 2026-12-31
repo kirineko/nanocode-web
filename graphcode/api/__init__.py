@@ -11,7 +11,7 @@
   worker.py            worker:跑图、把图事件翻成前端协议、收尾释放锁
   routes_chat.py       发消息 / 停止 / 恢复 / 压缩 / 审批(含起 worker 的公共流程)
   routes_sessions.py   会话列表 / 详情 / 删除 + 会话级设置(工作区、思考强度、审批开关)
-  routes_config.py     健康检查、API Key 配置
+  routes_config.py     健康检查、模型服务(provider)配置
   routes_jobs.py       后台任务管理
 
 流式事件协议 (NDJSON, 每行一个事件):
@@ -33,6 +33,7 @@
 进程会被中止,未完成的 tool_call 不会写入结果);/api/resume 以 input=None 从挂起任务继续。
 后台任务(服务): jobs.JOBS 维护 Agent 用 job_start/job_stop/job_logs/job_list 启动的常驻
 进程,前端顶栏「▶ 服务」按钮打开右侧抽屉管理;删除会话时会一并停掉该会话的 job。
-配置(API Key): config.py 持久化在 ~/.graphcode/config.json(权限 600),优先级 本地保存 >
-环境变量 DEEPSEEK_API_KEY。
+配置(模型服务): providers.py 是 provider 表(deepseek / local),config.py 持久化在
+~/.graphcode/config.json(权限 600):每家一份 api_key/base_url/model + 一个「当前用哪家」;
+优先级 本地保存 > 环境变量 > provider 默认值。
 """

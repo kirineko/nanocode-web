@@ -5,6 +5,7 @@ import { useMemo, useRef, useState } from "react";
 import { ApprovalModal } from "./components/ApprovalModal";
 import { ChatArea } from "./components/ChatArea";
 import { Composer } from "./components/Composer";
+import { ConfigModal } from "./components/ConfigModal";
 import { HeaderBar } from "./components/HeaderBar";
 import { Sidebar } from "./components/Sidebar";
 import { JobsDrawer } from "./components/JobsDrawer";
@@ -73,13 +74,7 @@ export default function App() {
         onOpenSession={(id) => void sessions.openSession(id)}
         onRemoveSession={(id) => void sessions.removeSession(id)}
         config={shell.config}
-        showConfig={shell.showConfig}
-        onToggleConfig={() => shell.setShowConfig((v) => !v)}
-        onConfigChange={shell.setConfig}
-        suggestEnabled={shell.suggestEnabled}
-        onToggleSuggest={shell.setSuggestEnabled}
-        autoTitleEnabled={shell.autoTitleEnabled}
-        onToggleAutoTitle={shell.setAutoTitleEnabled}
+        onOpenConfig={() => shell.setShowConfig(true)}
       />
 
       <div className="main">
@@ -157,6 +152,18 @@ export default function App() {
           workspace={shell.currentWorkspace}
           busy={store.streaming}
           onDecide={(approved) => void control.decide(approved)}
+        />
+      )}
+
+      {shell.showConfig && (
+        <ConfigModal
+          config={shell.config}
+          onClose={() => shell.setShowConfig(false)}
+          onChange={shell.setConfig}
+          suggestEnabled={shell.suggestEnabled}
+          onToggleSuggest={shell.setSuggestEnabled}
+          autoTitleEnabled={shell.autoTitleEnabled}
+          onToggleAutoTitle={shell.setAutoTitleEnabled}
         />
       )}
 

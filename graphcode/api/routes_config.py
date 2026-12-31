@@ -1,80 +1,148 @@
-"""配置接口:健康检查与 DeepSeek API Key 的读取/保存/清除/检测。"""
+"""配置接口:健康检查,以及模型服务(provider)的选择与各自的 key / 地址 / 模型名。
+
+多 provider 之后「配置」不再只是「一个 DeepSeek key」:
+  - 每个 provider 一份设置(api_key / base_url / model),各存各的;
+  - 另外记一个「当前用哪个」(active),`agent/llm.py` 按它构造模型客户端。
+
+接口里**绝不返回明文 key**(只回脱敏后的 hint)。
+"""
 
 from fastapi import APIRouter
 
 from graphcode import config
-from graphcode.api.schemas import ApiKeyRequest
-from graphcode.settings import DEFAULT_CWD, MODEL
+from graphcode.api.schemas import ApiKeyRequest, ProviderPatchRequest, ProviderRequest
+from graphcode.providers import PROVIDERS, Provider
+from graphcode.settings import DEFAULT_CWD
 
 router = APIRouter()
 
 
-def config_view() -> dict:
-    """配置概览:key 是否就绪、来自哪里、脱敏后的样子(绝不返回明文)"""
-    key = config.effective_api_key()
+def provider_view(provider: Provider) -> dict:
+    """一个 provider 的配置概览(脱敏)。"""
+    key = config.api_key(provider.name)
+    env_key = config.env_api_key(provider.name)
+    saved_key = config.saved_api_key(provider.name)
     return {
-        "model": MODEL,
-        "api_base": config.api_base(),
+        "name": provider.name,
+        "label": provider.label,
+        "description": provider.description,
+        "model": config.model_name(provider.name),
+        "base_url": config.base_url(provider.name),
+        "default_base": provider.default_base,
+        "default_model": provider.default_model,
         "api_key_set": bool(key),
-        "api_key_source": config.api_key_source(),  # saved / env / none
+        "api_key_source": config.api_key_source(provider.name),  # saved / env / none
         "api_key_hint": config.mask_api_key(key),
-        "env_key_set": bool(config.env_api_key()),
-        "env_key_hint": config.mask_api_key(config.env_api_key()),
-        "saved_key_set": bool(config.saved_api_key()),
-        "saved_key_hint": config.mask_api_key(config.saved_api_key()),
-        "config_path": config.CONFIG_PATH,
+        "env_key_name": provider.env_key,
+        "env_key_set": bool(env_key),
+        "env_key_hint": config.mask_api_key(env_key),
+        "saved_key_set": bool(saved_key),
+        "saved_key_hint": config.mask_api_key(saved_key),
+        "web_tools": provider.web_tools,
     }
+
+
+def config_view() -> dict:
+    """配置概览:当前 provider + 每个 provider 一份(脱敏)。"""
+    active = config.active_provider()
+    return {
+        "provider": active.name,
+        "providers": [provider_view(provider) for provider in PROVIDERS.values()],
+        "config_path": config.CONFIG_PATH,
+        # 下面三个是「当前生效的」扁平快照(顶栏的「缺少 API Key」等老读者用)
+        "model": config.model_name(),
+        "api_base": config.base_url(),
+        "api_key_set": bool(config.api_key()),
+    }
+
+
+def _unknown(name: str) -> dict:
+    return {"ok": False, "error": f"未知的模型服务:{name}"}
 
 
 @router.get("/api/health")
 def health():
     return {
         "ok": True,
-        "model": MODEL,
+        "provider": config.active_name(),
+        "model": config.model_name(),
         "cwd": DEFAULT_CWD,
-        # 网页端配置面板保存的 key 优先,其次环境变量 DEEPSEEK_API_KEY
-        "has_api_key": bool(config.effective_api_key()),
+        # 当前生效 provider 的 key 是否就绪
+        "has_api_key": bool(config.api_key()),
         "api_key_source": config.api_key_source(),
     }
 
 
 @router.get("/api/config")
 def get_config():
-    """读取当前配置(API Key 是否就绪 / 来源 / 脱敏提示)"""
+    """当前配置概览(每个 provider 一份,均不含明文 key)"""
     return config_view()
 
 
-@router.post("/api/config/api-key")
-def set_api_key(req: ApiKeyRequest):
-    """保存用户输入的 API Key:先调 DeepSeek /models 校验,无效则拒绝保存。
-
-    校验时网络不通(无法判断)则照样保存,但返回 warning 提示用户。
-    """
-    key = req.api_key.strip()
-    if not key:
-        return {"ok": False, "error": "API Key 不能为空"}
-    verdict, message = config.verify_api_key(key)
-    if verdict is False:
-        return {"ok": False, "error": message}
-    config.set_api_key(key)
-    return {"ok": True, "config": config_view(), "warning": "" if verdict else message}
-
-
-@router.delete("/api/config/api-key")
-def delete_api_key():
-    """清除网页端保存的 API Key(环境变量里的仍然生效)"""
-    config.clear_api_key()
+@router.post("/api/config/active")
+def set_active_provider(req: ProviderRequest):
+    """切换当前生效的模型服务(切完下一轮对话就用它)"""
+    if req.provider not in PROVIDERS:
+        return _unknown(req.provider)
+    config.set_active(req.provider)
     return {"ok": True, "config": config_view()}
 
 
-@router.post("/api/config/detect")
-def detect_env_key():
-    """检测环境变量 DEEPSEEK_API_KEY(返回是否检测到、脱敏提示、当前生效来源)"""
-    env_key = config.env_api_key()
+@router.post("/api/config/providers/{name}")
+def update_provider(name: str, req: ProviderPatchRequest):
+    """保存某个 provider 的设置。给了 api_key 就先校验(无效则拒绝保存)。
+
+    校验时网络不通(无法判断)照样保存,但返回 warning 提示用户。
+    """
+    if name not in PROVIDERS:
+        return _unknown(name)
+
+    api_key = req.api_key.strip() if req.api_key is not None else None
+    patch: dict[str, str | None] = {}
+    if api_key:
+        verdict, message = config.verify_api_key(
+            api_key, req.base_url.strip() if req.base_url else None
+        )
+        if verdict is False:
+            return {"ok": False, "error": message}
+        if not verdict:
+            warning = message
+        else:
+            warning = ""
+        patch["api_key"] = api_key
+    else:
+        warning = ""
+    if req.base_url is not None:
+        patch["base_url"] = req.base_url.strip()
+    if req.model is not None:
+        patch["model"] = req.model.strip()
+    if not patch:
+        return {"ok": False, "error": "没有要保存的内容"}
+
+    config.set_fields(name, **patch)
+    return {"ok": True, "config": config_view(), "warning": warning}
+
+
+@router.delete("/api/config/providers/{name}/api-key")
+def delete_provider_key(name: str):
+    """清除某个 provider 保存的 key(环境变量里的仍然生效)"""
+    if name not in PROVIDERS:
+        return _unknown(name)
+    config.clear_api_key(name)
+    return {"ok": True, "config": config_view()}
+
+
+@router.post("/api/config/providers/{name}/detect")
+def detect_provider_env(name: str):
+    """检测某个 provider 的环境变量 key 是否可用(返回脱敏提示)"""
+    if name not in PROVIDERS:
+        return _unknown(name)
+    provider = PROVIDERS[name]
+    env_key = config.env_api_key(name)
     return {
         "ok": True,
         "detected": bool(env_key),
         "hint": config.mask_api_key(env_key),
-        "env_key_name": config.ENV_KEY,
+        "env_key_name": provider.env_key,
         "config": config_view(),
     }

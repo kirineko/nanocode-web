@@ -23,34 +23,39 @@ from graphcode.settings import (
     AUX_REASONING_EFFORT,
     BASH_TIMEOUT,
     DEFAULT_REASONING_EFFORT,
-    MODEL,
     REASONING_EFFORTS,
     SUMMARY_MAX_TOKENS,
     USER_AGENT,
 )
 
-# 模型客户端按「当前生效的 API Key」延迟构造并缓存:key 来自 config.effective_api_key()
-# (网页端配置面板保存的值优先,其次环境变量 DEEPSEEK_API_KEY)。这样在网页端换 key
-# 立刻生效,不用重启服务;同一个 key 仍然复用同一个客户端实例。
-_models: dict[tuple[str, str, int | None, float | None], Any] = {}
+# 模型客户端按「当前生效的 provider + 它的 key/base/model」延迟构造并缓存:这些值来自
+# config(网页端「配置」面板保存的优先,其次环境变量,再次 provider 默认值)。这样在面板里
+# 换 provider / 换 key / 换模型都立刻生效,不用重启服务;相同的组合复用同一个客户端实例。
+_models: dict[tuple[str, str, str, str, int | None, float | None], Any] = {}
 _models_lock = threading.Lock()
 
 
 def chat_model(max_tokens: int | None = None, timeout: float | None = None):
-    """按当前生效的 API Key 取聊天模型(同 key/base/max_tokens/timeout 复用缓存)"""
-    key = config.effective_api_key()
+    """按当前生效的 provider 取聊天模型(同 provider/model/base/key 复用缓存)。"""
+    provider = config.active_provider()
+    key = config.api_key()
     if not key:
         raise RuntimeError(
-            "未配置 DeepSeek API Key:请在左侧「配置」面板填写,"
-            f"或设置环境变量 {config.ENV_KEY}"
+            f"未配置{provider.label}的 API Key:请在左侧「配置」面板填写,"
+            f"或设置环境变量 {provider.env_key}"
         )
-    cache_key = (key, config.api_base(), max_tokens, timeout)
+    base = config.base_url()
+    model = config.model_name()
+    cache_key = (provider.name, model, base, key, max_tokens, timeout)
     with _models_lock:
         cached = _models.get(cache_key)
         if cached is None:
             kwargs: dict[str, Any] = {
                 "api_key": key,
-                "api_base": f"{config.api_base()}/v1",
+                "model_provider": provider.model_provider,
+                # base 约定不带 /v1(config.base_url() 已经把末尾的 /v1 去掉了),
+                # 这里统一拼一次
+                "base_url": f"{base}/v1",
                 # 出站请求统一带 User-Agent(见 settings.USER_AGENT)。
                 # 这里是 openai SDK 的 default_headers:不传的话它会发 `OpenAI/Python 3.x`
                 # —— 不是我们的身份,有些网关/WAF 会按 UA 拦(而且日志里认不出谁在调)。
@@ -60,9 +65,9 @@ def chat_model(max_tokens: int | None = None, timeout: float | None = None):
                 kwargs["max_tokens"] = max_tokens
             if timeout is not None:
                 kwargs["timeout"] = timeout
-            cached = init_chat_model(MODEL, **kwargs)
-            # key 变了以后旧实例不会被命中,这里顺手清掉,免得缓存无限增长
-            for stale in [k for k in _models if k[0] != key]:
+            cached = init_chat_model(model, **kwargs)
+            # 换 provider / 换 key 以后旧实例不会被命中,这里顺手清掉,免得缓存无限增长
+            for stale in [k for k in _models if k[0] != provider.name or k[3] != key]:
                 _models.pop(stale, None)
             _models[cache_key] = cached
         return cached

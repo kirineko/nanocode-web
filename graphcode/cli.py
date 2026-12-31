@@ -9,9 +9,9 @@ from langchain.messages import HumanMessage
 from langchain_core.runnables import RunnableConfig
 from langgraph.types import Command
 
+from graphcode import config as app_config
 from graphcode.agent import RECURSION_LIMIT, agent
 from graphcode.common.runtime import workspace
-from graphcode.settings import MODEL
 
 
 def cli_config(thread_no: int) -> RunnableConfig:
@@ -88,7 +88,7 @@ def run_compact(config: RunnableConfig, focus: str) -> None:
 
 
 def main() -> None:
-    print(f"graphcode | {MODEL} | {workspace()}")
+    print(f"graphcode | {app_config.model_name()} | {workspace()}")
     # 历史由 checkpointer 管理,每轮只传新增的用户消息;
     # /c 通过切换 thread_id 开启全新会话
     thread_no = 0

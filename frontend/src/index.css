@@ -2826,7 +2826,8 @@ body {
   word-break: break-word;
 }
 
-/* 左侧边栏底部:配置面板(DeepSeek API Key)—— 只有一行状态 + 一个输入框 */
+/* 左侧边栏底部:配置入口(一行状态:⚙ 配置 · 圆点 · 已配置/环境变量/未配置)。
+   点它开配置弹窗(见下面 .config-mask 那一组)。 */
 .config-block {
   flex-shrink: 0;
   border-top: 1px solid var(--border);
@@ -2895,15 +2896,186 @@ body {
   font-size: 10px;
 }
 
-.config-panel {
-  margin-top: 6px;
-  padding: 8px;
+/* ---- 配置弹窗(components/ConfigModal.tsx)----
+   与审批弹窗(.approval-mask / .approval-modal)同款遮罩 + 居中卡片,但内容更宽:
+   上面一排服务商 tab,下面是选中那家的表单。 */
+.config-mask {
+  position: fixed;
+  inset: 0;
+  background: rgba(31, 35, 40, 0.45);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  z-index: 50;
+}
+
+.config-modal {
+  width: min(620px, 100%);
+  max-height: 86vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: 0 12px 32px rgba(31, 35, 40, 0.24);
+  overflow: hidden;
+}
+
+.config-modal-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 16px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+}
+
+.config-modal-title {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.config-modal-close {
+  margin-left: auto;
+  border: none;
+  background: none;
+  color: var(--muted);
+  font-size: 13px;
+  cursor: pointer;
+  padding: 2px 6px;
+  border-radius: 6px;
+}
+
+.config-modal-close:hover {
+  background: var(--border);
+  color: var(--text);
+}
+
+.config-modal-body {
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  overflow-y: auto;
+}
+
+.config-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.config-section-title {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--muted);
+}
+
+/* 服务商选择:横向几个胶囊 tab,当前编辑的那个描蓝边 */
+.config-tabs {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.config-tab {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
   border: 1px solid var(--border);
   border-radius: 8px;
   background: var(--bg);
+  color: var(--text);
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.config-tab:hover {
+  border-color: var(--accent);
+}
+
+.config-tab.active {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.config-tab-badge {
+  font-size: 10px;
+  font-weight: 500;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  color: var(--accent);
+}
+
+/* 一家 provider 的表单 */
+.provider-form {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 12px;
+}
+
+.provider-desc {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.config-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.config-field > span:first-child {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.config-field input {
+  width: 100%;
+  min-width: 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  padding: 7px 9px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+}
+
+.config-field input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.config-hint {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.config-hint.saved,
+.config-hint.env {
+  color: var(--green);
+}
+
+.config-hint.none {
+  color: var(--red);
+}
+
+.config-hint.active-hint {
+  color: var(--accent);
+}
+
+.config-path {
+  font-size: 11px;
+  color: var(--muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  word-break: break-all;
 }
 
 .config-key-input {

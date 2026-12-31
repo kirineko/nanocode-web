@@ -5,8 +5,9 @@ import queue
 
 from fastapi.responses import JSONResponse, StreamingResponse
 
+from graphcode import config
 from graphcode.api.runtime import SHUTDOWN, EventQueue, session_workspace
-from graphcode.settings import DEFAULT_CWD, MODEL
+from graphcode.settings import DEFAULT_CWD
 
 
 def stream_response(
@@ -18,7 +19,7 @@ def stream_response(
         meta = {
             "type": "meta",
             "session_id": session_id,
-            "model": MODEL,
+            "model": config.model_name(),
             # 该会话实际使用的工作区(空值回落默认工作区)
             "cwd": workspace if workspace is not None else session_workspace(session_id),
         }

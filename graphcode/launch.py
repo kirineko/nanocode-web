@@ -69,7 +69,6 @@ def serve(host: str = DEFAULT_HOST, port: int = 0, open_browser: bool = True) ->
     """启动 Web 服务;port=0 表示随机空闲端口。返回进程退出码。"""
     from graphcode import config
     from graphcode.api.app import DIST_DIR, app
-    from graphcode.settings import MODEL
 
     sock = bind_socket(host, port)
     actual_port = int(sock.getsockname()[1])
@@ -83,7 +82,8 @@ def serve(host: str = DEFAULT_HOST, port: int = 0, open_browser: bool = True) ->
         app, log_level="warning", lifespan="on", timeout_graceful_shutdown=3
     )
     server = GraphcodeServer(uv_config)
-    print(f"graphcode | {MODEL}")
+    active = config.active_provider()
+    print(f"graphcode | {active.label} / {config.model_name()}")
     print(f"➜  {url}" + (f"  (监听 {host}:{actual_port})" if browse_host != host else ""))
     print(f"   数据目录 {config.DATA_DIR}  ·  Ctrl+C 停止")
     if DIST_DIR is None:

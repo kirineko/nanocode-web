@@ -86,3 +86,17 @@ class JobStartRequest(BaseModel):
 
 class ApiKeyRequest(BaseModel):
     api_key: str = Field(min_length=1, max_length=400)
+
+
+class ProviderRequest(BaseModel):
+    """切换当前生效的模型服务(provider 名,如 deepseek / local)。"""
+
+    provider: str = Field(min_length=1, max_length=40)
+
+
+class ProviderPatchRequest(BaseModel):
+    """保存某个 provider 的字段:给的才改(api_key 空串 = 清除保存值)。"""
+
+    api_key: str | None = Field(default=None, max_length=400)
+    base_url: str | None = Field(default=None, max_length=500)
+    model: str | None = Field(default=None, max_length=200)

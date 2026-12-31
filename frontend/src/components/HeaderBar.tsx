@@ -33,7 +33,7 @@ export function HeaderBar(props: Props) {
           <button
             className="key-missing"
             onClick={props.onOpenConfig}
-            title="在左侧「配置」面板填写 DeepSeek API Key,或设置环境变量 DEEPSEEK_API_KEY"
+            title="在「配置」里填写当前模型服务的 API Key,或设置对应的环境变量"
           >
             ⚠ 缺少 API Key
           </button>

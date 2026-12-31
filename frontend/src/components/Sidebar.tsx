@@ -9,7 +9,7 @@
  *    - 删除按钮只在悬停/选中/键盘聚焦时出现,平时不占视觉。
  */
 
-import { ConfigPanel } from "./ConfigPanel";
+import { ConfigToggle } from "./ConfigToggle";
 import type { ConfigView, SessionMeta } from "../types";
 import type { WorkspaceGroup } from "../utils/workspace";
 import { formatTime, workspaceLabel } from "../utils/workspace";
@@ -32,22 +32,15 @@ type Props = {
   onOpenSession: (id: string) => void;
   onRemoveSession: (id: string) => void;
   config: ConfigView | null;
-  showConfig: boolean;
-  onToggleConfig: () => void;
-  onConfigChange: (config: ConfigView) => void;
-  /** AI 辅助功能开关(配置面板里的两个勾选框) */
-  suggestEnabled: boolean;
-  onToggleSuggest: (value: boolean) => void;
-  autoTitleEnabled: boolean;
-  onToggleAutoTitle: (value: boolean) => void;
+  /** 打开配置弹窗(配置本体在 components/ConfigModal.tsx) */
+  onOpenConfig: () => void;
 };
 
 export function Sidebar(props: Props) {
   const {
     groups, sessionsCount, currentWorkspace, sessionId, streaming, remoteRunning,
     pendingApprovals, streamingIds, collapsedGroups, onToggleGroup, onOpenWorkspace,
-    onNewSession, onOpenSession, onRemoveSession, config, showConfig, onToggleConfig,
-    onConfigChange, suggestEnabled, onToggleSuggest, autoTitleEnabled, onToggleAutoTitle,
+    onNewSession, onOpenSession, onRemoveSession, config, onOpenConfig,
   } = props;
   const busy = streaming || remoteRunning;
 
@@ -104,16 +97,7 @@ export function Sidebar(props: Props) {
         ))}
       </div>
 
-      <ConfigPanel
-        config={config}
-        open={showConfig}
-        onToggle={onToggleConfig}
-        onChange={onConfigChange}
-        suggestEnabled={suggestEnabled}
-        onToggleSuggest={onToggleSuggest}
-        autoTitleEnabled={autoTitleEnabled}
-        onToggleAutoTitle={onToggleAutoTitle}
-      />
+      <ConfigToggle config={config} onOpen={onOpenConfig} />
     </aside>
   );
 }

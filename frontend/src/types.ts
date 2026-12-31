@@ -91,6 +91,8 @@ export type HistoryPage = {
 
 export type Health = {
   ok: boolean;
+  /** 当前生效的模型服务(deepseek / local) */
+  provider?: string;
   model: string;
   cwd: string;
   has_api_key: boolean;
@@ -98,18 +100,42 @@ export type Health = {
   api_key_source?: "saved" | "env" | "none";
 };
 
-/** 配置概览(/api/config):只给脱敏后的提示,不含明文 key */
-export type ConfigView = {
+/** 一个模型服务(provider)的配置概览(都脱敏,不含明文 key) */
+export type ProviderView = {
+  name: string;
+  label: string;
+  /** 一句话说明(面板里的副标题) */
+  description: string;
+  /** 生效中的模型名 / 接口地址(已把「默认值」「环境变量」「本地保存」合成最终结果) */
   model: string;
-  api_base: string;
+  base_url: string;
+  /** provider 自带的默认值(输入框的占位提示) */
+  default_base: string;
+  default_model: string;
   api_key_set: boolean;
   api_key_source: "saved" | "env" | "none";
   api_key_hint: string;
+  /** 环境变量名(如 DEEPSEEK_API_KEY)与是否检测到 */
+  env_key_name: string;
   env_key_set: boolean;
   env_key_hint: string;
+  /** 本地保存的 key 是否在 */
   saved_key_set: boolean;
   saved_key_hint: string;
+  /** 这一家有没有联网工具接口(现在只有 DeepSeek 有) */
+  web_tools: boolean;
+};
+
+/** 配置概览(/api/config):当前 provider + 所有 provider 各一份(都脱敏) */
+export type ConfigView = {
+  /** 当前生效的 provider 名 */
+  provider: string;
+  providers: ProviderView[];
   config_path: string;
+  /** 「当前生效的」扁平快照(顶栏的「缺少 API Key」等用) */
+  model: string;
+  api_base: string;
+  api_key_set: boolean;
 };
 
 /** 会话列表项(来自 SQLite sessions 表) */

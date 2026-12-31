@@ -24,6 +24,9 @@ from graphcode.settings import (
     WEB_TIMEOUT,
 )
 
+# 联网工具走哪一家的配置(key / 地址)。见 tool_api_post 的 docstring。
+WEB_PROVIDER = "deepseek"
+
 
 # ---------------------------------------------------------------- 工具 API 调用
 def sleep_interruptible(seconds: float) -> bool:
@@ -55,11 +58,20 @@ def api_error_message(text: str) -> str:
 def tool_api_post(
     path: str, payload: dict[str, Any]
 ) -> tuple[dict[str, Any] | None, str | None]:
-    """POST 到 DeepSeek 工具 API,返回 (解析后的 JSON, 错误字符串)。"""
-    api_key = config.effective_api_key()
+    """POST 到 DeepSeek 工具 API,返回 (解析后的 JSON, 错误字符串)。
+
+    联网工具**固定走 deepseek 这一家的配置**(key / 地址):`/v1/tools/search`、
+    `/v1/tools/fetch` 目前只有 DeepSeek 官方有,跟聊天模型用哪家无关 —— 模型切到本地
+    服务时,只要配置里还有 DeepSeek 的 key,联网工具照样能用(以后接独立 search provider
+    再改这里)。
+    """
+    api_key = config.api_key(WEB_PROVIDER)
     if not api_key:
-        return None, "error: DeepSeek API Key is not configured"
-    url = f"{config.api_base()}{path}"
+        return None, (
+            "error: web tools need a DeepSeek API key (currently only DeepSeek provides "
+            "the search/fetch API). Add one under「配置」→ DeepSeek."
+        )
+    url = f"{config.base_url(WEB_PROVIDER)}{path}"
     # 出站请求统一带 User-Agent(见 settings.USER_AGENT);不写就是 python-httpx/…
     headers = {
         "Authorization": f"Bearer {api_key}",

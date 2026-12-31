@@ -342,46 +342,57 @@ export async function setReasoningEffort(
   await postJson("/api/reasoning-effort", { session_id: sessionId, effort });
 }
 
-// ------------------------------------------------------------------ 配置(API Key)
+// ------------------------------------------------------------------ 配置(模型服务 / API Key)
 
 export async function fetchHealth(): Promise<Health> {
   return getJson<Health>("/api/health");
 }
 
-/** 读取配置概览(API Key 是否就绪、来源、脱敏提示) */
+/** 读取配置概览(当前模型服务 + 每个服务各一份,都脱敏) */
 export async function fetchConfig(): Promise<ConfigView> {
   return getJson<ConfigView>("/api/config");
 }
 
-/** 保存用户输入的 API Key(后端会先校验,无效则返回 error) */
-export async function saveApiKey(
-  apiKey: string,
+/** 切换当前生效的模型服务(下一轮对话生效) */
+export async function setActiveProvider(
+  provider: string,
+): Promise<{ ok: boolean; config?: ConfigView; error?: string }> {
+  return postJson<{ ok: boolean; config?: ConfigView }>("/api/config/active", { provider });
+}
+
+/** 保存某个模型服务的设置(只传要改的字段;api_key 传空串 = 清除保存值) */
+export async function saveProvider(
+  name: string,
+  patch: { api_key?: string; base_url?: string; model?: string },
 ): Promise<{ ok: boolean; config?: ConfigView; error?: string; warning?: string }> {
-  const res = await fetch("/api/config/api-key", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ api_key: apiKey }),
+  return postJson<{ ok: boolean; config?: ConfigView; warning?: string }>(
+    `/api/config/providers/${encodeURIComponent(name)}`,
+    patch,
+  );
+}
+
+/** 清除某个模型服务本地保存的 API Key(环境变量里的仍然生效) */
+export async function clearProviderKey(
+  name: string,
+): Promise<{ ok: boolean; config?: ConfigView; error?: string }> {
+  const res = await fetch(`/api/config/providers/${encodeURIComponent(name)}/api-key`, {
+    method: "DELETE",
   });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return res.json();
 }
 
-/** 清除网页端保存的 API Key(环境变量里的仍然生效) */
-export async function clearApiKey(): Promise<{ ok: boolean; config?: ConfigView }> {
-  const res = await fetch("/api/config/api-key", { method: "DELETE" });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  return res.json();
-}
-
-/** 检测环境变量 DEEPSEEK_API_KEY 是否可用 */
-export async function detectEnvKey(): Promise<{
+/** 检测某个模型服务的环境变量 key 是否可用 */
+export async function detectProviderEnv(name: string): Promise<{
   ok: boolean;
   detected: boolean;
   hint: string;
   env_key_name: string;
   config?: ConfigView;
 }> {
-  const res = await fetch("/api/config/detect", { method: "POST" });
+  const res = await fetch(`/api/config/providers/${encodeURIComponent(name)}/detect`, {
+    method: "POST",
+  });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return res.json();
 }
