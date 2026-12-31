@@ -38,11 +38,10 @@ frontend/src/
 ├─ hooks/           useChatStore(状态容器)、useChatRun(发消息 + 事件流)、useRunControl(审批/继续/停止/压缩)、
 │                   useSessions(会话切换/工作区/开关)、useAttachments(图片)、useAppShell(启动加载 + 滚动 + 轮询)
 ├─ components/      Sidebar、HeaderBar(含 Logo/审批开关/界面模式)、ChatArea(含 Markdown/思考块/工具卡/
-│                   精简模式的过程折叠块)、Composer、ConfigPanel、WorkspacePicker、ApprovalModal、
-│                   ContextBar、JobsDrawer
+│                   精简模式的过程折叠块)、Composer、ConfigToggle + ConfigModal(配置弹窗)、
+│                   WorkspacePicker、ApprovalModal、ContextBar、JobsDrawer
 └─ utils/           turns.ts(工具卡片状态变换)、exchanges.ts(精简模式分组)、workspace.ts(工作区归拢/时间格式)
 
-web_server.py / agent.py 只是向后兼容的入口(转发到 graphcode.api.app / graphcode.cli);
 `graphcode` 命令(`graphcode/launch.py`)默认起 Web 服务。
 ```
 
@@ -316,9 +315,7 @@ checkpoint 互不相干,同一个进程里可以同时跑。实测 3 个会话�
   (`llm_call` / `tool_node` / `limit_node` 的产物);`compact_node` 不碰流水;
 - 恢复运行时同一个节点会被重放,重放出来的消息按 `key` 去重(`INSERT OR IGNORE`),
   所以界面历史里不会有重复条目;
-- 每行都是一个小 JSON,不是 LangChain 消息对象,所以按页读很便宜(不必反序列化 checkpoint);
-- 升级前就存在的会话只有 checkpoint:`ensure_history()` 会在第一次被读写时把 checkpoint
-  里的消息补进流水(如果那时已经压缩过,补出来的就是压缩后剩下的那些)。
+- 每行都是一个小 JSON,不是 LangChain 消息对象,所以按页读很便宜(不必反序列化 checkpoint)。
 
 ### payload 的 zlib 压缩(为什么流水不会把库撑大)
 
@@ -330,10 +327,7 @@ checkpoint 有 `KEEP_CHECKPOINTS` + 上下文压缩封顶,是**有界**的;流�
 - **图片(data URL)只能压掉 base64 的膨胀**:base64 把二进制放大约 33%,zlib 能还回来一部分
   (实测一个 PNG 转成 data URL 后 55.4KB → 41.4KB),对已经压缩的 JPEG/PNG 本身无能为力 ——
   带图会话要省空间得另想办法(把图挪出 SQLite、按 hash 去重);
-- 读的时候按存储类型区分:`typeof(payload)='blob'` 是压缩过的(解压后 `json.loads`),
-  `'text'` 是早期版本写的明文行(直接 `json.loads`)—— 所以**不需要迁移也能混着读**;
-- `history.compress_legacy()` 在 `storage/__init__.py` 导入时跑一次,把老明文行分批压成 BLOB
-  (幂等:压过的行 `typeof` 变成 `blob`,不再被选中);没有老数据时只是一次空查询;
+- 读的时候一律是 `zlib.decompress` 后 `json.loads`(payload 列只存 BLOB);
 - 代价:读一页 80 条要解压几十 KB(实测 1MB 全量解压 3.9ms),可忽略;
 - 压缩省下的空间在 SQLite 里先变成空闲页(文件不会立刻变小),空闲页超过 32MB 时
   启动的 `reclaim_space()` 会 `VACUUM` 还回去;不 VACUUM 的话这些页会被后续写入复用。
@@ -882,10 +876,7 @@ DeepSeek 的**上下文硬盘缓存**对所有请求默认开启,规则和 Anthr
   (差 50 倍单价,99% 与 90% 的花费差了近 5 倍,所以值得分档);
 - 悬停可看明细(三行):命中率 + 调用次数、命中/未命中 tokens、当前档位说明;
 - 运行中实时更新:`context` 流式事件里带了这份累计(`{"type":"context","context":...,"usage":...}`),
-  每次 `llm_call` / 压缩后都会发一次;
-- 升级前就存在的会话没有累计记录:`session_state()` 首次读它时用 checkpoint 里**还在的**消息
-  usage 补一份(`usage.seed`,只在一行都没有时写)。已经压缩过的会话只能补回「保留下来的那段」
-  (更早的消息不在 checkpoint 里了),之后继续累加。
+  每次 `llm_call` / 压缩后都会发一次。
 
 **实测(用真实接口验证过的规则,`tests` 里没有,数字来自开发时的实验):**
 
@@ -975,16 +966,14 @@ ChatOpenAI 是 0 字。ChatDeepSeek 就是「DeepSeek 风格的 OpenAI 兼容客
     "local": {"api_key": "sk-…", "model": "export", "context_window": 32768}
   },
   "search": {
-    "provider": "deepseek",
-    "providers": {"deepseek": {"api_key": "sk-…", "base_url": "https://api.deepseek.com"}}
+    "providers": {"deepseek": {"enabled": true}}
   }
 }
 ```
 
 每家可存 `api_key` / `base_url` / `model` / `context_window`(最后一个是从模型列表里带回来
-的整数,见下);搜索那段只有 `{"enabled": bool}`(见下)。旧格式(顶层只有一个 `"api_key"`)
-读到时自动当成 deepseek 的 key(写回时换成新格式);不认识的 provider 段直接忽略(配置被手改
-坏时不至于起不来)。保存后**立即生效**,不用重启 —— `agent.llm.chat_model()` 按
+的整数,见下);搜索那段只有 `{"enabled": bool}`(见下)。不认识的 provider 段直接忽略(配置
+被手改坏时不至于起不来)。保存后**立即生效**,不用重启 —— `agent.llm.chat_model()` 按
 (provider, model, base, key) 懒加载并缓存。
 
 ### 搜索服务(search provider)与联网开关
@@ -992,10 +981,8 @@ ChatOpenAI 是 0 字。ChatDeepSeek 就是「DeepSeek 风格的 OpenAI 兼容客
 **凭据是一套**:DeepSeek 的 API Key 就一个,搜索**跟同名模型服务共用**——`search_api_key()`
 = `api_key("deepseek")`(保存的 > `DEEPSEEK_API_KEY`),`search_base_url()` =
 `base_url("deepseek")`。所以「在模型里填了 key,搜索就不用再填」,反过来在搜索面板里填
-也是写进 `providers.deepseek.api_key`(一边填好另一边就亮)。环境变量也还是
-`DEEPSEEK_API_KEY` / `DEEPSEEK_API_BASE`,**不再有** `DEEPSEEK_SEARCH_*`(上一版加过,
-多余了:同一个 key)。上一版存过 `search.providers.deepseek.api_key` 的配置读到时会把
-那个 key 挪到 `providers.deepseek.api_key`(模型那边没填的话)。
+也是写进 `providers.deepseek.api_key`(一边填好另一边就亮)。环境变量就是
+`DEEPSEEK_API_KEY` / `DEEPSEEK_API_BASE`(没有单独的 `DEEPSEEK_SEARCH_*`)。
 
 **config.json 的 search 段只剩开关**:
 
@@ -1021,12 +1008,12 @@ ChatOpenAI 是 0 字。ChatDeepSeek 就是「DeepSeek 风格的 OpenAI 兼容客
   web_search 的调用,或模型自己硬编工具名时不至于白发一次注定失败的请求)。
   `tools_by_name` 仍是**全集**(回放老会话的 web_search 调用要能找到它)。
 
-`search.provider` 不再存:现在只有一家搜索服务,接口里没有「切换搜索服务」(等有第二家再加
+搜索配置不记 `provider`:现在只有一家搜索服务,接口里没有「切换搜索服务」(等有第二家再加
 `POST /api/config/search/active` + 弹窗里的选择)。
 
 接口上保存搜索 key 的校验沿用 `verify_api_key`(现存搜索服务就是 DeepSeek 自家 API,
 `/v1/models` 能验 key),按**搜索的地址**(`search_base_url`)验,不能按「当前模型」的
-—— 模型切到本机 omlx 时拿本地地址去验 DeepSeek key 会 401(上一版这么写过,测试抓到)。
+—— 模型切到本机 omlx 时拿本地地址去验 DeepSeek key 会 401(踩过,测试抓到)。
 
 ### 模型列表与上下文窗口
 
@@ -1149,8 +1136,7 @@ API Key(就是 DeepSeek 那一份,状态行写着 `已保存 sk-…d250 · 与�
   配了 `timeout_graceful_shutdown=3` 兜底。以前生成器死等 `events.get()`,只要浏览器还挂着
   一条流连接,uvicorn 的优雅关闭就无限等它结束,表现是 Ctrl+C 没反应、只能 `kill -9`;
 - `graphcode chat` 走终端交互(与网页端功能对应:/q 退出、/c 清空会话、/compact 压缩);
-- `python -m graphcode` 等价于 `graphcode` 命令;`uvicorn graphcode.api.app:app` 与老的
-  `uvicorn web_server:app` 也仍然可用;
+- `python -m graphcode` 等价于 `graphcode` 命令;`uvicorn graphcode.api.app:app` 直接起 API;
 - 数据在 `~/.graphcode/`(`graphcode.db` + `config.json`),与项目目录无关,换工作区/重装都不丢历史。
 
 分发名是 **`graphcode-cli`**(PyPI 上的 `graphcode` 已被别人占用),装完命令是 `graphcode`,
