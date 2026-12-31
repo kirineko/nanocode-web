@@ -117,6 +117,21 @@ SUGGEST_TIMEOUT = 6.0  # 补全最多等多久:超时当作没有,不能拖累�
 AGENTS_FILE = "AGENTS.md"
 AGENTS_MAX_CHARS = 8_000  # 注入的说明书最多多少字符(超了截断并说明)
 
+# Agent Skills(agentskills.io 标准,见 common/skills.py):每个 skill 是一个目录,里面
+# 必须有 SKILL.md(YAML frontmatter 的 name/description + markdown 正文)。
+# system 提示词里**只列 name + description + 路径**,正文让模型自己 read 去取
+# (渐进披露):一份 SKILL.md 动辄几千字,全塞进提示词就是每轮都为没用上的 skill 付 token。
+SKILL_FILE = "SKILL.md"
+SKILLS_DIR = "skills"  # skills 目录名,拼在下面两个根下面
+SKILLS_STANDARD_ROOT = ".agents"  # 跨客户端约定:<scope>/.agents/skills/
+SKILLS_NATIVE_ROOT = ".graphcode"  # graphcode 自己的:<scope>/.graphcode/skills/
+SKILL_NAME_MAX = 64  # 规范:name 1-64 字符,小写字母/数字/连字符
+SKILL_DESCRIPTION_MAX = 1024  # 规范:description 1-1024 字符
+SKILL_FILE_MAX_BYTES = 1_000_000  # SKILL.md 超过 1MB 就不读了(正常一份几 KB)
+SKILLS_MAX_CHARS = 12_000  # 提示词里那段 skill 列表最多多少字符(超了截断并说明)。
+# 实测本机 14 个真 skill 未截断是 5970 字符(约 2000 token):说 4000 会把后一半 skill
+# 直接截掉。12K 字符 ≈ 4000 token,占 1M 窗口的 0.4%,留到 50 个 skill 也还够用。
+
 # 工具结果里的固定文案(前后端都按它们判断取消/拒绝/中断)
 CANCELLED_TOOL_RESULT = "error: cancelled by user"
 REJECTED_TOOL_RESULT = "error: tool call rejected by user (未通过人工审批)"

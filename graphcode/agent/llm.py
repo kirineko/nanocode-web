@@ -17,6 +17,7 @@ from graphcode.agent.history import (
 )
 from graphcode.agent.tools import tools
 from graphcode.common.instructions import load_instructions
+from graphcode.common.skills import skills_prompt
 from graphcode.common.runtime import current_reasoning_effort, is_cancelled, workspace
 from graphcode.settings import (
     AUX_REASONING_EFFORT,
@@ -221,7 +222,8 @@ def build_system_prompt(summary: str = "", history_path: str = "") -> str:
     (system 提示词),压缩后自然变了(压缩本来就换掉整个前缀);分叉摘要要传同一个值。
 
     工作区 / 全局的 AGENTS.md(项目说明书)插在基础说明之后、摘要之前:它是**稳定**的
-    一段(改了才会变),放在会变的摘要前面,前缀缓存才不会被白白改掉。
+    一段(改了才会变),放在会变的摘要前面,前缀缓存才不会被白白改掉。技能列表
+    (`## Skills`,见 common/skills.py)也是稳定的一段,跟在说明书后面、同样在摘要前面。
     """
     prompt = (
         "You are a coding agent. You help the user read, write and refactor code.\n"
@@ -243,6 +245,9 @@ def build_system_prompt(summary: str = "", history_path: str = "") -> str:
             "general guidance above when they conflict:\n\n"
             f"{instructions}"
         )
+    skills = skills_prompt()
+    if skills:
+        prompt += "\n\n" + skills
     if summary:
         prompt += (
             "\n\n## Summary of earlier conversation\n"
