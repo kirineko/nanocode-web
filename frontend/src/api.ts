@@ -48,6 +48,8 @@ export type AgentEvent =
   | { type: "error"; content: string }
   /** 模型给会话自动起好了标题(侧栏里那一行直接换掉,不用等列表刷新) */
   | { type: "title"; session_id: string; title: string }
+  /** 运行中排队/插队的消息被消费了:前端把「排队中」占位换成正式回合 */
+  | { type: "queue_consumed"; items: { id: string; text: string }[] }
   | { type: "done" };
 
 // ------------------------------------------------------------------ 通用请求
@@ -64,7 +66,7 @@ async function errorMessage(res: Response): Promise<string> {
   return message;
 }
 
-/** 流式 POST,逐行解析 NDJSON 事件 */
+/** 流式 POST,逐行解析 NDJSON 事件(resume / approve / compact 用;/api/chat 有自己的 202 分支) */
 async function streamNdjson(
   url: string,
   body: unknown,
@@ -78,8 +80,101 @@ async function streamNdjson(
     signal,
   });
   if (!res.ok || !res.body) throw new Error(await errorMessage(res));
+  await readNdjson(res, onEvent);
+}
 
-  const reader = res.body.getReader();
+/** 普通 JSON POST;后端返回 {ok:false,error} 时抛出该错误 */
+async function postJson<T>(url: string, body: unknown): Promise<T> {
+  const res = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const data = (await res.json()) as T & { error?: string };
+  if (data.error) throw new Error(data.error);
+  return data;
+}
+
+/** 会话正在运行时发送消息的受理结果(后端返回 202):interrupt=插队 / enqueue=排队 */
+export type QueuedAck = {
+  queued: true;
+  mode: "interrupt" | "enqueue";
+  id: string;
+  session_id: string;
+};
+
+/** 普通 JSON GET(非 2xx 抛错) */
+async function getJson<T>(url: string): Promise<T> {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return (await res.json()) as T;
+}
+
+// ------------------------------------------------------------------ 运行一轮对话
+
+/** 发送一条用户消息（可带图片） */
+export type ChatPayload = {
+  message: string;
+  sessionId: string;
+  /** 随消息一起发的图片（data URL 列表） */
+  images: string[];
+  approvalRequired: boolean;
+  reasoningEffort: ReasoningEffort;
+  /** 工作区目录(绝对路径;空串 = 默认工作区) */
+  workspace: string;
+  /** 这个会话用的模型服务(空串 = 沿用会话当前绑定的 / 新会话用全局默认) */
+  provider: string;
+  /** 是否允许用模型给这个会话自动起标题(配置面板里的开关) */
+  autoTitle: boolean;
+  /** 会话正在运行时的行为:interrupt=插队(尽快停下当前执行)/ enqueue=排队(等跑完再处理) */
+  mode: "interrupt" | "enqueue";
+};
+
+/** 发起一轮对话(后端流式返回事件)。
+ *  会话正在运行且消息被排队/插队时后端返回 202 JSON(不发流),resolve 为 QueuedAck。 */
+export async function chatStream(
+  payload: ChatPayload,
+  onEvent: (event: AgentEvent) => void,
+  signal?: AbortSignal,
+): Promise<QueuedAck | null> {
+  const body = {
+    message: payload.message,
+    session_id: payload.sessionId,
+    images: payload.images,
+    approval_required: payload.approvalRequired,
+    reasoning_effort: payload.reasoningEffort,
+    workspace: payload.workspace,
+    auto_title: payload.autoTitle,
+    provider: payload.provider || undefined,
+    mode: payload.mode,
+  };
+  const res = await fetch("/api/chat", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+    signal,
+  });
+  // 202 也是 res.ok,而且 JSON 响应同样有 body:必须先于普通流判断。
+  // 否则排队回执会被 readNdjson 当成一整行 NDJSON 静默丢掉,前端拿不到 ack,
+  // 「排队中 / 插队中」占位气泡也就永远不会创建。
+  if (res.status === 202) {
+    return (await res.json()) as QueuedAck;
+  }
+  if (res.ok && res.body) {
+    await readNdjson(res, onEvent);
+    return null;
+  }
+  if (!res.ok) throw new Error(await errorMessage(res));
+  return null;
+}
+
+/** 读一条 NDJSON 流,逐行解析成事件(一行一个坏行跳过) */
+async function readNdjson(
+  res: Response,
+  onEvent: (event: AgentEvent) => void,
+): Promise<void> {
+  const reader = res.body!.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
 
@@ -109,67 +204,6 @@ async function streamNdjson(
   // (流被截断时它会留在 buffer 里,以前就这么被静默丢掉了)
   buffer += decoder.decode();
   emitLine(buffer);
-}
-
-/** 普通 JSON POST;后端返回 {ok:false,error} 时抛出该错误 */
-async function postJson<T>(url: string, body: unknown): Promise<T> {
-  const res = await fetch(url, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  const data = (await res.json()) as T & { error?: string };
-  if (data.error) throw new Error(data.error);
-  return data;
-}
-
-/** 普通 JSON GET(非 2xx 抛错) */
-async function getJson<T>(url: string): Promise<T> {
-  const res = await fetch(url);
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  return (await res.json()) as T;
-}
-
-// ------------------------------------------------------------------ 运行一轮对话
-
-/** 发送一条用户消息（可带图片） */
-export type ChatPayload = {
-  message: string;
-  sessionId: string;
-  /** 随消息一起发的图片（data URL 列表） */
-  images: string[];
-  approvalRequired: boolean;
-  reasoningEffort: ReasoningEffort;
-  /** 工作区目录(绝对路径;空串 = 默认工作区) */
-  workspace: string;
-  /** 这个会话用的模型服务(空串 = 沿用会话当前绑定的 / 新会话用全局默认) */
-  provider: string;
-  /** 是否允许用模型给这个会话自动起标题(配置面板里的开关) */
-  autoTitle: boolean;
-};
-
-/** 发起一轮对话(后端流式返回事件) */
-export async function chatStream(
-  payload: ChatPayload,
-  onEvent: (event: AgentEvent) => void,
-  signal?: AbortSignal,
-): Promise<void> {
-  return streamNdjson(
-    "/api/chat",
-    {
-      message: payload.message,
-      session_id: payload.sessionId,
-      images: payload.images,
-      approval_required: payload.approvalRequired,
-      reasoning_effort: payload.reasoningEffort,
-      workspace: payload.workspace,
-      auto_title: payload.autoTitle,
-      provider: payload.provider || undefined,
-    },
-    onEvent,
-    signal,
-  );
 }
 
 /** 输入框的幽灵补全:把已经打的草稿交给后端续写一段(失败一律当没有) */

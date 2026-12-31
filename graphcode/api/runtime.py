@@ -33,6 +33,13 @@ class Session:
     workspace: str = ""
     # 这个会话绑定的模型服务(provider 名;空串 = 回落到全局默认那家)
     provider: str = ""
+    # 运行期间用户发来、还没被消费的消息(插队 interrupt / 排队 enqueue):
+    # worker 收尾时清空并写入 checkpoint 的 user_input 自动续跑(见 worker.enqueue_queued)
+    queued: list[dict] = field(default_factory=list)
+    queued_lock: threading.Lock = field(default_factory=threading.Lock)
+    # 当前这条 NDJSON 流的事件队列(定义见 EventQueue 之后):worker 收尾时若有
+    # 插队/排队消息,续跑的一轮复用这条活流推事件,前端无感衔接(见 worker.enqueue_queued)
+    run_events: "EventQueue | None" = None
     # 是否允许用模型自动起标题(前端配置面板的开关,随 /api/chat 一起带上来;
     # 不落库:每次请求都会带,没带就沿用这里的默认值)
     auto_title: bool = AUTO_TITLE

@@ -67,6 +67,38 @@ def is_cancelled() -> bool:
     return event is not None and event.is_set()
 
 
+# ------------------------------------------------------------- 插队续跑
+# 「这次续跑是来消费用户插队的新消息」的一次性标记(见 api/worker.py 的
+# enqueue_queued)。用可变盒子而不是 bool:节点在 LangGraph 的工作线程里跑,
+# ContextVar 是按值拷贝过去的,盒子本身共享才能让「只生效一次」跨线程成立。
+_abandon_box: contextvars.ContextVar[list[bool] | None] = contextvars.ContextVar(
+    "graphcode_abandon_box", default=None
+)
+
+
+def set_abandon_box(box: list[bool] | None):
+    return _abandon_box.set(box)
+
+
+def reset_abandon_box(token) -> None:
+    _abandon_box.reset(token)
+
+
+def should_abandon() -> bool:
+    """这次续跑要不要把挂起的节点当作「作废」处理?只返回一次 True。
+
+    插队续跑用 Command(resume="interrupt") 把挂起的节点顶回去:节点从入口重跑,
+    第一个 interrupt() 会拿到这个 resume 值。谁先跑谁消费这个标记(tool_node /
+    llm_call 的入口都查它),拿到之后后面的节点就恢复正常行为 —— 不然一个 run 里
+    多个 interrupt() 调用会互相错位。
+    """
+    box = _abandon_box.get()
+    if box and box[0]:
+        box[0] = False
+        return True
+    return False
+
+
 # ------------------------------------------------------------- 审批开关
 def set_approval_switch(switch: ApprovalSwitch | None):
     return _approval_switch.set(switch)

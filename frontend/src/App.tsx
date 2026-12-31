@@ -101,6 +101,7 @@ export default function App() {
 
         <ChatArea
           turns={store.turns}
+          queued={store.queued}
           streaming={store.streaming}
           canResume={store.canResume}
           remoteRunning={store.remoteRunning}
@@ -133,7 +134,7 @@ export default function App() {
           onDrop={attachments.onDrop}
           onPickFiles={attachments.onPickFiles}
           onRemoveImage={attachments.removeImage}
-          onSend={() => void send()}
+          onSend={(mode) => void send(mode)}
           onStop={() => void control.stop()}
           slash={slash}
           tools={

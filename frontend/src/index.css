@@ -1087,6 +1087,69 @@ body {
   gap: 8px;
 }
 
+/* 正常排队/插队的状态跟在消息下方,不复用红色错误横幅。
+   只降低气泡填充的权重,文字保持可读;消费后原位换成正式气泡。 */
+.turn.user.queued {
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+}
+
+.turn.user.queued .user-bubble {
+  border: 1px dashed var(--border);
+  /* 边框也走 dashed 的透明感,但文字不参与 opacity,长消息仍清楚可读 */
+  background: color-mix(in srgb, var(--user-bubble) 45%, transparent);
+  box-shadow: none;
+}
+
+.queued-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding-right: 3px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+.queued-dot {
+  width: 6px;
+  height: 6px;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  background: var(--muted);
+}
+
+.turn.user.queued.interrupt .queued-tag {
+  color: var(--accent);
+}
+
+.turn.user.queued.interrupt .queued-dot {
+  background: var(--accent);
+}
+
+.turn.user.queued.interrupt .user-bubble {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+}
+
+
+@media (prefers-reduced-motion: no-preference) {
+  .turn.user.queued {
+    animation: queued-enter 0.18s ease-out;
+  }
+}
+
+@keyframes queued-enter {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
 /* 用户消息里的图片:缩略图,点开看大图 */
 .user-image {
   max-width: 240px;
@@ -2098,6 +2161,17 @@ body {
 .send-btn:disabled {
   background: color-mix(in srgb, var(--accent) 45%, var(--border));
   cursor: not-allowed;
+}
+
+.send-btn.queue-btn {
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--border);
+}
+
+.send-btn.queue-btn:disabled {
+  color: var(--muted);
+  background: var(--panel);
 }
 
 .stop-btn {

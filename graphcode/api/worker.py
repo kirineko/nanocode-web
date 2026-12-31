@@ -30,9 +30,11 @@ from graphcode.common.runtime import (
     reset_approval_switch,
     reset_forced_approval,
     reset_provider,
+    reset_abandon_box,
     reset_reasoning_effort,
     reset_stop_event,
     reset_workspace,
+    set_abandon_box,
     set_approval_switch,
     set_forced_approval,
     set_provider,
@@ -171,8 +173,13 @@ def run_stream(
     compact_request: dict | None,
     approval: str | None,
     images: list[str] | None,
+    queued: list[Any] | None = None,
 ) -> bool:
-    """跑一遍图并把事件翻译进队列;返回是否被 interrupt 打断。"""
+    """跑一遍图并把事件翻译进队列;返回是否被 interrupt 打断。
+
+    queued 非 None = 这一轮是来消费运行期间攒下的插队/排队消息的(见 enqueue_queued):
+    把它当本轮输入写进状态的 user_input,由 llm_call 在调模型前并进历史。
+    """
     # 恢复时重放已完成节点会再次产出旧 AI 消息的 token/tool_start,
     # 这些内容前端已经从 checkpoint 历史里拿到了,按消息 id 跳过避免重复。
     replay_ai_ids = {
@@ -183,8 +190,15 @@ def run_stream(
     # tool_start 的「已经广播过」集合:从 checkpoint 里已有的 AI 消息打底(重放的不发),
     # 之后每广播一条就加进去 —— llm_call 的 update 会带回被改过的旧消息,见 emit_tool_starts
     announced_ai_ids: set[str | None] = set(replay_ai_ids)
-    if approval is not None:
-        input_state: Any = Command(resume=approval)
+    if queued:
+        # 不放在 user_message 里:那条路会按「新的一轮提问」处理(重置标题、记流水),
+        # 而插队消息要的是「并进当前这轮,模型下一句话就回答它」。
+        # messages 给个空列表是图输入 schema 的要求(add_messages 收到空列表 = 不改动)
+        input_state: Any = {"messages": [], "user_input": list(queued)}
+    elif approval is not None:
+        # approval == "interrupt" 是插队专用 resume 值:让挂起的 interrupt() 返回它,
+        # 由 tool_node 把被打断的工具调用作废(见 agent/graph.py)
+        input_state = Command(resume=approval)
     elif compact_request is not None:
         input_state = {"compact_request": compact_request}
     elif user_message is not None:
@@ -313,6 +327,7 @@ def agent_worker(
     compact_request: dict | None = None,
     approval: str | None = None,
     images: list[str] | None = None,
+    queued: list[Any] | None = None,
 ):
     """在后台线程运行 LangGraph agent,把流式事件推入队列。
 
@@ -320,7 +335,8 @@ def agent_worker(
     cancelled 的 ToolMessage 并自然收尾;本循环不再中途 break/close stream,这样取消结果、
     完整 token 输出都会写入 checkpoint 且不会丢失。
     user_message 为 None 时是"恢复"运行;compact_request 非 None 时是主动压缩;
-    approval 为 "approve"/"reject" 时是回应人工审批挂起。
+    approval 为 "approve"/"reject" 时是回应人工审批挂起,"interrupt" 是插队续跑
+    (见 enqueue_queued);queued 非 None 时是消费运行期间攒下的插队/排队消息。
     人工审批开关来自 session.approval_switch(运行中途翻转本轮即生效);若 checkpoint 里
     已有待审批的挂起,则本次运行强制开启闸门——否则那个 resume 值没有 interrupt() 去
     消费,用户的「拒绝」会被悄悄丢弃。
@@ -353,7 +369,7 @@ def agent_worker(
         pass
     try:
         interrupted = run_stream(
-            session, events, user_message, compact_request, approval, images
+            session, events, user_message, compact_request, approval, images, queued
         )
     except GraphRecursionError:
         # 正常不会走到:步数由 settings.MAX_LLM_CALLS 在 limit_node 处优雅收尾
@@ -369,33 +385,166 @@ def agent_worker(
     except Exception as err:
         events.put({"type": "error", "content": f"{type(err).__name__}: {err}"})
     finally:
-        reset_stop_event(tokens[0])
+        # 命名线程通常在答案还没吐完时就结束了;这里等一会儿,让 title 事件排在 done 前,
+        # 也让「流结束后前端刷新会话列表」能拿到新标题(超时就先收尾,标题下次刷新再出现)
+        if title_thread is not None:
+            title_thread.join(timeout=AUTO_TITLE_JOIN_TIMEOUT)
+        # 「本轮是否被停止/插队打断」必须在下面清 stop_event **之前**取:
+        # 清晚了的话,运行中收到的插队消息(interrupt 模式置的 stop_event)会被
+        # 当成「自然跑完」,插队语义丢失(实测:插队后续跑没把消息并进历史)
+        stopped = session.stop_event.is_set()
+        # 清掉本轮的停止信号:用户按停止 / 插队 interrupt 置的位不能带给下一轮 ——
+        # 图里的 is_cancelled() 读的是 worker 线程 ContextVar 绑定的那个 Event 对象,
+        # 收尾续跑(handoff)继承的也是它,stop_event 还置着的话,续跑会在节点入口
+        # 直接 interrupt 挂起,插队消息永远消费不掉(实测:插队后续跑只发 token 就
+        # stopped)。ContextVar 绑定由上面的 reset_stop_event 恢复,清的是 Event 对象
+        # 本身。正常路径由 spawn_worker_locked 的 clear 兜着,但收尾续跑不走那条路,
+        # 必须在这里清。
+        session.stop_event.clear()
         # 每轮结束清掉该会话较早的 checkpoint(每步都存整份状态,留着会涨到几 GB)
         try:
             storage.prune_checkpoints(session.session_id)
         except Exception:
             pass  # 清理只是省空间,不能因此把后面的收尾(尤其是 done 事件)一起带走
+        reset_stop_event(tokens[0])
         reset_approval_switch(tokens[1])
         reset_forced_approval(tokens[2])
         reset_reasoning_effort(tokens[3])
         reset_workspace(tokens[4])
         reset_provider(tokens[5])
         jobs.reset_session(tokens[6])
-        # 命名线程通常在答案还没吐完时就结束了;这里等一会儿,让 title 事件排在 done 前,
-        # 也让「流结束后前端刷新会话列表」能拿到新标题(超时就先收尾,标题下次刷新再出现)
-        if title_thread is not None:
-            title_thread.join(timeout=AUTO_TITLE_JOIN_TIMEOUT)
-        stopped = session.stop_event.is_set()
-        pending = finish_session(session)
-        if stopped or interrupted:
-            events.put({"type": "stopped", "resumable": pending})
-        events.put({"type": "done"})
-        events.put(None)
+        # 运行期间用户发了新消息(插队 interrupt / 排队 enqueue,入队逻辑在
+        # routes_chat.chat):接着自动续跑一轮消费它们。插队(被打断)和排队(自然跑完)
+        # 走同一条路,区别只在「有没有把当前这轮打断」:那种情况不重发 stopped 事件,
+        # 前端看到的是一条无缝衔接的流。
+        with session.queued_lock:
+            pending_msgs, session.queued = list(session.queued), []
+        seamless = False
+        live = session.run_events
+        if pending_msgs and not session.deleted and live is not None:
+            seamless = enqueue_queued(
+                session, live, pending_msgs, interrupted=stopped or interrupted
+            )
+        elif pending_msgs:
+            # 前端已经断开(切会话 / 关标签页):没人读的流不该再烧模型调用,
+            # 消息放回队列,等用户下次发消息或点「继续」时一起消费
+            with session.queued_lock:
+                session.queued = pending_msgs + session.queued
+        pending = finish_session(session, following=seamless)
+        if not seamless:
+            # 放锁之后再确认一次:消息可能是在「上面取完队列之后、放锁之前」进来的
+            # (chat() 那时还拿不到锁,只能入队)。这一次不接着处理它,它就搁在队列里
+            # 没人管 —— 界面上的「排队中」占位也一直挂着不消失。
+            with session.queued_lock:
+                late, session.queued = list(session.queued), []
+            live_after = session.run_events
+            if late and not session.deleted and live_after is not None:
+                seamless = enqueue_queued(
+                    session, live_after, late, interrupted=stopped or interrupted
+                )
+            elif late:
+                with session.queued_lock:
+                    session.queued = late + session.queued
+        if not seamless:
+            # 接上了续跑的话,这条流的 done/None 由续跑那一轮收尾时发:现在发的话
+            # 前端收到 None 就把流关了(stream_response 的 finally 还会把队列标成
+            # abandoned),续跑的结果一个都送不出去。
+            if stopped or interrupted:
+                events.put({"type": "stopped", "resumable": pending})
+            events.put({"type": "done"})
+            events.put(None)
+
+
+# ---------------------------------------------------------------- 运行期间攒下的消息
+def enqueue_queued(
+    session: Session, events: queue.Queue, queued: list[dict], interrupted: bool
+) -> bool:
+    """接上一轮收尾,立刻续跑一轮消费运行期间攒下的插队/排队消息;返回是否接上了。
+
+    为什么把消息写进状态的 user_input 而不是起一个普通的新 run:
+    - 插队点可能停在「AI 发起了工具调用但结果还没回来」或「等人工审批」,这时 checkpoint
+      里有挂起的 interrupt;普通输入进不去那条路,得用 Command(resume="interrupt") 把
+      挂起节点顶回去(tool_node 看到这个 resume 值就把那个工具调用作废;llm_call 看到
+      就直接往下走、把 user_input 并进历史);
+    - 消息落在 checkpoint 里,进程重启后也不丢(和「停止」后 /api/resume 同一条路);
+    - 续跑复用调用方那条 NDJSON 流(session.run_events),前端无感衔接。
+
+    锁的交接:调用方(agent_worker 收尾)此刻还持有 session.lock —— finish_session
+    随后才放。所以续跑线程先阻塞 acquire 拿到它、再进 agent_worker(它假定调用方已持锁,
+    收尾时由 finish_session 释放)。不这么交接会和一个新请求抢锁,两个 worker 同时写
+    同一份 checkpoint。
+    """
+    messages = [
+        HumanMessage(content=item["content"], id=item["id"]) for item in queued
+    ]
+    # 界面历史流水只追加、不删:用户消息在这里就入账(不等下一轮跑完),
+    # 这样运行中刷新页面 / 轮询 status 也能立刻看到自己刚发的那条
+    log_messages(session.session_id, list(messages))
+    # 告诉前端:这几条排队/插队的消息**现在**才真正被消费(轮到这个回合里了)。
+    # 前端据此把「排队中」的占位气泡换成正式对话回合,并另起一个助手回合接后续
+    # token —— 否则新答案会续写进上一轮那个助手气泡里(同一条流的 token 都往那里写)
+    events.put(
+        {
+            "type": "queue_consumed",
+            "items": [
+                {"id": item["id"], "text": message_text(item["content"])}
+                for item in queued
+            ],
+        }
+    )
+    try:
+        if interrupted:
+            # 被打断收尾:把消息写进状态的 user_input(和挂起的 checkpoint 一起),
+            # 再用 resume 值 "interrupt" 续跑 —— 这个值是「这次是来消费插队消息的」
+            # 暗号,见 agent/graph.py: tool_node
+            snapshot = agent_graph.get_state(config_for(session.session_id))
+            existing = list(snapshot.values.get("user_input") or [])
+            agent_graph.update_state(
+                config_for(session.session_id),
+                {"user_input": [*existing, *messages]},
+            )
+        # 插队的续跑要作废那个被打断的工具调用:盒子只生效一次(见 common/runtime.py)
+        abandon_box = [True] if interrupted else None
+    except Exception:
+        # 写不进 checkpoint(会话刚被删等):不值得为它中断收尾。
+        # 流水里已经记过,用户刷新后仍能看到自己发的那条
+        return False
+
+    def handoff() -> None:
+        # finish_session 释放锁 → 这里拿到 → 进 agent_worker;收尾时 finish_session
+        # 再释放,循环衔接(再来的排队消息由那一轮的收尾继续消费)
+        session.lock.acquire()
+        token = set_abandon_box(abandon_box)
+        try:
+            agent_worker(
+                session,
+                events,
+                None,
+                approval="interrupt" if interrupted else None,
+                queued=None if interrupted else messages,
+            )
+        finally:
+            reset_abandon_box(token)
+
+    # 挂起原因换成「消费插队消息」:续跑不带用户消息,由 llm_call 消费 user_input
+    storage.touch_session(session.session_id, status=storage.STATUS_RUNNING)
+    try:
+        threading.Thread(target=handoff, daemon=True).start()
+    except Exception:
+        # 线程没起来:会话留在可恢复状态,用户点「继续」即可(和停止后的路径一致)
+        storage.touch_session(session.session_id, status=storage.STATUS_STOPPED)
+        return False
+    return True
 
 
 # ---------------------------------------------------------------- 收尾
-def finish_session(session: Session) -> bool:
-    """收尾:落库会话状态并释放 session.lock。返回是否还有挂起任务(可恢复)。"""
+def finish_session(session: Session, following: bool = False) -> bool:
+    """收尾:落库会话状态并释放 session.lock。返回是否还有挂起任务(可恢复)。
+
+    following=True 表示收尾前刚把排队/插队消息接上、另一条 worker 马上就要跑
+    (见 enqueue_queued):这时状态要留在 running —— 否则前端(侧栏圆点、后台会话
+    的轮询)会以为这一轮已经结束,刚要续跑的那一条就在「没在跑」的显示下跑完了。
+    """
     pending = False
     deleted = session.deleted
     try:
@@ -403,6 +552,8 @@ def finish_session(session: Session) -> bool:
             # 会话已被删除:绝不能 touch_session 把记录写回来;
             # 运行中的图可能刚把 checkpoint 写回,收尾时再清一次
             storage.delete_session(session.session_id)
+        elif following:
+            storage.touch_session(session.session_id, status=storage.STATUS_RUNNING)
         else:
             pending = has_pending_work(session.session_id)
             status = storage.STATUS_STOPPED if pending else storage.STATUS_IDLE

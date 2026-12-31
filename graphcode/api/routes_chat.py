@@ -1,6 +1,7 @@
 """会话运行相关接口:发消息、停止、恢复、压缩、人工审批。"""
 
 import threading
+import uuid
 
 from fastapi import APIRouter
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -26,6 +27,7 @@ from graphcode.api.stream import conflict_response, error_stream, stream_respons
 from graphcode.api.worker import agent_worker
 from graphcode.common.runtime import resolve_workspace
 from graphcode.common.skills import strip_command
+from graphcode.common.text import user_content
 from graphcode.settings import DEFAULT_CWD, REASONING_EFFORTS
 
 router = APIRouter()
@@ -139,7 +141,32 @@ def chat(req: ChatRequest):
     provider = provider or config.active_name()
 
     if not session.lock.acquire(blocking=False):
-        return conflict_response()
+        # 会话正在运行:不再像以前那样 409 拒收,而是把消息收下 ——
+        # interrupt = 插队(请求停下当前执行,worker 收尾时消费),enqueue = 排队
+        # (等这轮自然跑完再处理)。两种都由 worker 收尾写进 checkpoint 的 user_input
+        # 自动续跑(见 api/worker.py 的 enqueue_queued)。
+        if req.mode not in ("interrupt", "enqueue"):
+            return error_stream(f"不支持的运行中消息模式: {req.mode}")
+        queued_id = uuid.uuid4().hex
+        with session.queued_lock:
+            session.queued.append(
+                {"id": queued_id, "content": user_content(message, images or None)}
+            )
+        # 插队 = 请求停下当前执行:挂起点落在节点边界(工具会尽快中止)。
+        # 注意这里**不 clear** stop_event —— 万一当前 worker 已经收尾完、
+        # clear 会把插队意图抹掉;真正的 clear 发生在下一条消息拿到锁起 worker 时
+        # (spawn_worker_locked)。
+        if req.mode == "interrupt":
+            session.stop_event.set()
+        return JSONResponse(
+            status_code=202,
+            content={
+                "queued": True,
+                "mode": req.mode,
+                "id": queued_id,
+                "session_id": session_id,
+            },
+        )
     events: EventQueue = EventQueue()
     handed_off = False  # 锁是否已交给 worker(交给它之后本函数绝不能再释放)
     try:
@@ -171,6 +198,10 @@ def chat(req: ChatRequest):
         storage.set_reasoning_effort(session_id, session.reasoning_effort)
         storage.set_workspace(session_id, session.workspace)
         storage.set_provider(session_id, session.provider)
+        # 记下这条 NDJSON 流的队列:worker 收尾时若有插队/排队消息,续跑的一轮
+        # 复用同一条流推事件(前端无感衔接),见 worker.enqueue_queued。
+        # 必须在起线程**之前**设好:线程里读不到会退化成「只落 checkpoint 不续跑」
+        session.run_events = events
         spawn_worker_locked(session, events, message, message=title, images=images or None)
         handed_off = True
     except Exception as err:
@@ -178,7 +209,23 @@ def chat(req: ChatRequest):
             session.lock.release()
         return error_stream(f"{type(err).__name__}: {err}")
     # meta 事件里带上该会话实际使用的工作区
-    return stream_response(session_id, events, session.workspace or DEFAULT_CWD)
+    response = stream_response(session_id, events, session.workspace or DEFAULT_CWD)
+
+    # 流真正结束(前端收到 None / 断开)时把 run_events 摘掉:run_events 只用来告诉
+    # 续跑逻辑「有没有活着的流可以复用」。摘掉之后 worker 收尾发现有排队消息但没流,
+    # 就只落 checkpoint 不续跑(用户点「继续」走 /api/resume,同一条恢复路径)。
+    # 不放在上面 chat() 的 finally 里:那里在响应刚开始推时就执行了,摘早了。
+    inner = response.body_iterator
+
+    async def watched():
+        try:
+            async for chunk in inner:
+                yield chunk
+        finally:
+            if session.run_events is events:
+                session.run_events = None
+
+    return StreamingResponse(watched(), media_type=response.media_type)
 
 
 @router.post("/api/stop")

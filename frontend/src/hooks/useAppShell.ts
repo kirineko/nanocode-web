@@ -50,8 +50,13 @@ export function useAppShell(store: ChatStore) {
     atBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < BOTTOM_THRESHOLD;
   };
 
-  /** 主动回到最底部(发送消息/审批/恢复等用户操作时调用) */
+  /** 发消息后跟随到底部:正在阅读历史时不抢滚动条;只平滑一次,流式 token 仍瞬时跟随。 */
   const scrollToBottom = () => {
+    const el = chatRef.current;
+    if (!el || !atBottomRef.current) return;
+    const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    el.scrollTo({ top: el.scrollHeight, behavior: reduceMotion ? "instant" : "smooth" });
+    // 动画途中继续流出的 token 也归这次跟随管;下一次真实滚动事件再重新判断是否停跟。
     atBottomRef.current = true;
   };
 
@@ -94,7 +99,7 @@ export function useAppShell(store: ChatStore) {
     }
     if (!atBottomRef.current) return;
     el.scrollTop = el.scrollHeight;
-  }, [store.turns]);
+  }, [store.turns, store.queued]);
 
   // 当前会话是「后端在跑、本地没有流」时(刚打开一个后台运行的会话 / 刷新过页面),
   // 轮询状态 + 增量消息(不重传整个历史),结束后再用后端流水对齐一次窗口。

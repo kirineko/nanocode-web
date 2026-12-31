@@ -4,6 +4,9 @@
                          └─ llm_call ─┬─ tool_node ⇄ (工具/压缩/模型)
                                       ├─ limit_node → END
                                       └─ END
+
+运行期间用户插队/排队的消息放在状态字段 `user_input` 里,由 llm_call 在调模型前
+消费并清空(见 llm.py: llm_call)。
 """
 
 from typing import Annotated, Literal, TypedDict
@@ -18,7 +21,7 @@ from graphcode.agent.history import pending_tool_call
 from graphcode.agent.llm import llm_call
 from graphcode.agent.permissions import approval_request
 from graphcode.agent.tools import tools, tools_by_name
-from graphcode.common.runtime import is_cancelled
+from graphcode.common.runtime import is_cancelled, should_abandon
 from graphcode.settings import (
     CANCELLED_TOOL_RESULT,
     MAX_LLM_CALLS,
@@ -39,6 +42,9 @@ class MessagesState(TypedDict):
     summary: str  # 压缩后的历史摘要(空串 = 还没压缩过)
     compact_request: dict | None  # 手动压缩请求,{"focus": str};None 表示没有
     compaction: dict | None  # 最近一次压缩的信息(tokens/条数/是否手动),给 UI 用
+    # 运行期间用户插队/排队的消息(见 api/worker.py 的收尾入队):下一次进 llm_call 时
+    # 由节点消费并清空 —— 走 checkpoint,所以进程重启后也不会丢
+    user_input: list[AnyMessage] | None
 
 
 SKIPPED_TOOL_RESULT = "error: tool call skipped (step limit reached)"
@@ -49,12 +55,38 @@ STEP_LIMIT_NOTICE = (
 
 
 # ---------------------------------------------------------------- 节点
+def _cancelled_tool_result(state: dict) -> dict:
+    """把当前挂起的 tool_call 作废:补一条「已取消」的 ToolMessage。
+
+    用于「用户插队」的续跑(见 api/worker.py 的 enqueue_queued):续跑时 resume 值是
+    固定的 "interrupt",节点重新从入口跑一遍 —— 要是不作废,就会真的去执行那个被
+    插队打断的工具;而且历史里悬空的 tool_call 会让下一轮请求模型 API 400。
+    """
+    tool_call = pending_tool_call(state["messages"])
+    if tool_call is None:
+        return {"messages": []}
+    return {
+        "messages": [
+            ToolMessage(
+                content=CANCELLED_TOOL_RESULT,
+                tool_call_id=tool_call["id"],
+                name=tool_call.get("name"),
+            )
+        ]
+    }
+
+
 def tool_node(state: dict):
     """执行下一个尚未完成的工具调用;每个 superstep 只执行一个,便于暂停/续跑不重复已完成项。"""
 
-    # 已请求暂停:在执行工具前 interrupt,保证不会产生副作用,resume 后从这里继续
-    if is_cancelled():
-        interrupt({"reason": "stopped by user", "node": "tool_node"})
+    # 已请求暂停:在执行工具前 interrupt,保证不会产生副作用,resume 后从这里继续。
+    # 两种情况下要在执行工具前 interrupt:
+    # - is_cancelled():用户按了停止 / 插队,挂起点留在这里;
+    # - should_abandon():这次续跑是来消费插队消息的(api/worker.py),把挂起的 interrupt
+    #   用 resume 值 "interrupt" 顶回去,再把那个工具调用作废(不重新执行它)。
+    if is_cancelled() or should_abandon():
+        if interrupt({"reason": "stopped by user", "node": "tool_node"}) == "interrupt":
+            return _cancelled_tool_result(state)
 
     tool_call = pending_tool_call(state["messages"])
     if tool_call is None:
@@ -80,6 +112,10 @@ def tool_node(state: dict):
                 **gate,
             }
         )
+        if decision == "interrupt":
+            # 等审批期间用户插队了新消息:这次工具调用作废(补一条「已取消」结果),
+            # 接着进 llm_call 由它把插队消息并进历史、回答用户的新问题。
+            return _cancelled_tool_result(state)
         if decision != "approve":
             # 拒绝也要回一条 ToolMessage:AI 的每个 tool_call 都必须有配对结果,
             # 否则下一轮请求模型 API 会返回 400
@@ -159,7 +195,12 @@ def should_continue(state: MessagesState) -> Literal["tool_node", "limit_node", 
 
 
 def route_entry(state: MessagesState) -> Literal["compact_node", "llm_call"]:
-    """图入口:需要压缩(手动请求或用量超阈值)就先压缩,否则直接调用模型"""
+    """图入口:需要压缩(手动请求或用量超阈值)就先压缩,否则直接调用模型
+
+    运行期间攒下的插队/排队消息(user_input)在 llm_call 里消费 —— 不要单独加
+    入口节点:恢复一条挂起的审批/停止时 LangGraph 从 tool_node 接着跑、不重新进
+    图的入口,只有「每次要调模型前」这条路两种来源都会经过。
+    """
     return "compact_node" if needs_compaction(state) else "llm_call"
 
 

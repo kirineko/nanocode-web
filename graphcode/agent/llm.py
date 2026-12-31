@@ -18,7 +18,12 @@ from graphcode.agent.history import (
 from graphcode.agent.tools import active_tools
 from graphcode.common.instructions import load_instructions
 from graphcode.common.skills import skills_prompt
-from graphcode.common.runtime import current_reasoning_effort, is_cancelled, workspace
+from graphcode.common.runtime import (
+    current_reasoning_effort,
+    is_cancelled,
+    should_abandon,
+    workspace,
+)
 from graphcode.settings import (
     AUX_REASONING_EFFORT,
     BASH_TIMEOUT,
@@ -167,15 +172,29 @@ def record_usage(run_config: RunnableConfig | None, usage: Any) -> None:
 def llm_call(state: dict, config: RunnableConfig | None = None):
     """LLM decides whether to call a tool or not"""
 
-    last = state["messages"][-1]
-    llm_calls = 1 if isinstance(last, HumanMessage) else state.get("llm_calls", 0) + 1
     prune_own_checkpoints(config)
 
-    # 已请求暂停:在此 interrupt,当前节点不产生结果;resume 时从这里重新调用模型
-    if is_cancelled():
+    # 已请求暂停:在此 interrupt,当前节点不产生结果;resume 时从这里重新调用模型。
+    # should_abandon():这次续跑是来消费插队消息的(api/worker.py)—— interrupt() 把
+    # resume 值("interrupt")消费掉就继续往下走,不用重跑被中断的模型输出。
+    if is_cancelled() or should_abandon():
         interrupt({"reason": "stopped by user", "node": "llm_call"})
 
     messages = ensure_tool_results(state["messages"])
+    # 运行期间用户插队/排队的消息(worker 收尾时写进 user_input,见 api/worker.py):
+    # 在这里并进历史并清空。**必须放在 ensure_tool_results 之后** —— 插队点可能停在
+    # 「AI 发起了工具调用但结果还没回来」,先用空的 ToolMessage 补上那个悬空调用,
+    # 再把 HumanMessage 追加在末尾,否则下一轮请求模型 API 直接 400。
+    # 放 llm_call 而不是单独的入口节点:恢复一条挂起的审批时 LangGraph 从 tool_node
+    # 接着跑、不重新进图的入口,只有「每次要调模型前」这个点两种路径都会经过。
+    queued_input = list(state.get("user_input") or [])
+    if queued_input:
+        messages = [*messages, *queued_input]
+
+    # 用户消息到达即重置步数预算(和「本轮第一次调用模型」同一个语义)
+    last = messages[-1]
+    llm_calls = 1 if isinstance(last, HumanMessage) else state.get("llm_calls", 0) + 1
+
     # 较早的超大工具**参数**截短(write.content / edit.old_text 这些占上下文 21%~44%),
     # 再把较早的超大工具**结果**换成头尾预览(完整内容落盘)。两层都是带滞后预算的:一动就
     # 换掉前缀、缓存冷一次,所以要动就一次动一批。被改动的消息都要写回状态(同 id 原位替换),
@@ -226,8 +245,14 @@ def llm_call(state: dict, config: RunnableConfig | None = None):
         # 累计进会话用量:界面的「本会话缓存命中率」用它(旧消息的 usage 会被压缩删掉)
         record_usage(config, acc.usage_metadata)
 
-    # 改动过的消息与 response 一起写回:同 id 的消息原位替换,新回复追加在末尾
-    return {"messages": [*shrunk, *evicted, response], "llm_calls": llm_calls}
+    # 改动过的消息与 response 一起写回:同 id 的消息原位替换,新回复追加在末尾。
+    # 插队/排队的用户消息也要写回(它们得留在历史里),同时把 user_input 清空 ——
+    # 不清的话下一轮还会再并一遍,消息就重复了。
+    return {
+        "messages": [*shrunk, *evicted, *queued_input, response],
+        "llm_calls": llm_calls,
+        "user_input": None,
+    }
 
 
 def build_system_prompt(summary: str = "", history_path: str = "") -> str:

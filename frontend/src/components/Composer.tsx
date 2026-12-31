@@ -9,6 +9,10 @@
  *  `remoteRunning`(这个会话在后台跑、界面靠轮询看结果)时按钮也显示「停止」:
  *  多会话并行之后,用户随时可能切到一个后台运行的会话上,不给停止就只能干等。
  *
+ *  **运行中也能发消息**(`busy`):文本框不再禁用 —— 用户打的字可以发出去,后端把
+ *  它当成「排队」(等这一轮跑完)或「插队」(尽快停下当前执行,新消息接着跑)。
+ *  Enter = 排队,⌘/Ctrl+Enter 或「插队」按钮 = 插队(见 hooks/useChatRun)。
+ *
  *  **幽灵补全**(`suggestion`):文本框下面叠一层「镜像层」(`.composer-ghost`)——
  *  已输入的文本透明、补全的那段是灰字,看起来就像字已经在那儿了。为什么用镜像层而不是
  *  直接改 textarea 的值:textarea 没法只给后半截上灰色,Tab 接受时要真的写进输入框。
@@ -43,7 +47,8 @@ type Props = {
   onDrop: (e: DragEvent<HTMLElement>) => void;
   onPickFiles: (files: FileList | null) => void;
   onRemoveImage: (id: string) => void;
-  onSend: () => void;
+  /** 发送:mode 只在会话正在运行时有用(queue = 排队 / interrupt = 插队) */
+  onSend: (mode?: "enqueue" | "interrupt") => void;
   onStop: () => void;
   /** 输入框的斜杠命令(技能)菜单状态与动作(见 hooks/useSlashCommands) */
   slash: SlashCommands;
@@ -53,7 +58,9 @@ type Props = {
 
 export function Composer(props: Props) {
   const busy = props.streaming || props.remoteRunning;
-  const canSend = (Boolean(props.input.trim()) || props.images.length > 0) && !props.remoteRunning;
+  // 运行中也能发(后端会把消息排队 / 插队),所以不再要求 !remoteRunning
+  const hasContent = Boolean(props.input.trim()) || props.images.length > 0;
+  const canSend = hasContent;
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const ghostRef = useRef<HTMLDivElement | null>(null);
   // 输入法组合中(打拼音还没选字):这时候的草稿是拼音,不该拿去补全
@@ -187,18 +194,18 @@ export function Composer(props: Props) {
               }
               if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                 e.preventDefault();
-                props.onSend();
+                // 运行中:Enter = 排队(等这一轮跑完),⌘/Ctrl+Enter = 插队(尽快停下当前执行)
+                props.onSend(busy && (e.metaKey || e.ctrlKey) ? "interrupt" : "enqueue");
               }
             }}
             placeholder={
-              props.remoteRunning
-                ? "该会话正在后台运行…"
+              busy
+                ? "补充消息：Enter 等当前回复完成，⌘/Ctrl+Enter 优先处理"
                 : props.images.length > 0
                   ? "给图片补充说明(可留空),Enter 发送"
                   : "输入消息,Enter 发送,Shift+Enter 换行;`/` 选技能,可粘贴/拖拽图片"
             }
             rows={1}
-            disabled={busy}
           />
         </div>
 
@@ -225,17 +232,35 @@ export function Composer(props: Props) {
           />
           <span className="composer-hint">
             {busy
-              ? "生成中…"
+              ? "Enter 等当前回复完成 · ⌘/Ctrl+Enter 优先处理"
               : showGhost
                 ? "Tab / → 接受补全 · Esc 忽略"
                 : "Enter 发送 · Shift+Enter 换行"}
           </span>
           {props.streaming || props.remoteRunning ? (
-            <button className="stop-btn" onClick={props.onStop} disabled={props.stopping}>
-              {props.stopping ? "正在停止…" : "■ 停止"}
-            </button>
+            <>
+              <button
+                className="send-btn queue-btn"
+                onClick={() => props.onSend("enqueue")}
+                disabled={!canSend}
+                title="等当前回复完成后再处理"
+              >
+                稍后处理
+              </button>
+              <button
+                className="send-btn"
+                onClick={() => props.onSend("interrupt")}
+                disabled={!canSend}
+                title="当前步骤收尾后优先处理这条消息"
+              >
+                优先处理
+              </button>
+              <button className="stop-btn" onClick={props.onStop} disabled={props.stopping}>
+                {props.stopping ? "正在停止…" : "■ 停止"}
+              </button>
+            </>
           ) : (
-            <button className="send-btn" onClick={props.onSend} disabled={!canSend}>
+            <button className="send-btn" onClick={() => props.onSend("enqueue")} disabled={!canSend}>
               发送
             </button>
           )}

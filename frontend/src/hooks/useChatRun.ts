@@ -1,7 +1,7 @@
 /** 跑一轮对话:把后端流式事件增量应用到当前助手回合(发消息也在这里)。 */
 
 import { chatStream } from "../api";
-import type { AgentEvent } from "../api";
+import type { AgentEvent, QueuedAck } from "../api";
 import { AUTO_TITLE_KEY, CANCELLED_RESULT, DEFAULT_CONTEXT, TOKEN_FLUSH_MS, readFlag } from "../constants";
 import { isDraftKey } from "./useChatStore";
 import type { ChatSlice, ChatStore } from "./useChatStore";
@@ -190,6 +190,25 @@ export function createEventHandler(store: ChatStore, slice: ChatSlice, parts: Pa
           ),
         );
         break;
+      case "queue_consumed": {
+        // 排队/插队的消息轮到被处理了:撤掉「排队中」占位气泡,把这几条用户消息
+        // 正式放回对话里,再另起一个空的助手回合接后续 token —— 不另起的话
+        // 新答案会接着写进上一轮那个助手气泡里(同一条流的 token 都往那儿写)
+        flushTokens();
+        const prev = slice.turnsRef.current;
+        const items = event.items;
+        slice.setQueued((cur) => cur.filter((q) => !items.some((i) => i.id === q.id)));
+        slice.applyTurns([
+          ...prev,
+          ...items.map((item) => ({
+            role: "user" as const,
+            parts: [{ kind: "text" as const, text: item.text }],
+          })),
+          { role: "assistant" as const, parts: [] },
+        ]);
+        parts.length = 0; // 上一轮的内容已经 commit 进 turns 了
+        break;
+      }
       case "done":
         slice.setCompacting(false);
         break;
@@ -197,19 +216,23 @@ export function createEventHandler(store: ChatStore, slice: ChatSlice, parts: Pa
   };
 }
 
-/** 建出 send():乐观追加回合 → 流式接收事件 → 收尾对齐 checkpoint */
+/** 建出 send(mode):乐观追加回合 → 流式接收事件 → 收尾对齐 checkpoint。
+ *
+ *  mode 只在会话正在运行时有用:"enqueue" = 排队(等当前这轮跑完,默认),
+ *  "interrupt" = 插队(尽快停下当前执行,新消息接着跑)。会话没在跑时后端忽略它。
+ */
 export function useChatRun(
   store: ChatStore,
   images: PendingImage[],
   setImages: (updater: (cur: PendingImage[]) => PendingImage[]) => void,
   scrollToBottom: () => void,
-): () => Promise<void> {
-  return async () => {
+): (mode?: "enqueue" | "interrupt") => Promise<void> {
+  return async (mode = "enqueue") => {
     // 整轮都绑在"发起这一刻的会话桶"上:用户中途切走,这一轮的事件也写回它自己
     const slice = store.slice();
     const message = slice.input.trim();
     const attached = images;
-    if ((!message && attached.length === 0) || slice.streaming || slice.remoteRunning) return;
+    if (!message && attached.length === 0) return;
     if (slice.approval) {
       // 有待审批的工具调用:继续发消息会让挂起的审批失效,先确认
       if (!window.confirm("有操作在等待你确认，放弃这次操作并发送新消息？")) return;
@@ -221,32 +244,48 @@ export function useChatRun(
     setImages(() => []);
     slice.setBanner(null);
     slice.setCanResume(false);
-    slice.setStopping(false);
-    slice.setStreaming(true);
+    // 会话正在跑时不动 streaming / stopping:后端会回 202(排队/插队),当前那条流
+    // (或轮询)还在推事件,状态归它管 —— 这里改了就会卡在「运行中」出不来
+    const alreadyRunning = slice.streaming || slice.remoteRunning;
+    if (!alreadyRunning) {
+      slice.setStopping(false);
+      slice.setStreaming(true);
+    }
     // 用户主动发消息:即使刚才翻过历史,也重新跟随到底部
     scrollToBottom();
 
-    // 清理上一轮可能残留的 running 卡片,追加用户消息 + 空的助手回合
+    // 清理上一轮可能残留的 running 卡片,追加用户消息 + 空的助手回合。
+    // 会话正在跑时不加:那条流还在往当前回合里写事件,这里把 running 卡片标成
+    // cancelled / 塞一条空助手回合都会和它打架;这条消息由后端排进队列,等它被
+    // 消费时自然出现在历史流水里(见下面的 202 分支)。
     const before = slice.turnsRef.current;
-    const cleaned = cancelRunningTurns(before);
-    const userParts: Part[] = [];
-    if (message) userParts.push({ kind: "text", text: message });
-    for (const image of attached) userParts.push({ kind: "image", url: image.url });
-    slice.applyTurns([
-      ...cleaned,
-      { role: "user", parts: userParts.length ? userParts : [{ kind: "text", text: "" }] },
-      { role: "assistant", parts: [] },
-    ]);
+    if (!alreadyRunning) {
+      const cleaned = cancelRunningTurns(before);
+      const userParts: Part[] = [];
+      if (message) userParts.push({ kind: "text", text: message });
+      for (const image of attached) userParts.push({ kind: "image", url: image.url });
+      slice.applyTurns([
+        ...cleaned,
+        { role: "user", parts: userParts.length ? userParts : [{ kind: "text", text: "" }] },
+        { role: "assistant", parts: [] },
+      ]);
+    }
 
     const parts: Part[] = [];
     const abort = new AbortController();
-    slice.abortRef.current = abort;
+    // 会话正在跑时**不抢** abortRef:那条流还归原来那个请求管,由它收尾时
+    // 复位 streaming / 拉历史。抢过来的话,原来那条流收尾时发现 abortRef 已不是
+    // 自己,就不复位 streaming 了,而这次请求又回 202 直接 return —— streaming
+    // 永远停在 true,输入框一直是「运行中」、写不了新消息(这是踩过一次的 bug)。
+    if (!alreadyRunning) slice.abortRef.current = abort;
 
-    // 一个事件都没收到 = 请求根本没被受理(如 409 该会话正在后台运行)
+    // 一个事件都没收到 = 请求根本没被受理(校验失败等)
     let gotEvent = false;
     const handle = createEventHandler(store, slice, parts);
+    // 会话正在运行,消息被后端受理为排队/插队(202,不是流):这条请求的生命周期到此为止
+    let ack: QueuedAck | null = null;
     try {
-      await chatStream(
+      ack = await chatStream(
         {
           message,
           // 草稿会话报空串(后端据此新建);`meta` 事件回来后会 rebind 成真实 id
@@ -258,6 +297,8 @@ export function useChatRun(
           provider: slice.provider,
           // 配置面板里的开关(全局偏好,所以每次发消息都现读一次)
           autoTitle: readFlag(AUTO_TITLE_KEY),
+          // 会话正在运行时:插队还是排队(默认排队,和后端 ChatRequest.mode 一致)
+          mode,
         },
         (event) => {
           gotEvent = true;
@@ -269,22 +310,48 @@ export function useChatRun(
       if ((err as Error).name !== "AbortError") {
         slice.setBanner(`请求失败: ${(err as Error).message}`);
         if (!gotEvent) {
-          // 回滚乐观追加的回合,并把输入还给用户,避免白打一遍字
-          slice.applyTurns(before);
+          // 回滚乐观追加的回合(会话本来没在跑才有得回滚),并把输入还给用户,
+          // 避免白打一遍字
+          if (!alreadyRunning) slice.applyTurns(before);
           slice.setInput((cur) => cur || message);
           setImages((cur) => (cur.length ? cur : attached));
         }
       }
-    } finally {
-      // 只收拾自己这一轮:若已经被新的请求接管(同一个桶里重发了),别覆盖新请求的状态
-      if (slice.abortRef.current === abort) {
-        slice.abortRef.current = null;
+    }
+    if (ack) {
+      // 排进队列了:刚乐观追加的那个回合要撤掉 —— 这条消息的先后顺序由历史流水
+      // 决定(它得排在当前这轮回答的**后面**),等被消费时自然出现
+      if (!alreadyRunning) slice.applyTurns(before);
+      // 但要在界面上看得见「我已经发了」:记进排队占位列表,由 ChatArea 画成
+      // 带「排队中 / 插队中」标记的气泡;等它进了历史流水(消费掉)自动撤掉
+      slice.setQueued((cur) => [...cur, { id: ack.id, text: message, mode: ack.mode }]);
+      // 受理结果直接写在气泡下面:不再复用红色错误横幅(正常排队不是错误)。
+      // React 提交后再滚一次,否则这里量到的 scrollHeight 还没有新气泡的高度。
+      if (alreadyRunning) {
+        window.requestAnimationFrame(() => {
+          if (store.activeKey === slice.id) scrollToBottom();
+        });
+      }
+      // 当前那条流还在跑时不改 streaming / 不拉历史(会把正在流的那一轮冲掉),
+      // 由它自己收尾时对齐;会话没在跑时(比如别的窗口抢先起了 worker)才自己收尾
+      if (!alreadyRunning) {
+        if (slice.abortRef.current === abort) slice.abortRef.current = null;
         slice.setStreaming(false);
         slice.setStopping(false);
-        // 新会话落库 / updated_at 变化 / 完整历史与可恢复状态对齐
         await slice.syncFromServer();
-        void store.refreshSessions();
       }
+      void store.refreshSessions();
+      return;
+    }
+    // 正常流:收尾只收拾自己这一轮 —— 若已经被新的请求接管(同一个桶里重发了),
+    // 别覆盖新请求的状态
+    if (slice.abortRef.current === abort) {
+      slice.abortRef.current = null;
+      slice.setStreaming(false);
+      slice.setStopping(false);
+      // 新会话落库 / updated_at 变化 / 完整历史与可恢复状态对齐
+      await slice.syncFromServer();
+      void store.refreshSessions();
     }
   };
 }

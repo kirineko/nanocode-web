@@ -39,6 +39,15 @@ export type ApprovalRequest = {
 
 export type Part = TextPart | ImagePart | ReasoningPart | ToolPart;
 
+/** 运行中发出的、还在后端队列里等着被消费的消息(界面先画个「排队中」的占位气泡) */
+export type QueuedInput = {
+  /** 后端 202 返回的排队 id(只是前端用来做 key) */
+  id: string;
+  text: string;
+  /** enqueue = 排队(等这轮跑完)/ interrupt = 插队(尽快停下当前执行) */
+  mode: "enqueue" | "interrupt";
+};
+
 export type Turn = {
   role: "user" | "assistant";
   parts: Part[];

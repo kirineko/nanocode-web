@@ -29,6 +29,10 @@ class ChatRequest(BaseModel):
     # 允许空文本:只发图片时 message 为空串
     message: str = Field(default="", max_length=20000)
     session_id: str = Field(default="", max_length=100)
+    # 会话正在运行时的行为:"interrupt" = 插队(尽快停下当前执行、新消息接着跑);
+    # "enqueue" = 排队(等当前这轮完整跑完再处理)。默认 enqueue,与 LangGraph
+    # Platform 的 multitask_strategy 语义一致(那边还有 reject/rollback,本项目不做)
+    mode: str = Field(default="enqueue", max_length=20)
     # 人工审批开关(可空):新会话第一条消息时一起带上,决定本会话是否弹审批
     approval_required: bool | None = None
     # 思考强度(可空):none/low/high/max,同样可在会话上单独切换

@@ -17,7 +17,7 @@ import { useReducer, useRef, useState } from "react";
 import type { Dispatch, SetStateAction } from "react";
 import { fetchSession, fetchSessions } from "../api";
 import { EMPTY_HISTORY, NEW_SESSION_APPROVAL, NEW_SESSION_EFFORT } from "../constants";
-import { markAwaitingTurns, mergeIncrement } from "../utils/turns";
+import { dropLandedQueued, markAwaitingTurns, mergeIncrement } from "../utils/turns";
 import type {
   ApprovalRequest,
   CompactionInfo,
@@ -28,6 +28,7 @@ import type {
   SessionMeta,
   SessionUsage,
   ToolResultUpdate,
+  QueuedInput,
   Turn,
 } from "../types";
 
@@ -69,6 +70,8 @@ export type SessionState = {
   input: string;
   /** 输入框的幽灵补全(紧接在草稿后面显示的那段灰字);空串 = 没有 */
   suggestion: string;
+  /** 运行中发出的、还在后端队列里的消息(界面画「排队中」占位气泡,消费后自动消失) */
+  queued: QueuedInput[];
   // 会话级设置(后端 sessions 表里也是按会话存的,所以也进桶)
   approvalRequired: boolean;
   reasoningEffort: ReasoningEffort;
@@ -93,6 +96,7 @@ const emptyState = (): SessionState => ({
   compacting: false,
   input: "",
   suggestion: "",
+  queued: [],
   approvalRequired: NEW_SESSION_APPROVAL,
   reasoningEffort: NEW_SESSION_EFFORT,
   workspace: "",
@@ -137,6 +141,9 @@ export type ChatSlice = {
   /** 输入框的幽灵补全(灰字,紧接在草稿后面) */
   suggestion: string;
   setSuggestion: Dispatch<SetStateAction<string>>;
+  /** 运行中发出、还在后端队列里的消息(占位气泡;进入历史流水后自动清掉) */
+  queued: QueuedInput[];
+  setQueued: Dispatch<SetStateAction<QueuedInput[]>>;
   approvalRequired: boolean;
   setApprovalRequired: Dispatch<SetStateAction<boolean>>;
   reasoningEffort: ReasoningEffort;
@@ -321,6 +328,10 @@ export function useChatStore(): ChatStore {
         return read(k()).suggestion;
       },
       setSuggestion: field(k, "suggestion"),
+      get queued() {
+        return read(k()).queued;
+      },
+      setQueued: field(k, "queued"),
       get approvalRequired() {
         return read(k()).approvalRequired;
       },
@@ -354,6 +365,12 @@ export function useChatStore(): ChatStore {
       applyIncrement: (increment) => {
         const next = mergeIncrement(read(k()).turns, increment);
         if (next !== null) applyTurns(next);
+        // 排队消息落地(进了历史流水)就把占位气泡撤掉
+        const queued = read(k()).queued;
+        if (queued.length > 0) {
+          const rest = dropLandedQueued(queued, read(k()).turns);
+          if (rest !== queued) write(k(), { queued: rest });
+        }
       },
       markAwaiting: (toolCallId) => {
         const cur = read(k()).turns;
@@ -402,6 +419,8 @@ export function useChatStore(): ChatStore {
             canResume: detail.can_resume,
             approval: detail.pending_approval ?? null,
             remoteRunning: detail.status === "running",
+            // 排队时留的占位气泡:这条消息已经进了流水(或者这一轮早结束了)就撤掉
+            queued: dropLandedQueued(read(id).queued, detail.turns),
           });
           slice.applyDetail(detail);
         } catch {
@@ -541,6 +560,9 @@ export function useChatStore(): ChatStore {
     get suggestion() {
       return active.suggestion;
     },
+    get queued() {
+      return active.queued;
+    },
     get approvalRequired() {
       return active.approvalRequired;
     },
@@ -568,6 +590,7 @@ export function useChatStore(): ChatStore {
     setCompacting: active.setCompacting,
     setInput: active.setInput,
     setSuggestion: active.setSuggestion,
+    setQueued: active.setQueued,
     setApprovalRequired: active.setApprovalRequired,
     setReasoning: active.setReasoning,
     setWorkspacePath: active.setWorkspacePath,

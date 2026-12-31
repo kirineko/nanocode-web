@@ -6,7 +6,7 @@ import remarkGfm from "remark-gfm";
 import ReactMarkdown from "react-markdown";
 import "highlight.js/styles/github.css";
 import { FALLBACK_TOOL_ICON, TOOL_ICONS } from "../constants";
-import type { ToolPart, Turn } from "../types";
+import type { QueuedInput, ToolPart, Turn } from "../types";
 import { splitCommand } from "../utils/slashCommands";
 import {
   type Exchange,
@@ -20,6 +20,8 @@ import {
 
 type Props = {
   turns: Turn[];
+  /** 运行中发出、还在后端队列里的消息(占位气泡) */
+  queued: QueuedInput[];
   streaming: boolean;
   canResume: boolean;
   remoteRunning: boolean;
@@ -86,6 +88,19 @@ export function ChatArea(props: Props) {
               skillNames={props.skillNames}
             />
           ))}
+      {/* 状态跟消息放在一起:不用底部红色错误横幅描述正常的排队/插队。
+          消费后原位替换成正式消息,避免用户再找一个「已受理」提示。 */}
+      {props.queued.map((item) => (
+        <div className={`turn user queued ${item.mode}`} key={item.id}>
+          <div className="user-bubble">
+            <div className="user-text">{item.text}</div>
+          </div>
+          <div className="queued-tag" role="status">
+            <span className="queued-dot" aria-hidden="true" />
+            {item.mode === "interrupt" ? "已插队 · 正在交接，马上处理" : "已排队 · 等待当前回复完成"}
+          </div>
+        </div>
+      ))}
       {props.canResume && !streaming && !props.remoteRunning && !props.approvalPending && (
         <div className="resume-hint">
           检测到上次运行有未完成的步骤,可从检查点继续。
