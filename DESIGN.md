@@ -933,15 +933,25 @@ DeepSeek 的**上下文硬盘缓存**对所有请求默认开启,规则和 Anthr
 要注意的边界:换模型 / 换 API Key / 改思考强度到 `none`、以及**压缩本身**,都会让前缀冷掉;
 压缩之后那一次调用无论如何都是全量未命中(上下文已经被换掉了),能做的只是让它尽量小。
 
-## 配置(模型服务 / API Key)
+## 配置(模型服务 / 搜索服务)
 
-配置的是**模型服务(provider)** —— 一家一份设置(API Key / 接口地址 / 模型名),另记
-「当前用哪家」。`providers.py` 是 provider 表,`config.py` 负责存与取。
+配置分两类,**各存各的**:
 
-| provider | label | 接口地址(默认) | 模型(默认) | 上下文窗口(兜底) | 联网工具 |
-|---|---|---|---|---|---|
-| `deepseek` | DeepSeek | `https://api.deepseek.com` | `deepseek-flash` | 1M | 有 |
-| `local` | 本地模型 | `http://127.0.0.1:8000` | `Qwen4-35B-A3B-UD-Q4_K_XL` | 128K | 无 |
+- **模型服务(provider)** —— 聊天用哪家:一家一份设置(API Key / 接口地址 / 模型名 /
+  上下文窗口),另记「当前用哪家」。`agent/llm.py` 按它构造模型客户端。
+- **搜索服务(search provider)** —— web_search / web_fetch 打哪儿(见下面「搜索服务」
+  一节)。
+
+两张表都在 `providers.py`,`config.py` 负责存与取。
+
+| 模型 provider | label | 接口地址(默认) | 模型(默认) | 上下文窗口(兜底) |
+|---|---|---|---|---|
+| `deepseek` | DeepSeek | `https://api.deepseek.com` | `deepseek-flash` | 1M |
+| `local` | 本地模型 | `http://127.0.0.1:8000` | `Qwen4-35B-A3B-UD-Q4_K_XL` | 128K |
+
+| 搜索 provider | label | 接口地址(默认) | 环境变量 |
+|---|---|---|---|
+| `deepseek` | DeepSeek Search | `https://api.deepseek.com` | `DEEPSEEK_SEARCH_API_KEY` / `DEEPSEEK_SEARCH_API_BASE` |
 
 **为什么本地模型也用 `model_provider="deepseek"`(ChatDeepSeek 适配器)**:本机的 omlx
 服务在 OpenAI 兼容响应里带 `reasoning_content`(思维链),而 langchain 的 ChatOpenAI 会把
@@ -962,14 +972,44 @@ ChatOpenAI 是 0 字。ChatDeepSeek 就是「DeepSeek 风格的 OpenAI 兼容客
   "providers": {
     "deepseek": {"api_key": "sk-…"},
     "local": {"api_key": "sk-…", "model": "export", "context_window": 32768}
+  },
+  "search": {
+    "provider": "deepseek",
+    "providers": {"deepseek": {"api_key": "sk-…", "base_url": "https://api.deepseek.com"}}
   }
 }
 ```
 
 每家可存 `api_key` / `base_url` / `model` / `context_window`(最后一个是从模型列表里带回来
-的整数,见下)。旧格式(顶层只有一个 `"api_key"`)读到时自动当成 deepseek 的 key(写回时
-换成新格式);不认识的 provider 段直接忽略(配置被手改坏时不至于起不来)。保存后**立即
-生效**,不用重启 —— `agent.llm.chat_model()` 按 (provider, model, base, key) 懒加载并缓存。
+的整数,见下);搜索那段只有 `api_key` / `base_url`。旧格式(顶层只有一个 `"api_key"`)读到
+时自动当成 deepseek 的 key(写回时换成新格式);不认识的 provider 段直接忽略(配置被手改
+坏时不至于起不来)。保存后**立即生效**,不用重启 —— `agent.llm.chat_model()` 按
+(provider, model, base, key) 懒加载并缓存。
+
+### 搜索服务(search provider)
+
+**为什么单独一份配置**:聊天模型用哪家,跟联网工具打哪儿是两件事。以前 web 工具直接用
+DeepSeek 模型服务那份 key(`config.api_key("deepseek")`),于是「模型切到本机 omlx 的人
+想用 DeepSeek 搜索」就没地方填 key 了。现在拆出来:
+
+```
+搜索 key = 搜索自己保存的 > DEEPSEEK_SEARCH_API_KEY > 同名模型服务的 key(deepseek)
+搜索地址 = 搜索自己保存的 > DEEPSEEK_SEARCH_API_BASE > 同名模型服务的地址 > 默认
+```
+
+第三档是**兼容**:拆配置之前联网用的就是 deepseek 模型服务的 key,老用户升级后不该突然
+没网可联;界面上这档显示成「沿用「DeepSeek」模型服务的 Key(sk-…d250)」—— 往搜索里填一个
+key 就会改用它,「清除 Key」又回到沿用。`config.search_key_source()` 因此有第四档:
+`saved` / `env` / `model` / `none`。
+
+`search.provider` 只是先占着位(文件格式跟模型那段同构):现在只有一家搜索服务,接口里
+没有「切换搜索服务」(等有第二家再加 `POST /api/config/search/active` + 弹窗里的选择)。
+
+`web.py: tool_api_post` 用 `config.search_api_key()` / `config.search_base_url()`,没 key
+时回一条明确错误(`error: web tools need a DeepSeek Search API key. Add one under
+「配置」→「搜索」…`)。接口上保存搜索 key 的校验沿用 `verify_api_key`:现存的搜索服务就是
+DeepSeek 自家 API,`/v1/models` 能验 key;**没带新地址时按搜索的地址验,不能按模型服务的**
+—— 模型切到本机 omlx 时拿本地地址去验 DeepSeek key 会 401(第一版就是这么写的,测试抓到)。
 
 ### 模型列表与上下文窗口
 
@@ -995,22 +1035,36 @@ local 128K),三处跟着它走:
 回落兜底值。
 
 **配置弹窗**(`ConfigModal.tsx`):侧栏底部只有一行入口(⚙ 配置 · 状态圆点 ·
-已配置/环境变量/未配置),点它打开弹窗(460px 宽)。刻意做得很素 —— 上一版把每家的一句话
-说明、默认值提示、配置文件路径都铺出来,一屏全是灰字;默认值已经在 placeholder 里了,
-配置路径属于排错信息。现在只有:
+已配置/环境变量/未配置),点它打开弹窗(560px 宽)。**左边一列导航,右边是选中那项的
+表单**(从横排 tab 改成左栏:模型 / 搜索两类服务得好几项,横排放不下两级分组;左栏还能
+一眼看到每家配没配):
 
-- 一排**服务商 tab**(DeepSeek / 本地模型,圆点=这家配没配,「使用中」徽标=当前生效);
-- **API Key**(密码框 + 👁,下面一行短状态:`已保存 sk-…bfzK` / `环境变量 sk-…d250`
-  (环境变量名在 title 里)/ `未配置`);
-- **接口地址**;
-- **模型**:打开时若这家有 key 就自动拉一次列表(`GET .../models`,约一次请求),拉到了
-  就变成下拉(选项形如 `Qwen4-35B-A3B-UD-Q4_K_XL · 128K`),拉不到(服务没起/没 key)
-  退回手打模型名;下拉右边并排一个「↻ / 获取列表」小按钮手动再拉(上一版把它塞在标题行
-  里、顶到右边框,看着挤;下拉本身也用自绘箭头 + 右留 26px,别让原生箭头贴边);
-- 按钮:**保存** / **切换使用**(不是当前那家才有) / **清除 Key**(有本地保存的 key 才有,
-  只清本地保存的,环境变量仍生效);
-- 最下面两个**界面辅助**开关(输入框补全 / 自动命名会话标题,默认都开,存在 localStorage,
-  见「AI 辅助」一节)。
+```
+模型            │  (选中那项的表单)
+ ● DeepSeek 使用中│
+ ● 本地模型      │
+搜索            │
+ ● DeepSeek Search│
+────────────────│
+☑ 输入框补全     │
+☑ 自动命名会话标题│
+```
+
+模型服务的表单:**API Key**(密码框 + 👁,下面一行短状态:`已保存 sk-…bfzK` /
+`环境变量 sk-…d250`(环境变量名在 title 里)/ `未配置`)、**接口地址**、**模型**、
+按钮。模型那一格:打开时若这家有 key 就自动拉一次列表(`GET .../models`,约一次请求),
+拉到了就变成下拉(选项形如 `Qwen4-35B-A3B-UD-Q4_K_XL · 128K`),拉不到(服务没起/没 key)
+退回手打模型名;下拉右边并排一个「↻ / 获取列表」小按钮手动再拉(上一版把它塞在标题行
+里、顶到右边框,看着挤;下拉本身也用自绘箭头 + 右留 26px,别让原生箭头贴边)。
+按钮:**保存** / **切换使用**(不是当前那家才有) / **清除 Key**(有本地保存的 key 才有)。
+
+搜索服务的表单:API Key + 接口地址 + 保存 + 清除 Key。key 状态那行多一档
+`沿用「DeepSeek」模型服务的 Key（sk-…d250）`(见「搜索服务」一节)。
+
+刻意做得很素 —— 上一版把每家的一句话说明、默认值提示、配置文件路径都铺出来,一屏全是
+灰字;默认值已经在 placeholder 里了,配置路径属于排错信息。两个**界面辅助**开关(输入框
+补全 / 自动命名会话标题,默认都开,存在 localStorage,见「AI 辅助」一节)常驻左栏底部:
+它们不是某家服务的设置,是全局开关。
 
 保存语义:API Key 留空 = 不改(只改地址/模型不会把 key 弄丢);填了就先校验再存
 (`POST /api/config/providers/{name}` 给的 `api_key` 会走 `verify_api_key`:**401/403 拒绝
@@ -1018,17 +1072,12 @@ local 128K),三处跟着它走:
 (空串 = 清掉,回落到默认值)。「检测环境变量」按钮已去掉 —— `GET /api/config` 每次都会
 现算环境变量,原来那个按钮只是把同一件事再问一遍。
 
-为什么从侧栏内联面板改成弹窗:配置项从「一个 key」长成了「多家 provider 各一份」,边栏
-260px 塞不下三个输入框 + 服务商切换;后面还要放 search provider 的设置。
+为什么从侧栏内联面板改成弹窗:配置项从「一个 key」长成了「两家服务好几家 provider 各一份」,
+边栏 260px 塞不下。
 
 **key 校验**走 `GET {base}/v1/models` + Bearer:路径带 `/v1` 是因为本机 omlx 只有
 `/v1/models`(`/models` 是 404),DeepSeek 两个都通(实测 200);与 `llm.py` 拼的 base_url
 保持一致。
-
-**联网工具**目前只有 DeepSeek 有(`/v1/tools/search|fetch`),所以 `web.py` 固定用
-`config.api_key("deepseek")` / `config.base_url("deepseek")` —— 聊天模型切到本地服务时,
-只要配置里还有 DeepSeek 的 key,联网工具照样能用;没有就回一条明确的错误
-(「web tools need a DeepSeek API key …」)。以后接独立 search provider 再改这里。
 
 未配置 key 时:顶栏会显示红色「⚠ 缺少 API Key」按钮(点它打开配置弹窗),发消息时
 后端返回明确错误「未配置<provider label>的 API Key:请在左侧「配置」面板填写,
@@ -1038,11 +1087,13 @@ local 128K),三处跟着它走:
 
 | 接口 | 说明 |
 |---|---|
-| `GET /api/config` | 概览:`provider`(当前)、`providers`(每家一份,脱敏,含 `context_window`)、`config_path`,外加当前生效三字段 `model`/`api_base`/`api_key_set`(顶栏等老读者) |
-| `POST /api/config/active` | `{"provider"}`:切当前用哪家(下一轮生效) |
-| `POST /api/config/providers/{name}` | `{api_key?, base_url?, model?, context_window?}`:保存这家设置(给了 key 先校验;给了 model 没给窗口就清掉旧窗口) |
-| `DELETE /api/config/providers/{name}/api-key` | 清除这家本地保存的 key(回退到环境变量) |
+| `GET /api/config` | 概览:`provider`(当前模型服务)、`providers`(每家一份,脱敏,含 `context_window`)、`search`(`{provider, providers:[…]}` 搜索服务,脱敏)、`config_path`,外加当前生效三字段 `model`/`api_base`/`api_key_set`(顶栏等老读者) |
+| `POST /api/config/active` | `{"provider"}`:切当前用哪家模型服务(下一轮生效) |
+| `POST /api/config/providers/{name}` | `{api_key?, base_url?, model?, context_window?}`:保存这家模型服务设置(给了 key 先校验;给了 model 没给窗口就清掉旧窗口) |
+| `DELETE /api/config/providers/{name}/api-key` | 清除这家模型服务本地保存的 key(回退到环境变量) |
 | `GET /api/config/providers/{name}/models?base_url=` | 拉这家的模型列表(每项 `{id, context_window, type}`);`base_url` 可覆盖(还没保存的新地址) |
+| `POST /api/config/search/{name}` | `{api_key?, base_url?}`:保存搜索服务设置(给了 key 先按搜索地址校验) |
+| `DELETE /api/config/search/{name}/api-key` | 清除搜索服务本地保存的 key(环境变量、模型服务的都在) |
 | `GET /api/health` | 带 `provider` / `model` / `has_api_key` |
 
 顶栏不显示模型名,只在缺 key 时显示警告按钮;模型名可从 `GET /api/health` 取到。
@@ -1266,7 +1317,10 @@ Web 端(顶栏「▶ 服务」按钮 + 右侧抽屉):
 
 ## 联网工具
 
-两个工具都调用 DeepSeek 工具 API,复用模型用的 `DEEPSEEK_API_KEY`(根地址默认 `https://api.deepseek.com`,可用 `DEEPSEEK_API_BASE` 覆盖)。
+两个工具都调用 DeepSeek 工具 API,key / 地址取自**搜索配置**(`config.search_api_key()` /
+`search_base_url()`,见「搜索服务」一节 —— 没单独填时沿用 DeepSeek 模型服务的 key,
+根地址默认 `https://api.deepseek.com`,`DEEPSEEK_SEARCH_API_BASE` 可覆盖)。模型切到本地
+omlx 时联网工具照样能用。
 
 | 工具 | 接口 | 参数 |
 |---|---|---|
