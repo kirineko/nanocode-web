@@ -11,6 +11,8 @@ MODEL = "deepseek-flash"
 # 都不带我们自己的身份。不少网关/WAF 会按 UA 拦不像正常客户端的请求(排除 python-httpx),
 # 出问题时对方日志里也看不出是谁在调。版本号取安装元数据(与 pyproject 的 version 一致);
 # 从源码直接跑、没装进环境时给 dev。
+# **别为了「像官方客户端」去改它**:Kimi Code 的接入文档写明「保持工具的真实身份标识,
+# 篡改客户端标识(User-Agent)视为违规,可能导致会员权益暂停」。
 def _user_agent() -> str:
     try:
         return f"graphcode/{version('graphcode-cli')}"
@@ -20,7 +22,8 @@ def _user_agent() -> str:
 
 USER_AGENT = _user_agent()
 
-# 思考强度(DeepSeek reasoning_effort):none 关闭思考,low/high/max 打开思考并控制力度
+# 思考强度(reasoning_effort):none 关闭思考,low/high/max 打开思考并控制力度
+# 三家都认这一套(DeepSeek / 本机 omlx / Kimi Code;Kimi 传 none 实测也真的关掉了思考)。
 REASONING_EFFORTS = ("none", "low", "high", "max")
 DEFAULT_REASONING_EFFORT = "high"  # 与 DeepSeek 的默认一致
 

@@ -146,8 +146,11 @@ def update_provider(name: str, req: ProviderPatchRequest):
     api_key = req.api_key.strip() if req.api_key is not None else None
     patch: dict[str, str | None] = {}
     if api_key:
+        # 校验一定按**这一家**的地址(没给地址就用它自己生效的 base,不能回落到
+        # verify_api_key 的默认值——那是当前正在用的那家的地址,验别家 key 会误判)
         verdict, message = config.verify_api_key(
-            api_key, req.base_url.strip() if req.base_url else None
+            api_key,
+            req.base_url.strip() if req.base_url else config.base_url(name),
         )
         if verdict is False:
             return {"ok": False, "error": message}
