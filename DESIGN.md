@@ -757,7 +757,9 @@ DeepSeek 的缓存按前缀匹配(见「DeepSeek 前缀缓存」),这样连打�
 - `START → route_entry`:手动请求或用量已达阈值时先压缩,再进 `llm_call`;
 - `tool_node → after_tool_node`:每批工具执行完也检查一次,因为一次 `bash`/`read` 的输出就可能顶掉几万 token。
 
-阈值由 `settings.CONTEXT_WINDOW`(1M,deepseek-flash 的官方窗口)与 `settings.AUTO_COMPACT_RATIO`(0.4,即约 400K)决定。压缩后继续本轮对话,不需要用户干预。
+阈值由 `config.context_window()`(当前模型的上下文窗口:选模型时从 `/v1/models` 带回来的
+值,兜底 DeepSeek 1M / 本地 128K,见「模型列表与上下文窗口」)与 `settings.AUTO_COMPACT_RATIO`
+(0.4)决定 —— DeepSeek 约 400K,本地 Qwen4-35B 约 51K,export 约 13K。压缩后继续本轮对话,不需要用户干预。
 
 ### 主动压缩
 
@@ -929,10 +931,10 @@ DeepSeek 的**上下文硬盘缓存**对所有请求默认开启,规则和 Anthr
 配置的是**模型服务(provider)** —— 一家一份设置(API Key / 接口地址 / 模型名),另记
 「当前用哪家」。`providers.py` 是 provider 表,`config.py` 负责存与取。
 
-| provider | label | 接口地址(默认) | 模型(默认) | 联网工具 |
-|---|---|---|---|---|
-| `deepseek` | DeepSeek | `https://api.deepseek.com` | `deepseek-flash` | 有 |
-| `local` | 本地模型 | `http://127.0.0.1:8000` | `Qwen4-35B-A3B-UD-Q4_K_XL` | 无 |
+| provider | label | 接口地址(默认) | 模型(默认) | 上下文窗口(兜底) | 联网工具 |
+|---|---|---|---|---|---|
+| `deepseek` | DeepSeek | `https://api.deepseek.com` | `deepseek-flash` | 1M | 有 |
+| `local` | 本地模型 | `http://127.0.0.1:8000` | `Qwen4-35B-A3B-UD-Q4_K_XL` | 128K | 无 |
 
 **为什么本地模型也用 `model_provider="deepseek"`(ChatDeepSeek 适配器)**:本机的 omlx
 服务在 OpenAI 兼容响应里带 `reasoning_content`(思维链),而 langchain 的 ChatOpenAI 会把
@@ -952,30 +954,61 @@ ChatOpenAI 是 0 字。ChatDeepSeek 就是「DeepSeek 风格的 OpenAI 兼容客
   "provider": "deepseek",
   "providers": {
     "deepseek": {"api_key": "sk-…"},
-    "local": {"api_key": "sk-…", "base_url": "http://127.0.0.1:8000", "model": "…"}
+    "local": {"api_key": "sk-…", "model": "export", "context_window": 32768}
   }
 }
 ```
 
-旧格式(顶层只有一个 `"api_key"`)读到时自动当成 deepseek 的 key(写回时换成新格式);
-不认识的 provider 段直接忽略(配置被手改坏时不至于起不来)。保存后**立即生效**,不用
-重启 —— `agent.llm.chat_model()` 按 (provider, model, base, key) 懒加载并缓存客户端。
+每家可存 `api_key` / `base_url` / `model` / `context_window`(最后一个是从模型列表里带回来
+的整数,见下)。旧格式(顶层只有一个 `"api_key"`)读到时自动当成 deepseek 的 key(写回时
+换成新格式);不认识的 provider 段直接忽略(配置被手改坏时不至于起不来)。保存后**立即
+生效**,不用重启 —— `agent.llm.chat_model()` 按 (provider, model, base, key) 懒加载并缓存。
 
-**配置弹窗**(`ConfigModal.tsx`):左侧边栏底部只有一行入口(⚙ 配置 · 状态圆点 ·
-已配置/环境变量/未配置),点它打开弹窗:
+### 模型列表与上下文窗口
 
-- 上面一排**服务商 tab**(DeepSeek / 本地模型,圆点表示这家配没配、徽标表示是否正在用);
-- 下面是选中那家的表单:**API Key**(密码框 + 👁,下面一行绿/灰字说明当前是「已保存
-  `sk-…bfzK`」「来自环境变量 `LOCAL_API_KEY`」还是「未配置」)、**接口地址**、
-  **模型名**(两个输入框的占位提示是默认值);
-- 按钮:**保存** / **检测环境变量** / **清除 Key**(只清本地保存的,环境变量仍生效) /
-  **切换使用**(不是当前那家时才出现);
-- 保存语义:API Key 留空 = 不改(只改地址/模型不会把 key 弄丢);填了就先校验再存
-  (`POST /api/config/providers/{name}` 给的 `api_key` 会走 `verify_api_key`:
-  **401/403 拒绝保存**,402 余额不足提示仍可存,网络不通也提示但放行);
-  接口地址 / 模型名总是随表单一起提交(空串 = 清掉,回落到默认值);
-- 最下面是**界面辅助**两个开关(输入框补全 / 自动命名会话标题,默认都开,存在
-  localStorage,见「AI 辅助」一节)和配置文件路径。
+两家都有 `GET /v1/models`,配置弹窗据此给「模型」下拉(`config.fetch_models`)。两边报的
+窗口字段名不一样 —— DeepSeek 是 `context_window`,omlx / vLLM 是 `max_model_len`,统一成
+`context_window` 回给前端;选项后面就带着它(实测:`deepseek-flash` 1.05M、
+`Qwen4-35B-A3B-UD-Q4_K_XL` 128K、`export` 32.8K)。
+
+**为什么窗口不能写死 1M**(以前 `settings.CONTEXT_WINDOW = 1_000_000` 就是常量):本机
+omlx 里 Qwen4-35B 报的 `max_model_len` 只有 **128000**,`export` 只有 **32768**;按 1M 算
+自动压缩阈值(40%)会拖到 400K,早就「context length exceeded」了。现在 `config.context_window()`
+= **选模型时存下的值 > provider 兜底值**(`Provider.default_context_window`:deepseek 1M,
+local 128K),三处跟着它走:
+
+- 用量条:`context_usage()` 的 `window` / `percent`(顶栏显示成 `5.9K / 128K`);
+- 自动压缩:`needs_compaction` 的阈值 `context_window() * AUTO_COMPACT_RATIO`;
+- 保留段预算:`split_history` 里 `keep_tokens = min(KEEP_RECENT_TOKENS, 窗口 × 0.25)`
+  —— 小窗口模型不能按 40K 保留,那比整个窗口还大,会把全部历史当成保留段、返回空的
+  可压缩部分(自动压缩于是「一直触发、每次跳过」)。32K → 8K、128K → 32K、DeepSeek 1M 不变。
+
+换模型时前端把新模型的窗口一起提交;`POST /api/config/providers/{name}` 收到 `model` 却
+没收到 `context_window` 时会把旧窗口值清掉(换了模型,旧数字不作数),空串/0 也清掉 →
+回落兜底值。
+
+**配置弹窗**(`ConfigModal.tsx`):侧栏底部只有一行入口(⚙ 配置 · 状态圆点 ·
+已配置/环境变量/未配置),点它打开弹窗(460px 宽)。刻意做得很素 —— 上一版把每家的一句话
+说明、默认值提示、配置文件路径都铺出来,一屏全是灰字;默认值已经在 placeholder 里了,
+配置路径属于排错信息。现在只有:
+
+- 一排**服务商 tab**(DeepSeek / 本地模型,圆点=这家配没配,「使用中」徽标=当前生效);
+- **API Key**(密码框 + 👁,下面一行短状态:`已保存 sk-…bfzK` / `环境变量 sk-…d250`
+  (环境变量名在 title 里)/ `未配置`);
+- **接口地址**;
+- **模型**:打开时若这家有 key 就自动拉一次列表(`GET .../models`,约一次请求),拉到了
+  就变成下拉(选项形如 `Qwen4-35B-A3B-UD-Q4_K_XL · 128K`),拉不到(服务没起/没 key)
+  退回手打模型名;右上「重新获取 / 获取列表」可手动再拉;
+- 按钮:**保存** / **切换使用**(不是当前那家才有) / **清除 Key**(有本地保存的 key 才有,
+  只清本地保存的,环境变量仍生效);
+- 最下面两个**界面辅助**开关(输入框补全 / 自动命名会话标题,默认都开,存在 localStorage,
+  见「AI 辅助」一节)。
+
+保存语义:API Key 留空 = 不改(只改地址/模型不会把 key 弄丢);填了就先校验再存
+(`POST /api/config/providers/{name}` 给的 `api_key` 会走 `verify_api_key`:**401/403 拒绝
+保存**,402 余额不足提示仍可存,网络不通也提示但放行);接口地址 / 模型总是随表单提交
+(空串 = 清掉,回落到默认值)。「检测环境变量」按钮已去掉 —— `GET /api/config` 每次都会
+现算环境变量,原来那个按钮只是把同一件事再问一遍。
 
 为什么从侧栏内联面板改成弹窗:配置项从「一个 key」长成了「多家 provider 各一份」,边栏
 260px 塞不下三个输入框 + 服务商切换;后面还要放 search provider 的设置。
@@ -997,11 +1030,11 @@ ChatOpenAI 是 0 字。ChatDeepSeek 就是「DeepSeek 风格的 OpenAI 兼容客
 
 | 接口 | 说明 |
 |---|---|
-| `GET /api/config` | 概览:`provider`(当前)、`providers`(每家一份,脱敏)、`config_path`,外加当前生效三字段 `model`/`api_base`/`api_key_set`(顶栏等老读者) |
+| `GET /api/config` | 概览:`provider`(当前)、`providers`(每家一份,脱敏,含 `context_window`)、`config_path`,外加当前生效三字段 `model`/`api_base`/`api_key_set`(顶栏等老读者) |
 | `POST /api/config/active` | `{"provider"}`:切当前用哪家(下一轮生效) |
-| `POST /api/config/providers/{name}` | `{api_key?, base_url?, model?}`:保存这家设置(给了 key 先校验) |
+| `POST /api/config/providers/{name}` | `{api_key?, base_url?, model?, context_window?}`:保存这家设置(给了 key 先校验;给了 model 没给窗口就清掉旧窗口) |
 | `DELETE /api/config/providers/{name}/api-key` | 清除这家本地保存的 key(回退到环境变量) |
-| `POST /api/config/providers/{name}/detect` | 检测这家的环境变量 key |
+| `GET /api/config/providers/{name}/models?base_url=` | 拉这家的模型列表(每项 `{id, context_window, type}`);`base_url` 可覆盖(还没保存的新地址) |
 | `GET /api/health` | 带 `provider` / `model` / `has_api_key` |
 
 顶栏不显示模型名,只在缺 key 时显示警告按钮;模型名可从 `GET /api/health` 取到。
