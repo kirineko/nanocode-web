@@ -1786,7 +1786,13 @@ body {
 }
 
 /* 输入框上方的斜杠命令(技能)菜单:`bottom: 100%` 让它在输入框正上方浮着,
-   高度有限、内部滚动 —— 技能多的时候不该把聊天区挤没 */
+   候选多的时候内部滚动 —— 但不该把聊天区挤没。
+
+   菜单本身**不滚动**(overflow 留给 `.slash-list`):底部那行按键提示要一直看得见,
+   放在滚动区里的话候选一超屏就滚没了(实测 14 个 skill 只露 6 条,提示永远看不到)。
+
+   候选高度固定(--slash-item-h):滚动区的 max-height 才能按**整条数**算,
+   最后一条不会被切掉半截(原先 300px 的框里第 7 条只露 16px,看着像坏了)。 */
 .slash-menu {
   position: absolute;
   left: 16px;
@@ -1794,26 +1800,41 @@ body {
   bottom: 100%;
   z-index: 5;
   max-width: 620px;
-  max-height: 300px;
-  overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 2px;
   padding: 4px;
   margin-bottom: 6px;
   background: var(--bg);
   border: 1px solid var(--border);
   border-radius: 10px;
   box-shadow: 0 6px 24px rgb(0 0 0 / 12%);
+  --slash-item-h: 46px;
+  --slash-item-gap: 2px;
+  --slash-rows: 6; /* 一屏放得下几条整候选(再多就滚) */
+}
+
+/* 候选滚动区:按**整条 + 条目间距**算高度(6 * 46 + 5 * 2 = 286px)。
+   少算间距的话第 6 条会被切掉 10px —— 看着就像布局坏了。 */
+.slash-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--slash-item-gap);
+  overflow-y: auto;
+  max-height: calc(
+    var(--slash-item-h) * var(--slash-rows) + var(--slash-item-gap) * (var(--slash-rows) - 1)
+  );
 }
 
 .slash-item {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
+  justify-content: center;
   gap: 2px;
+  flex: 0 0 auto; /* 不被压缩:高度必须正好是 --slash-item-h,否则滚动区按整条算就不准了 */
+  height: var(--slash-item-h);
   width: 100%;
-  padding: 6px 8px;
+  padding: 0 8px;
   border: none;
   border-radius: 8px;
   background: transparent;
@@ -1849,9 +1870,11 @@ body {
   color: var(--muted);
 }
 
+/* 底部按键提示:在滚动区**外面**,所以候选再多也一直看得见 */
 .slash-foot {
+  flex: 0 0 auto;
   padding: 4px 8px;
-  margin-top: 2px;
+  margin-top: 4px;
   border-top: 1px solid var(--border);
   font-size: 11px;
   color: color-mix(in srgb, var(--muted) 80%, transparent);

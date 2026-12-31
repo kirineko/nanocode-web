@@ -17,8 +17,12 @@
 
 import type { SlashCommand } from "../types";
 
-/** 菜单里最多同时显示几条(再多也看不过来,键盘翻更慢) */
-export const SLASH_MENU_LIMIT = 8;
+/** 候选最多给多少条。
+
+ *  原先设成 8「免得列表太长」,但菜单现在自己在滚动区里翻(见 SlashMenu 的 .slash-list),
+ *  截断反而变成**偷偷藏掉技能**:本机 14 个 skill 时后 6 个不敲字就永远选不到。所以放宽
+ *  到 50 只当兜底(装到 50 个还没有谁需要按名字筛,那才叫意外)。 */
+export const SLASH_MENU_LIMIT = 50;
 
 /** 输入框文本 → 正在输入的命令查询串;不是斜杠命令返回 null。
  *
