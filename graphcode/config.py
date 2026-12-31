@@ -60,8 +60,6 @@ _lock = threading.Lock()
 # 每个 provider 可保存的字段;其余键一律不认(避免把脏数据写进文件)
 # context_window 是从模型列表里带回来的整数(选中模型时存,见 fetch_models)
 FIELDS = ("api_key", "base_url", "model", "context_window")
-# 搜索服务只有两项:它没有「模型名」「上下文窗口」这回事
-SEARCH_FIELDS = ("api_key", "base_url")
 
 
 def _normalize(raw: object) -> dict:
@@ -107,31 +105,34 @@ def _normalize(raw: object) -> dict:
     return {
         "provider": active,
         "providers": providers,
-        "search": _normalize_search(raw.get("search")),
+        "search": _normalize_search(raw.get("search"), providers),
     }
 
 
-def _normalize_search(raw: object) -> dict:
-    """搜索配置段 → 规范形状(跟模型段同构:`provider` + 每家一份)。
+def _normalize_search(raw: object, models: dict[str, dict]) -> dict:
+    """搜索配置段 → 规范形状:每家只有 `{"enabled": bool}` 一项。
 
-    这一段是后加的:老配置里没有它,读出来就是空的一家企业都没有 —— 这时候搜索 key
-    回落到同名模型服务的 key(见 search_api_key),老用户不用重填。
+    搜索的 key / 地址跟同名模型服务共用(见 search_api_key),所以这里不再存凭据。
+    上一版把 api_key / base_url 存在这一段的写法还认:读到时把 key 挪到同名模型服务去
+    (模型那边已经填了就不动),免得存过搜索 key 的人升级后 key 没了。
     """
-    if not isinstance(raw, dict):
-        return {"provider": DEFAULT_SEARCH_PROVIDER, "providers": {}}
-    providers: dict[str, dict] = {}
-    source = raw.get("providers")
-    if isinstance(source, dict):
-        for name, fields in source.items():
-            if name not in SEARCH_PROVIDERS or not isinstance(fields, dict):
-                continue
-            kept = {key: str(fields[key]) for key in SEARCH_FIELDS if fields.get(key)}
-            if kept:
-                providers[name] = kept
-    active = str(raw.get("provider") or DEFAULT_SEARCH_PROVIDER)
-    if active not in SEARCH_PROVIDERS:
-        active = DEFAULT_SEARCH_PROVIDER
-    return {"provider": active, "providers": providers}
+    out: dict[str, dict] = {}
+    source = raw.get("providers") if isinstance(raw, dict) else None
+    if not isinstance(source, dict):
+        return {"providers": {}}
+    for name, fields in source.items():
+        if name not in SEARCH_PROVIDERS or not isinstance(fields, dict):
+            continue
+        legacy_key = str(fields.get("api_key") or "").strip()
+        model_name = SEARCH_PROVIDERS[name].model_provider
+        if legacy_key and not (models.get(model_name) or {}).get("api_key"):
+            models.setdefault(model_name, {})["api_key"] = legacy_key
+        kept = {}
+        if isinstance(fields.get("enabled"), bool):
+            kept["enabled"] = fields["enabled"]
+        if kept:
+            out[name] = kept
+    return {"providers": out}
 
 
 def _load() -> dict:
@@ -322,116 +323,81 @@ def mask_api_key(key: str) -> str:
 
 # ------------------------------------------------------------------ 搜索服务(web_search / web_fetch 的后端)
 #
-# 这是独立于模型服务的一份配置(config.json 里的 "search" 段):
-#   - 模型用哪家跟联网用哪家是两件事,模型切到本机 omlx 也能继续用 DeepSeek 的搜索;
-#   - 搜索 key 的取值链是「自己保存的 > 自己的环境变量 > 同名模型服务的 key」——
-#     最后这一档是为了兼容:拆配置之前 web 工具用的就是 deepseek 模型服务的 key,
-#     老用户不该因为升级就突然没网可联。
+# 搜索(目前只有 DeepSeek Search)跟同名模型服务**共用同一份凭据**:key 就是
+# config.api_key("deepseek")(保存的 > DEEPSEEK_API_KEY),地址就是 base_url("deepseek")。
+# DeepSeek 的 API Key 本质是一套 —— 在「模型」里填了「搜索」就不用再填,反过来也一样,
+# 环境变量也还是 DEEPSEEK_API_KEY / DEEPSEEK_API_BASE,没有另起一套。
+#
+# config.json 的 search 段只存一件事:开不开(联网工具要不要暴露给模型)。
+# 没存过就是「默认」,默认值看有没有 key:配了 DeepSeek API key 就默认开(见 search_enabled)。
 
 def search_active_name() -> str:
-    """当前生效的搜索服务名(只有一家时就是它;配置里写坏时回落默认)。"""
-    return str(_load().get("search", {}).get("provider") or DEFAULT_SEARCH_PROVIDER)
+    """当前生效的搜索服务名(只有一家,先写死;将来有第二家再存进配置)。"""
+    return DEFAULT_SEARCH_PROVIDER
 
 
 def search_active_provider() -> SearchProvider:
     return get_search(search_active_name())
 
 
-def _search_saved(name: str, field: str) -> str:
-    """搜索配置里本地保存的值(可能为空串)。"""
-    return str(_load().get("search", {}).get("providers", {}).get(name, {}).get(field) or "").strip()
-
-
-def _search_env(provider: SearchProvider, field: str) -> str:
-    env_name = {"api_key": provider.env_key, "base_url": provider.env_base}[field]
-    return (os.environ.get(env_name) or "").strip()
-
-
-def _model_key_for_search(name: str) -> str:
-    """同名模型服务的 key(搜索没单独填 key 时沿用它的;没有同名模型服务就是空串)。"""
-    return api_key(name) if name in MODEL_PROVIDERS else ""
+def _search_flag(provider: SearchProvider) -> bool | None:
+    """搜索配置里存的开/关;没存过(或配的是脏数据)返回 None(表示「用默认」)。"""
+    value = _load().get("search", {}).get("providers", {}).get(provider.name, {}).get("enabled")
+    return value if isinstance(value, bool) else None
 
 
 def search_api_key(name: str | None = None) -> str:
-    """搜索服务生效的 key:自己保存的 > 自己的环境变量 > 同名模型服务的 key。"""
+    """搜索用的 key —— 就是同名模型服务那份 DeepSeek API Key(本质是一套)。"""
     provider = get_search(name or search_active_name())
-    return (
-        _search_saved(provider.name, "api_key")
-        or _search_env(provider, "api_key")
-        or _model_key_for_search(provider.name)
-    )
-
-
-def search_key_source(name: str | None = None) -> str:
-    """搜索 key 来自哪里:`saved` / `env` / `model`(沿用同名模型服务)/ `none`。"""
-    provider = get_search(name or search_active_name())
-    if _search_saved(provider.name, "api_key"):
-        return "saved"
-    if _search_env(provider, "api_key"):
-        return "env"
-    if _model_key_for_search(provider.name):
-        return "model"
-    return "none"
+    return api_key(provider.model_provider)
 
 
 def search_base_url(name: str | None = None) -> str:
-    """搜索接口根地址,**不含末尾 /v1**:保存的 > 自己的环境变量 > 同名模型服务的地址 > 默认。
+    """搜索接口根地址(不含末尾 /v1)—— 跟同名模型服务同一个地址。"""
+    provider = get_search(name or search_active_name())
+    return base_url(provider.model_provider)
 
-    中间那一档(`DEEPSEEK_SEARCH_API_BASE` 没设时用 `DEEPSEEK_API_BASE` / 模型配置里的
-    地址)同样是为了兼容老行为 —— 以前 web 工具直接读模型配置的那份地址(走代理的人
-    不用再配一遍)。
+
+def search_key_source(name: str | None = None) -> str:
+    """搜索 key 来自哪里:`saved` / `env` / `none`(跟同名模型服务同一份)。"""
+    provider = get_search(name or search_active_name())
+    return api_key_source(provider.model_provider)
+
+
+def search_enabled(name: str | None = None) -> bool:
+    """联网工具(web_search / web_fetch)要不要暴露给模型。
+
+    规则:**配了 DeepSeek API key 就默认开启联网**;用户显式关掉过就不开;
+    没配 key 时开了也没用(请求会 401),所以没 key 一律不算开启。
+    只有开了才会把这两个工具绑给模型(`agent/tools/__init__.py: active_tools`)——
+    没开的时候模型根本看不到它们。
     """
     provider = get_search(name or search_active_name())
-    base = _search_saved(provider.name, "base_url") or _search_env(provider, "base_url")
-    if not base and provider.name in MODEL_PROVIDERS:
-        base = base_url(provider.name)
-    base = (base or provider.default_base).rstrip("/")
-    if base.endswith("/v1"):
-        base = base[: -len("/v1")]
-    return base
+    if not search_api_key(provider.name):
+        return False
+    return _search_flag(provider) is not False
 
 
-def search_saved_api_key(name: str | None = None) -> str:
-    """搜索配置里本地保存的 key(不看环境变量/模型服务)。"""
-    return _search_saved(get_search(name or search_active_name()).name, "api_key")
+def search_enabled_saved(name: str | None = None) -> bool | None:
+    """用户显式存过的开关;None = 没存过(界面按「有 key 就开」显示)。"""
+    return _search_flag(get_search(name or search_active_name()))
 
 
-def search_env_api_key(name: str | None = None) -> str:
-    """搜索服务自己的环境变量 key(不看本地保存/模型服务)。"""
-    return _search_env(get_search(name or search_active_name()), "api_key")
-
-
-def search_model_api_key(name: str | None = None) -> str:
-    """同名模型服务的 key(兜底那一档;给界面显示「沿用谁的 key」用)。"""
-    return _model_key_for_search(get_search(name or search_active_name()).name)
-
-
-def search_set_fields(
-    name: str, *, api_key: str | None = None, base_url: str | None = None
-) -> None:
-    """保存某个搜索服务的字段。None = 不改这一项;空串 = 清掉(回落环境变量/模型/默认值)。"""
+def search_set_enabled(name: str, enabled: bool | None) -> None:
+    """设置搜索的开/关(True/False);传 None = 清掉显式值,回到「有 key 就开」的默认。"""
     if name not in SEARCH_PROVIDERS:
         raise ValueError(f"未知的搜索服务:{name}")
-    patch = {"api_key": api_key, "base_url": base_url}
     with _lock:
         data = _load()
-        fields = data.setdefault("search", {}).setdefault("providers", {}).setdefault(name, {})
-        for field, value in patch.items():
-            if value is None:
-                continue
-            text = value.strip()
-            if text:
-                fields[field] = text
-            else:
-                fields.pop(field, None)
+        providers = data.setdefault("search", {}).setdefault("providers", {})
+        fields = providers.setdefault(name, {})
+        if enabled is None:
+            fields.pop("enabled", None)
+        else:
+            fields["enabled"] = bool(enabled)
         if not fields:
-            data["search"]["providers"].pop(name, None)
+            providers.pop(name, None)
         _save(data)
-
-
-def search_clear_api_key(name: str | None = None) -> None:
-    """清除某个搜索服务保存的 key(环境变量里的、同名模型服务的都不受影响)。"""
-    search_set_fields(name or search_active_name(), api_key="")
 
 
 # ------------------------------------------------------------------ 校验 key

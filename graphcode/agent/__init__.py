@@ -6,7 +6,7 @@
   permissions.py  人工审批的两条规则(工具名级开关 + 路径级守卫),tool_node 只判一次
   usage.py        上下文占用计量(锚点 + 估算)
   compact.py      上下文压缩(摘要提示词 + 调模型写摘要 + compact_node)
-  tools/          14 个工具,见 tools/__init__.py
+  tools/          14 个工具(联网那 2 个只在开了 DeepSeek Search 时才绑给模型),见 tools/__init__.py
 """
 
 from graphcode.agent.graph import RECURSION_LIMIT, MessagesState, agent, build_graph

@@ -6,22 +6,26 @@ from langchain.messages import AIMessage, AnyMessage
 
 from graphcode import config
 from graphcode.agent.llm import build_system_prompt
-from graphcode.agent.tools import tools
+from graphcode.agent.tools import active_tools
 from graphcode.common.text import estimate_message_tokens, estimate_text_tokens
 from graphcode.settings import AUTO_COMPACT_RATIO
 
-_TOOL_SCHEMA_TOKENS: int | None = None
+# 按工具名组合缓存:工具集不再是常量了 —— 开了 DeepSeek Search 才有 web_search / web_fetch
+# (没开时 schema 少那两条,估算也该少算它们)
+_TOOL_SCHEMA_TOKENS: dict[tuple[str, ...], int] = {}
 
 
 def tool_schema_tokens() -> int:
     """工具 schema 固定占用的 token(每次请求都会带上,算进上下文占用)"""
-    global _TOOL_SCHEMA_TOKENS
-    if _TOOL_SCHEMA_TOKENS is None:
+    names = tuple(each.name for each in active_tools())
+    if names not in _TOOL_SCHEMA_TOKENS:
         from langchain_core.utils.function_calling import convert_to_openai_tool
 
-        schemas = [convert_to_openai_tool(t) for t in tools]
-        _TOOL_SCHEMA_TOKENS = estimate_text_tokens(json.dumps(schemas, ensure_ascii=False))
-    return _TOOL_SCHEMA_TOKENS
+        schemas = [convert_to_openai_tool(each) for each in active_tools()]
+        _TOOL_SCHEMA_TOKENS[names] = estimate_text_tokens(
+            json.dumps(schemas, ensure_ascii=False)
+        )
+    return _TOOL_SCHEMA_TOKENS[names]
 
 
 def context_usage(

@@ -1,8 +1,9 @@
 /** 配置弹窗:左边一列导航(模型服务 / 搜索服务 + 两个 AI 辅助开关),右边是选中那项的表单。
  *
- *  为什么分「模型」和「搜索」两块:聊天模型用哪家,跟 web_search / web_fetch 打哪儿
- *  是两件事 —— 模型切到本机 omlx,照样能用 DeepSeek 的搜索。以前搜索的 key 就是
- *  DeepSeek 模型服务的 key,想单填一个都没地方填。
+ *  为什么分「模型」和「搜索」两块:聊天模型用哪家,跟 web_search / web_fetch 用不用、
+ *  打哪儿,是两件事 —— 模型切到本机 omlx,照样能用 DeepSeek 的搜索。**但凭据是一套**:
+ *  搜索用的就是 DeepSeek 那份 API Key(两边哪个面板填都行、清也一起清),搜索这里只多
+ *  一个「开不开」——开了才把联网工具绑给模型(见 agent/tools/__init__.py 的 active_tools)。
  *
  *  为什么从横排 tab 改成左栏导航:配置项从「一个 DeepSeek key」长成了两类服务好几家,
  *  横排 tab 塞不下「模型 / 搜索」两级分组;左栏还能一眼看到每家配没配(圆点)。
@@ -17,7 +18,8 @@
  *  保存语义(与后端 routes_config 对应):
  *    - API Key:留空 = 不改(只改地址/模型不会把 key 弄丢);填了就先校验再存;
  *    - 接口地址 / 模型:总是随表单一起提交(空串 = 清掉,回落到默认值);
- *    - 「清除 Key」只清本地保存的,环境变量里的(以及搜索沿用的模型 key)都还在。
+ *    - 「清除 Key」只清本地保存的,环境变量里的都还在;
+ *    - 搜索那个勾选框是立即生效的([开/关] 直接存),不用再点保存。
  */
 
 import { useEffect, useRef, useState } from "react";
@@ -145,7 +147,7 @@ export function ConfigModal(props: Props) {
                 }`}
                 onClick={() => setSection({ kind: "search", name: item.name })}
               >
-                <span className={`config-nav-dot ${dotOf(item.api_key_source)}`} />
+                <span className={`config-nav-dot ${dotOf(item)}`} />
                 <span className="config-nav-name">{item.label}</span>
               </button>
             ))}
@@ -201,9 +203,9 @@ export function ConfigModal(props: Props) {
   );
 }
 
-/** 圆点颜色只有三档:配好了(绿)/ 没配(红);搜索的 `model`(沿用模型 key)也算配好了 */
-function dotOf(source: SearchProviderView["api_key_source"]): string {
-  return source === "saved" || source === "env" || source === "model" ? "saved" : "none";
+/** 搜索那一项的圆点:看联网是不是真的生效(有 Key 且没被关掉) */
+function dotOf(item: SearchProviderView): string {
+  return item.enabled ? "saved" : "none";
 }
 
 /** API Key 那一格:密码框 + 眼睛 + 下面一行状态提示(模型/搜索两个表单共用) */
@@ -505,7 +507,13 @@ function ProviderForm({
   );
 }
 
-/** 一个搜索服务的表单:API Key / 接口地址 + 保存 / 清除 Key(web_search / web_fetch 打它) */
+/** 一个搜索服务的表单:联网开关 + 共用的 DeepSeek API Key(web_search / web_fetch 打它)。
+ *
+ *  搜索跟同名模型服务**共用一份凭据**(DeepSeek 的 API Key 本质是一套):这里的 Key 就是
+ *  `providers.deepseek.api_key`,在「模型」或「搜索」哪边填都行、清也一样。
+ *  配置里只多存一个「开不开」:开了才把 web_search / web_fetch 绑给模型(见
+ *  agent/tools/__init__.py 的 active_tools)。没动过开关时,有 key 就默认算开。
+ */
 function SearchForm({
   provider,
   onChange,
@@ -514,7 +522,6 @@ function SearchForm({
   onChange: (config: ConfigView) => void;
 }) {
   const [keyInput, setKeyInput] = useState("");
-  const [baseInput, setBaseInput] = useState(provider.base_url);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<Notice | null>(null);
   const keyRef = useRef<HTMLInputElement>(null);
@@ -535,14 +542,33 @@ function SearchForm({
     }
   };
 
+  // 开关的显示值:用户动过就按他存的,没动过就按「有 key 就开」
+  const enabled = provider.enabled_saved ?? provider.api_key_set;
+
+  /** 勾选框立即生效(跟「界面辅助」那两个一样,不用再点保存) */
+  const toggle = (next: boolean) =>
+    run(async () => {
+      const res = await saveSearchProvider(provider.name, { enabled: next });
+      if (!res.ok) {
+        setNotice({ kind: "err", text: res.error || "保存失败" });
+        return;
+      }
+      if (res.config) onChange(res.config);
+      setNotice(
+        next
+          ? { kind: "ok", text: "已开启联网" }
+          : { kind: "ok", text: "已关闭联网（web_search / web_fetch 不再暴露给模型）" },
+      );
+    });
+
   const save = () =>
     run(async () => {
-      const patch: { api_key?: string; base_url?: string } = {
-        base_url: baseInput.trim(),
-      };
       const text = keyInput.trim();
-      if (text) patch.api_key = text;
-      const res = await saveSearchProvider(provider.name, patch);
+      if (!text) {
+        setNotice({ kind: "warn", text: "先填一个 DeepSeek API Key" });
+        return;
+      }
+      const res = await saveSearchProvider(provider.name, { api_key: text });
       if (!res.ok) {
         setNotice({ kind: "err", text: res.error || "保存失败" });
         return;
@@ -558,51 +584,45 @@ function SearchForm({
     run(async () => {
       const res = await clearSearchProviderKey(provider.name);
       if (res.config) onChange(res.config);
-      setNotice({ kind: "ok", text: "已清除本地保存的 Key" });
+      setNotice({ kind: "ok", text: "已清除 Key（与 DeepSeek 模型服务共用，那边也一起清了）" });
     });
 
-  // 搜索 key 的第四档:没单独填,沿用同名模型服务的 key(拆配置之前的行为)
+  const shared = `与「${provider.key_provider_label}」模型服务共用`;
   const keyHint: KeyHint =
     provider.api_key_source === "saved"
-      ? { className: "saved", text: `已保存 ${provider.saved_key_hint}` }
+      ? { className: "saved", text: `已保存 ${provider.saved_key_hint} · ${shared}` }
       : provider.api_key_source === "env"
         ? {
             className: "env",
-            text: `环境变量 ${provider.env_key_hint}`,
+            text: `环境变量 ${provider.env_key_hint} · ${shared}`,
             title: `来自环境变量 ${provider.env_key_name}`,
           }
-        : provider.api_key_source === "model"
-          ? {
-              className: "env",
-              text: `沿用「${provider.model_label}」模型服务的 Key（${provider.model_key_hint}）`,
-              title: "没单填搜索 Key 时沿用同名模型服务的 Key；在这里填一个就会改用它",
-            }
-          : { className: "none", text: "未配置" };
+        : { className: "none", text: `未配置 · 填在「${provider.key_provider_label}」模型服务里也行` };
 
   return (
     <div className="provider-form">
+      <label
+        className="config-check"
+        title="开了才把 web_search / web_fetch 暴露给模型；没配 DeepSeek API Key 时开了也用不了"
+      >
+        <input
+          type="checkbox"
+          checked={enabled}
+          onChange={(e) => void toggle(e.target.checked)}
+          disabled={busy}
+        />
+        <span>启用联网（DeepSeek Search）</span>
+      </label>
+
       <KeyField
         inputRef={keyRef}
         value={keyInput}
         onChange={setKeyInput}
-        placeholder={provider.api_key_set ? "留空不修改" : "粘贴 API Key"}
+        placeholder={provider.api_key_set ? "留空不修改" : "粘贴 DeepSeek API Key"}
         hint={keyHint}
         disabled={busy}
         onSubmit={() => void save()}
       />
-
-      <label className="config-field">
-        <span>接口地址</span>
-        <input
-          type="text"
-          value={baseInput}
-          placeholder={provider.default_base}
-          onChange={(e) => setBaseInput(e.target.value)}
-          disabled={busy}
-          spellCheck={false}
-          autoComplete="off"
-        />
-      </label>
 
       <div className="config-actions">
         <button
@@ -617,7 +637,7 @@ function SearchForm({
             className="config-link danger"
             onClick={() => void clear()}
             disabled={busy}
-            title="清除本地保存的 Key（环境变量里的、模型服务的都不受影响）"
+            title="清除保存的 Key（跟 DeepSeek 模型服务共用那一份；环境变量里的不受影响）"
           >
             清除 Key
           </button>

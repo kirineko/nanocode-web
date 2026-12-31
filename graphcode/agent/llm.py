@@ -15,7 +15,7 @@ from graphcode.agent.history import (
     evict_old_tool_results,
     shrink_old_tool_args,
 )
-from graphcode.agent.tools import tools
+from graphcode.agent.tools import active_tools
 from graphcode.common.instructions import load_instructions
 from graphcode.common.skills import skills_prompt
 from graphcode.common.runtime import current_reasoning_effort, is_cancelled, workspace
@@ -74,8 +74,12 @@ def chat_model(max_tokens: int | None = None, timeout: float | None = None):
 
 
 def model_with_tools():
-    """当前生效 key 对应的、已绑定工具集的模型(每次运行取一次,换 key 即可生效)"""
-    return chat_model().bind_tools(tools)
+    """当前生效 key 对应的、已绑定工具集的模型(每次运行取一次,换 key 即可生效)
+
+    绑的是 `active_tools()`:没开 DeepSeek Search 时联网工具不在里面(见
+    agent/tools/__init__.py)。每轮都现算,所以配置弹窗里一开一关下一轮就生效。
+    """
+    return chat_model().bind_tools(active_tools())
 
 
 def model_for_effort(effort: str):
@@ -99,7 +103,7 @@ def summary_model():
     所以这里要和主请求用同一套绑定,只改 max_tokens(max_tokens 不影响前缀,实测 95.8% 命中)。
     也不能用 tool_choice="none":那样 tools 会被从请求里去掉,同样 0% 命中。
     """
-    bound = chat_model(max_tokens=SUMMARY_MAX_TOKENS).bind_tools(tools)
+    bound = chat_model(max_tokens=SUMMARY_MAX_TOKENS).bind_tools(active_tools())
     effort = current_reasoning_effort()
     if effort in REASONING_EFFORTS and effort != DEFAULT_REASONING_EFFORT:
         return bound.bind(reasoning_effort=effort)
@@ -234,15 +238,23 @@ def build_system_prompt(summary: str = "", history_path: str = "") -> str:
     工作区 / 全局的 AGENTS.md(项目说明书)插在基础说明之后、摘要之前:它是**稳定**的
     一段(改了才会变),放在会变的摘要前面,前缀缓存才不会被白白改掉。技能列表
     (`## Skills`,见 common/skills.py)也是稳定的一段,跟在说明书后面、同样在摘要前面。
+
+    联网那两句只在开了 DeepSeek Search 时才写(`config.search_enabled()`):没开的时候
+    web_search / web_fetch 压根没绑给模型,提示词里再教它去用就成了误导。
     """
     prompt = (
         "You are a coding agent. You help the user read, write and refactor code.\n"
         f"Working directory: {workspace()}\n"
         "Prefer ls/read/grep/glob to understand code before editing.\n"
         "Use edit for precise changes; verify with bash (e.g. run tests) when useful.\n"
-        "Use web_search for up-to-date or external information (library docs, releases, error\n"
-        "messages, API references) and web_fetch to read a specific page in full. Cite the\n"
-        "URLs you used. Do not use web tools when local files already answer the question.\n"
+    )
+    if config.search_enabled():
+        prompt += (
+            "Use web_search for up-to-date or external information (library docs, releases, error\n"
+            "messages, API references) and web_fetch to read a specific page in full. Cite the\n"
+            "URLs you used. Do not use web tools when local files already answer the question.\n"
+        )
+    prompt += (
         "For long-running processes (dev servers, watchers: npm run dev, vite, uvicorn, ...)\n"
         "use job_start instead of bash — bash waits for the command and times out after\n"
         f"{BASH_TIMEOUT}s. Manage them with job_list / job_logs / job_stop."

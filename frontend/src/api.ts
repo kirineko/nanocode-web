@@ -400,10 +400,10 @@ export async function fetchProviderModels(
   );
 }
 
-/** 保存某个搜索服务(web_search / web_fetch 的后端)的设置(给了 key 会先校验) */
+/** 保存搜索设置:开不开联网(enabled)+ 那套跟模型共用的 DeepSeek Key(给了 key 会先校验) */
 export async function saveSearchProvider(
   name: string,
-  patch: { api_key?: string; base_url?: string },
+  patch: { api_key?: string; enabled?: boolean },
 ): Promise<{ ok: boolean; config?: ConfigView; error?: string; warning?: string }> {
   return postJson<{ ok: boolean; config?: ConfigView; warning?: string }>(
     `/api/config/search/${encodeURIComponent(name)}`,
@@ -411,7 +411,7 @@ export async function saveSearchProvider(
   );
 }
 
-/** 清除某个搜索服务本地保存的 API Key(环境变量里的、同名模型服务的都不受影响) */
+/** 清除搜索用的 Key(跟 DeepSeek 模型服务共用一份,所以两边会一起清;环境变量不受影响) */
 export async function clearSearchProviderKey(
   name: string,
 ): Promise<{ ok: boolean; config?: ConfigView; error?: string }> {

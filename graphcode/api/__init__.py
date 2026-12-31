@@ -34,8 +34,9 @@
 后台任务(服务): jobs.JOBS 维护 Agent 用 job_start/job_stop/job_logs/job_list 启动的常驻
 进程,前端顶栏「▶ 服务」按钮打开右侧抽屉管理;删除会话时会一并停掉该会话的 job。
 配置(模型服务 + 搜索服务): providers.py 是两张服务表(模型:deepseek / local;
-搜索:deepseek),config.py 持久化在 ~/.graphcode/config.json(权限 600):每家一份
-api_key/base_url(/模型还有 model、context_window)+ 一个「当前用哪家」;优先级
-本地保存 > 环境变量 > provider 默认值。搜索没单独填 key 时沿用同名模型服务的 key
-(以前 web 工具用的就是 DeepSeek 模型 key)。
+搜索:deepseek),config.py 持久化在 ~/.graphcode/config.json(权限 600):模型每家一份
+api_key/base_url/model/context_window + 一个「当前用哪家」,优先级 本地保存 > 环境变量 >
+provider 默认值。搜索跟同名模型服务**共用同一份凭据**(DeepSeek 的 key 就一个,环境变量
+还是 DEEPSEEK_API_KEY),config 里只多存一个 enabled 开关:有 key 默认开,开了才把
+web_search / web_fetch 绑给模型(agent/tools/__init__.py: active_tools)。
 """

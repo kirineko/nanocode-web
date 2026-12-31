@@ -61,15 +61,23 @@ def tool_api_post(
 ) -> tuple[dict[str, Any] | None, str | None]:
     """POST 到搜索服务的工具 API,返回 (解析后的 JSON, 错误字符串)。
 
-    key / 地址取自**搜索配置**(config.search_api_key / search_base_url),跟聊天模型
-    用哪家无关:模型切到本地服务时,只要搜索那边有 key,联网工具照样能用。
+    key / 地址取自**搜索服务**(config.search_api_key / search_base_url)—— 就是 DeepSeek
+    那家的凭据(保存的 > DEEPSEEK_API_KEY),跟当前聊天模型用哪家无关。
+
+    这两个工具平时只在「开了联网」时才绑给模型(见 agent/tools/__init__.py 的
+    active_tools),这里是兜底:老会话里还留着 web_search 的调用、或模型自己硬编一个
+    工具名时,给个说得清的结果,别去发一次注定失败的请求。
     """
     api_key = config.search_api_key()
     if not api_key:
         return None, (
-            "error: web tools need a DeepSeek Search API key. Add one under"
-            "「配置」→「搜索」 (or set DEEPSEEK_SEARCH_API_KEY) — a DeepSeek model key"
-            " also works."
+            "error: web tools need a DeepSeek API key. Add one under「配置」→ DeepSeek"
+            " (the search reuses the same key)."
+        )
+    if not config.search_enabled():
+        return None, (
+            "error: web tools are off — DeepSeek Search is disabled."
+            " Turn it on under「配置」→「搜索」."
         )
     url = f"{config.search_base_url()}{path}"
     # 出站请求统一带 User-Agent(见 settings.USER_AGENT);不写就是 python-httpx/…

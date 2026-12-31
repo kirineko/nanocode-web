@@ -104,10 +104,11 @@ class ProviderPatchRequest(BaseModel):
 
 
 class SearchPatchRequest(BaseModel):
-    """保存某个搜索服务的字段:给的才改(api_key 空串 = 清除保存值)。
+    """保存搜索设置:开不开(联网工具)+ 那套跟模型共用的 DeepSeek API Key。
 
-    搜索服务只有 key 与地址两项 —— 没有模型名,也没有上下文窗口。
+    api_key 给了就先校验再存(写到同名模型服务上 —— DeepSeek 的 key 本质是一套);
+    enabled 给了就存这个开关(None = 不动;模型/搜索哪边填了 key 默认就是开的)。
     """
 
     api_key: str | None = Field(default=None, max_length=400)
-    base_url: str | None = Field(default=None, max_length=500)
+    enabled: bool | None = None

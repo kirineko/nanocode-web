@@ -23,9 +23,11 @@ omlx / vLLM 叫 `max_model_len`,统一成一个 `context_window` 字段回给前
 
 **搜索服务**是另一张表(`SearchProvider`):web_search / web_fetch 打的是它,不是模型
 服务。现在只有 DeepSeek 一家(它把 `/v1/tools/search`、`/v1/tools/fetch` 挂在自家 API
-上)。**为什么单列一张表**:聊天模型用哪家跟联网用哪家是两件事 —— 模型切到本机 omlx
-之后照样能用 DeepSeek 的搜索;反过来也行。搜索配置没单独填 key 时沿用同名模型服务的
-key(见 `config.search_api_key`),所以老用户不用重填。
+上),**key 与地址跟同名模型服务是同一份**(`model_provider="deepseek"`)—— DeepSeek 的
+API Key 本质就是一套,在「模型」里填了「搜索」就不用再填,反之亦然;环境变量也还是
+`DEEPSEEK_API_KEY` / `DEEPSEEK_API_BASE`,没有另起一套。搜索段里只多存一个「开不开」
+(`enabled`):开了才把联网工具绑给模型(见 `config.search_enabled` 与
+`agent/tools/__init__.py: active_tools`),没配 key 时它默认就是开的。
 """
 
 from dataclasses import dataclass
@@ -91,29 +93,21 @@ DEFAULT_MODEL_PROVIDER = "deepseek"
 class SearchProvider:
     """一个搜索服务(web_search / web_fetch 的后端)。
 
-    比 `Provider` 少几个字段:搜索没有「模型名」与「上下文窗口」这回事,配置里只有
-    api_key / base_url 两项。key 的校验目前复用 `config.verify_api_key`
-    (`GET {base}/v1/models`)—— 因为现存的搜索服务就是 DeepSeek 自家的 API;将来接一家
-    不是 OpenAI 兼容的服务,在这里加个校验函数即可。
+    没有 key / 地址字段:凭据就用 `model_provider` 那家模型服务的(现在的 DeepSeek
+    Search 就是 DeepSeek 的 API,同一个 key、同一个 base;环境变量还是 DEEPSEEK_API_KEY
+    / DEEPSEEK_API_BASE)。配置里只存开不开(见 config.search_enabled)。
+    将来接一家不是 DeepSeek 的搜索服务,再给它加一套自己的凭据/校验即可。
     """
 
     name: str  # 存 config.json 里的键,也是接口里的标识
     label: str
-    default_base: str  # 接口根地址,不带末尾 /v1
-    env_key: str
-    env_base: str
+    model_provider: str  # 用哪家模型服务的 key / 地址(本质是同一份凭据)
 
 
 SEARCH_PROVIDERS: dict[str, SearchProvider] = {
     provider.name: provider
     for provider in (
-        SearchProvider(
-            name="deepseek",
-            label="DeepSeek Search",
-            default_base="https://api.deepseek.com",
-            env_key="DEEPSEEK_SEARCH_API_KEY",
-            env_base="DEEPSEEK_SEARCH_API_BASE",
-        ),
+        SearchProvider(name="deepseek", label="DeepSeek Search", model_provider="deepseek"),
     )
 }
 
