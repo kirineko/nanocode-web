@@ -185,6 +185,76 @@ checkpoint 互不相干,同一个进程里可以同时跑。实测 3 个会话�
   抛错把 `done` 一起带走;
 - worker 的 `finally` 里 `prune_checkpoints` 也包了 `try`(清理只是省空间);
 
+### 运行中再发消息:排队与插队(double texting)
+
+LangGraph 官方把这叫 double texting,四种策略(reject / enqueue / interrupt / rollback)
+只有 Platform 里实现;本项目自己做了其中两种:
+
+| 模式 | 语义 | 入口 |
+|---|---|---|
+| `enqueue`(默认) | 当前这轮**自然跑完**再处理新消息 | `POST /api/chat` 带 `mode=enqueue`,前端 Enter |
+| `interrupt` | 尽快停下当前执行,新消息接着跑 | `mode=interrupt`,前端「插队」按钮 / ⌘+Enter |
+
+**为什么不是起一个普通的第二轮的 run**:`/api/chat` 遇到会话锁被占(session 正在跑)时
+回不了 409 了 —— 它把消息塞进 `Session.queued` 回 202。等 worker 收尾
+(`agent_worker` 的 `finally`)再把队列里的消息**写进 checkpointer 的状态字段
+`user_input`**,然后立刻续跑一轮消费它们。走 checkpoint 而不是内存变量,进程重启后
+消息也不丢(和「停止」后 `/api/resume` 同一条恢复路径)。
+
+**插队必须走 `Command(resume="interrupt")`**:插队点落在节点边界,checkpoint 里正挂着一个
+`interrupt()`(停止信号 / 人工审批)。探针实测(`/tmp/probe_resume.py` 那类脚本):
+- `stream(None)` 不会把挂起的 `interrupt()` 顶回去 —— 节点重跑一遍、又 interrupt 一次;
+- `update_state` 会清掉 pending interrupt,但 `next` 仍指向那个节点,还是得靠 resume 值。
+
+于是插队续跑固定用 `resume="interrupt"` 这个**暗号值**:挂起节点从入口重跑时,
+第一个 `interrupt()` 会拿到它。`tool_node` 看到它就把当前那个 `tool_call` 作废(补一条
+`CANCELLED_TOOL_RESULT` 的 ToolMessage,不真的执行它);`llm_call` 看到它直接往下走。
+"只生效一次"靠 `common/runtime.py` 的 `should_abandon()`(ContextVar 里放一个可变盒子,
+LangGraph 的节点跑在工作线程里、ContextVar 是按值拷贝的,盒子共享才能跨线程生效一次)。
+
+**悬空 tool_call 是这条路最大的坑**:插队点可能停在「AI 发起了工具调用、结果还没回来」,
+直接把 `HumanMessage` 追加到历史末尾会让模型 API 直接 400。所以 `llm_call` 在
+`ensure_tool_results()` **之后**才把 `user_input` 并进 `messages`,并一起写回状态。
+
+**几个实测踩过的点**(假模型 + 真图跑的,21 项断言):
+1. 收尾清 `stop_event` 的时机:必须**先取** `stopped = session.stop_event.is_set()`
+   再 `clear()`。取晚了,插队(sets stop_event)会被当成「自然跑完」,插队语义丢失;
+   清晚了,续跑线程继承的 ContextVar 里仍是置位的,续跑在节点入口就 interrupt 挂起。
+2. 续跑线程的锁交接:收尾的 worker 还持着 `session.lock`(`finish_session` 才放),
+   续跑线程必须**阻塞 `acquire()`** 拿到它再进 `agent_worker`。直接起线程会让
+   `agent_worker` 里那个非阻塞 acquire 撞上别人的锁,两个 worker 写同一份 checkpoint。
+3. 事件队列复用:续跑复用 `Session.run_events` 指向的那条 NDJSON 流(前端无感衔接,
+   不重发 `stopped` 事件)。流已经断了(切会话 / 关标签页)就**不续跑**,消息放回
+   `Session.queued` 留给下次发消息或「继续」,免得往没人读的队列里烧模型调用。
+4. `done`/`None` 只能由**最后那一轮**发:接上续跑时当前 worker 不能先发 `done`+`None` ——
+   前端的流式生成器读到 `None` 就退出,`stream_response` 的 `finally` 还会把队列标成
+   `abandoned`,续跑的结果一个都送不出去(实测:第二轮答案进了 checkpoint,界面上没有)。
+   同理 `finish_session(following=True)` 要把会话状态留在 `running`,否则续跑的那一轮
+   在侧栏/轮询里显示成「没在跑」。
+5. 入队发生在「取完队列之后、放锁之前」的窗口里(chat() 那时拿不到锁只能入队):收尾
+   放锁之后要**再确认一次**队列,有就接着续跑。不然那条消息搁在队列里没人管,
+   界面上的「排队中」占位也一直挂着不消失。
+
+前端:`Composer` 在运行中不再禁用输入框,Enter /「稍后处理」= 排队、⌘/Ctrl+Enter
+或「优先处理」按钮 = 插队。
+这条消息在界面上必须**立刻看得见**(踩过的坑:一开始后端回 202 时把乐观追加的回合撤掉,
+结果到被消费之前界面什么都不显示,用户以为没发出去):
+
+- 202 之后往桶里的 `queued` 列表压一条占位,ChatArea 在对话末尾画成**虚线气泡 +
+  「已排队 · 等待当前回复完成 / 已插队 · 正在交接，马上处理」**。状态跟消息放一起,
+  不复用红色错误横幅(正常排队不是错误);发送后只在原本跟随底部时平滑滚动一次,
+  正在向上阅读历史时不抢滚动条;
+- 后端把消息真正交给模型时(`enqueue_queued`)发一条 `queue_consumed` 事件,前端收到后:
+  撤掉占位气泡 → 把这几条用户消息正式追加进对话 → **另起一个空助手回合**。
+  不另起的话,续跑的 token 会接着写进上一轮那个助手气泡里(同一条流的 token 都往那儿写);
+- 兜底:`syncFromServer` / `applyIncrement` 拿到新历史时,按文本顺序把已经落进流水的
+  占位剔除(同一条消息排两次也能对上号,不会误伤第二个)。
+
+**运行中发消息不能抢 `slice.abortRef`、也不能改 `streaming`**(踩过的坑):那是正在跑
+那条流的收尾依据 —— 抢过来的话,原来那条流收尾时发现 abortRef 不是自己就不复位
+`streaming` 了,而这条只拿到 202 的请求又直接 return,`streaming` 永远停在 true,
+输入框一直显示「运行中」、发不出新消息。所以 202 分支只登记占位,状态交给原来那条流收尾。
+
 ## 人工审计(工具审批)
 
 `bash` / `write` / `edit` / `delete` 会改动文件或执行任意命令,可以要求**先由用户批准才能执行**;只读工具
