@@ -18,6 +18,7 @@ from graphcode.common.runtime import is_cancelled
 from graphcode.common.text import truncate_output
 from graphcode.settings import (
     CANCELLED_TOOL_RESULT,
+    USER_AGENT,
     WEB_RETRIES,
     WEB_RETRY_BACKOFF,
     WEB_TIMEOUT,
@@ -59,7 +60,12 @@ def tool_api_post(
     if not api_key:
         return None, "error: DeepSeek API Key is not configured"
     url = f"{config.api_base()}{path}"
-    headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
+    # 出站请求统一带 User-Agent(见 settings.USER_AGENT);不写就是 python-httpx/…
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+        "User-Agent": USER_AGENT,
+    }
 
     for attempt in range(WEB_RETRIES + 1):
         if is_cancelled():

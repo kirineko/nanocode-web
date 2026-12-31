@@ -13,6 +13,8 @@ import threading
 
 import httpx
 
+from graphcode.settings import USER_AGENT
+
 # 用户数据目录(配置 + 会话数据库都在这里):跟项目目录解耦,换个工作区/重新 clone 也能接着用
 DATA_DIR = os.path.join(os.path.expanduser("~"), ".graphcode")
 CONFIG_PATH = (
@@ -131,7 +133,8 @@ def verify_api_key(key: str, timeout: float = 15.0) -> tuple[bool | None, str]:
     try:
         response = httpx.get(
             f"{api_base()}/models",
-            headers={"Authorization": f"Bearer {key}"},
+            # 出站请求统一带 User-Agent(见 settings.USER_AGENT);不写就是 python-httpx/…
+            headers={"Authorization": f"Bearer {key}", "User-Agent": USER_AGENT},
             timeout=timeout,
         )
     except Exception as err:  # 断网、超时等:不能据此判定 key 无效

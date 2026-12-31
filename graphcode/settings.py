@@ -1,8 +1,24 @@
 """全局常量:模型名、各种上限与阈值。想调行为先看这里。"""
 
 import os
+from importlib.metadata import PackageNotFoundError, version
 
 MODEL = "deepseek-flash"
+
+
+# 出站 HTTP 统一带这个 User-Agent。
+# 为什么:`httpx` 默认是 `python-httpx/0.28.x`、`openai` SDK 默认是 `OpenAI/Python 3.x`,
+# 都不带我们自己的身份。不少网关/WAF 会按 UA 拦不像正常客户端的请求(排除 python-httpx),
+# 出问题时对方日志里也看不出是谁在调。版本号取安装元数据(与 pyproject 的 version 一致);
+# 从源码直接跑、没装进环境时给 dev。
+def _user_agent() -> str:
+    try:
+        return f"graphcode/{version('graphcode-cli')}"
+    except PackageNotFoundError:
+        return "graphcode/dev"
+
+
+USER_AGENT = _user_agent()
 
 # 思考强度(DeepSeek reasoning_effort):none 关闭思考,low/high/max 打开思考并控制力度
 REASONING_EFFORTS = ("none", "low", "high", "max")

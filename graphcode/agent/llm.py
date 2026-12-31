@@ -26,6 +26,7 @@ from graphcode.settings import (
     MODEL,
     REASONING_EFFORTS,
     SUMMARY_MAX_TOKENS,
+    USER_AGENT,
 )
 
 # 模型客户端按「当前生效的 API Key」延迟构造并缓存:key 来自 config.effective_api_key()
@@ -50,6 +51,10 @@ def chat_model(max_tokens: int | None = None, timeout: float | None = None):
             kwargs: dict[str, Any] = {
                 "api_key": key,
                 "api_base": f"{config.api_base()}/v1",
+                # 出站请求统一带 User-Agent(见 settings.USER_AGENT)。
+                # 这里是 openai SDK 的 default_headers:不传的话它会发 `OpenAI/Python 3.x`
+                # —— 不是我们的身份,有些网关/WAF 会按 UA 拦(而且日志里认不出谁在调)。
+                "default_headers": {"User-Agent": USER_AGENT},
             }
             if max_tokens is not None:
                 kwargs["max_tokens"] = max_tokens
