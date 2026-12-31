@@ -330,49 +330,50 @@ function ProviderForm({
       </label>
 
       <div className="config-field">
-        <span className="config-field-head">
-          模型
+        <span>模型</span>
+        {/* 下拉和「获取列表」并排:上一版把按钮塞进上面那行标题里,右边被边框挤掉了 */}
+        <div className="config-model-row">
+          {usingSelect ? (
+            <select
+              value={modelInput}
+              disabled={busy}
+              title="从这一家的 /v1/models 拉来的模型;括号里是它报的上下文窗口"
+              onChange={(e) => {
+                const id = e.target.value;
+                setModelInput(id);
+                // 选中列表里的模型:把它报的上下文窗口一起记下(保存时落盘)
+                const found = models.find((item) => item.id === id);
+                setPickedWindow(found?.context_window ?? null);
+              }}
+            >
+              {options.map((item) => (
+                <option key={item.id} value={item.id}>
+                  {item.id}
+                  {item.context_window ? ` · ${formatTokens(item.context_window)}` : ""}
+                </option>
+              ))}
+            </select>
+          ) : (
+            <input
+              type="text"
+              value={modelInput}
+              placeholder={provider.default_model}
+              onChange={(e) => setModelInput(e.target.value)}
+              disabled={busy}
+              spellCheck={false}
+              autoComplete="off"
+            />
+          )}
           <button
-            className="config-link"
+            className="config-btn config-model-refresh"
             onClick={() => void loadModels()}
             disabled={busy || loadingModels}
             title="从这一家的 /v1/models 拉模型列表"
             type="button"
           >
-            {loadingModels ? "获取中…" : usingSelect ? "重新获取" : "获取列表"}
+            {loadingModels ? "…" : usingSelect ? "↻" : "获取列表"}
           </button>
-        </span>
-        {usingSelect ? (
-          <select
-            value={modelInput}
-            disabled={busy}
-            onChange={(e) => {
-              const id = e.target.value;
-              setModelInput(id);
-              // 选中列表里的模型:把它报的上下文窗口一起记下(保存时落盘)
-              const found = models.find((item) => item.id === id);
-              setPickedWindow(found?.context_window ?? null);
-            }}
-          >
-            {options.map((item) => (
-              <option key={item.id} value={item.id}>
-                {item.context_window
-                  ? `${item.id} · ${formatTokens(item.context_window)}`
-                  : item.id}
-              </option>
-            ))}
-          </select>
-        ) : (
-          <input
-            type="text"
-            value={modelInput}
-            placeholder={provider.default_model}
-            onChange={(e) => setModelInput(e.target.value)}
-            disabled={busy}
-            spellCheck={false}
-            autoComplete="off"
-          />
-        )}
+        </div>
         {modelsError && <span className="config-hint none">{modelsError}</span>}
       </div>
 

@@ -3018,12 +3018,23 @@ body {
   color: var(--muted);
 }
 
-/* 「模型」那一行的标题 + 右边的「获取列表」链接(head 里的按钮不吃 muted 色) */
-.config-field-head {
+/* 「模型」那一行:下拉/输入框 + 右边的刷新按钮并排。
+   上一版把「获取列表」塞在上面那行标题里,顶到右边框看着很挤。 */
+.config-model-row {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+  gap: 6px;
+}
+
+.config-model-row select,
+.config-model-row input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.config-model-refresh {
+  flex: 0 0 auto;
+  white-space: nowrap;
 }
 
 .config-field input,
@@ -3035,8 +3046,22 @@ body {
   padding: 7px 9px;
   border: 1px solid var(--border);
   border-radius: 6px;
-  background: var(--bg);
+  background-color: var(--bg);
   color: var(--text);
+}
+
+/* 原生下拉箭头在 macOS 上贴着右边框(还带自己的内边距,和边框挤在一起)——
+   跟 .effort-select 一样去掉原生外观、自己画一个,右边留出 26px。
+   必须写在上面那条 padding 简写之后,否则 padding-right 会被简写改回 9px */
+.config-field select {
+  appearance: none;
+  -webkit-appearance: none;
+  padding-right: 26px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='9' height='6' viewBox='0 0 9 6'%3E%3Cpath d='M1 1l3.5 3.5L8 1' fill='none' stroke='%2359636e' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 10px center;
+  background-size: 9px 6px;
+  cursor: pointer;
 }
 
 .config-field input:focus,
