@@ -64,11 +64,29 @@ def connect(row_factory=None) -> sqlite3.Connection:
 
 
 def strip_reasoning_content(messages: list[Any]) -> tuple[list[Any], bool]:
-    """返回 (剥掉思考内容的消息列表, 有没有改)。没有 reasoning_content 时原样返回同一个列表。"""
+    """返回 (剥掉思考内容的消息列表, 有没有改)。没有 reasoning_content 时原样返回同一个列表。
+
+    默认全剥(理由见模块 docstring:思考内容界面已进流水表,模型也不再需要)。
+    **例外:当前还没封口的这一轮**(最后一个 user 消息之后)保留 —— DeepSeek 的 thinking
+    模式要求把「当前 turn 里带 tool_calls 的 assistant」的 reasoning_content 原样回传,
+    缺一条整个请求就 400(实测,见 agent/llm.py: _echo_reasoning_content)。那条回传读的
+    就是 additional_kwargs 里的这份。等下一轮用户消息进来,这些思考内容就成了「上一轮」,
+    下次写 checkpoint 时照旧剥掉 —— 所以只多占一个 turn 的空间(几十条 × 几 KB),不是
+    原来那种整段历史 14MB 的浪费。
+    """
+    # 当前 turn 的起点:最后一个 human(用户)消息之后;没有就全剥(压缩后的保留段偶尔没有
+    # human 消息,那种情况下回传走占位文案,不值得为此把整段历史的思考都留下来)
+    keep_from = len(messages)
+    for i, msg in enumerate(messages):
+        if getattr(msg, "type", None) == "human":
+            keep_from = i + 1
     changed = False
     out: list[Any] = []
-    for msg in messages:
+    for i, msg in enumerate(messages):
         kwargs = getattr(msg, "additional_kwargs", None)
+        if i >= keep_from:
+            out.append(msg)
+            continue
         if isinstance(kwargs, dict) and "reasoning_content" in kwargs:
             # model_copy 而不是原地删:同一个对象还在图的状态里跑,worker 也要从它读
             # reasoning 写进界面历史流水(流水表才是思考内容的归宿)

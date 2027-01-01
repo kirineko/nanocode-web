@@ -125,7 +125,8 @@ TASK_LIST_TEXT_MAX = 160
 JOB_NOTICE_LOG_LINES = 12
 JOB_NOTICE_LOG_CHARS = 4_000
 
-# Agent loop:工具循环步数上限(按 LLM 调用次数计,不用 LangGraph 的 recursion_limit 兜底)
+# Agent loop:每段最多 200 次 LLM 调用;到顶在工具执行前 interrupt,用户可续期或停止。
+# 不把数值直接调大:预算用于防失控/控成本,recursion_limit 只兜路由死循环。
 MAX_LLM_CALLS = 200
 # 只读研究子代理的独立预算:比主 Agent 小,避免大量网页/代码原文反向灌进主上下文。
 RESEARCH_MAX_LLM_CALLS = 12
@@ -209,3 +210,11 @@ MALFORMED_TOOL_RESULT = "error: tool call could not be executed — arguments we
 # 占位而不是丢弃:① 空 content 本身非法,必须给点文字;② 保留这条 turn 才看得出「模型这轮
 # 什么都没说」,也保住 user/assistant 交替;③ 发给模型时它读得出自己上一轮没有输出。
 EMPTY_REPLY_PLACEHOLDER = "(上一轮模型没有输出正文:只返回了思考内容,没有文本也没有工具调用)"
+
+# DeepSeek thinking 模式要求「当前 turn 里带 tool_calls 的 assistant」把 reasoning_content
+# 原样回传,缺一条整请求就 400(`The reasoning_content in the thinking mode must be passed
+# back to the API`)。我们的 checkpoint 为了省空间把思考内容剥掉了(storage/db.py),从别家
+# (Kimi)切过来的历史更是从来没有 DeepSeek 的思考 —— 这时用这句占位把它补上。
+# 实测(openai SDK 直连 api.deepseek.com):空串、占位文本都认;只有「上一轮(最后一条 user
+# 之前)」的 assistant 不受约束。占位只是满足协议,别让模型误以为是自己想过的东西。
+REASONING_PLACEHOLDER = "(本轮思考内容未随历史保留)"

@@ -7,6 +7,7 @@ from langchain.chat_models import init_chat_model
 from langchain.messages import AIMessage, HumanMessage, SystemMessage
 from langchain_core.messages import AIMessageChunk
 from langchain_core.runnables import RunnableConfig
+from langchain_deepseek import ChatDeepSeek
 from langgraph.types import interrupt
 
 from graphcode import config, storage
@@ -34,9 +35,75 @@ from graphcode.settings import (
     DEFAULT_REASONING_EFFORT,
     EMPTY_REPLY_PLACEHOLDER,
     REASONING_EFFORTS,
+    REASONING_PLACEHOLDER,
     SUMMARY_MAX_TOKENS,
     USER_AGENT,
 )
+
+
+def _echo_reasoning_content(payload: dict, messages: list[Any]) -> None:
+    """把当前 turn 的 assistant 思考内容补回请求 payload(DeepSeek thinking 模式的要求)。
+
+    为什么必须自己补:DeepSeek 的 thinking 模式(默认 high)要求**当前这一轮**里每条带
+    tool_calls 的 assistant 消息都把 reasoning_content 传回去,缺一条整请求 400
+    「The reasoning_content in the thinking mode must be passed back to the API」。
+    而 langchain 的 _convert_message_to_dict 根本不看 additional_kwargs 里的它
+    (实测 payload 里根本没有这个字段,哪怕消息上带着),所以只能在 payload 上补。
+    实测(openai SDK 直连 api.deepseek.com):
+      - 当前 turn 的 assistant(带 tool_calls) 缺 rc → 400;
+      - 最后一个 user 消息**之前**的 assistant 缺 rc → 不受影响(所以只补当前 turn);
+      - rc 为空串 / 占位文本也认(200);
+      - 整段列表里没有 user 消息(压缩后的保留段有时这样)时,全部 assistant 都要带 rc。
+    所以这里:取最后一个 HumanMessage 之后(没有就整段)的 assistant(tool_calls) ——
+    有真 rc 就发真的(见 storage.strip_reasoning_content:当前 turn 的 rc 保留在
+    checkpoint 里),没有就发占位文案。
+
+    payload["messages"] 与传入的 messages 一一对应(ChatOpenAI 的 _get_request_payload
+    是逐个 _convert_message_to_dict 过来的),长度对不上就放弃(别改错消息)。
+    """
+    out = payload.get("messages")
+    if not isinstance(out, list) or len(out) != len(messages):
+        return
+    # 当前 turn 的起点:最后一个 user 消息之后(没有 user 消息就是整段)
+    start = 0
+    for i, msg in enumerate(messages):
+        if getattr(msg, "type", None) == "human":
+            start = i + 1
+    for src, dst in zip(messages[start:], out[start:]):
+        if not isinstance(src, AIMessage) or not isinstance(dst, dict):
+            continue
+        if dst.get("role") != "assistant":
+            continue
+        if not (src.tool_calls or src.invalid_tool_calls):
+            continue  # 纯文本回复不要求回传(实测)
+        rc = (src.additional_kwargs or {}).get("reasoning_content")
+        dst["reasoning_content"] = (
+            rc if isinstance(rc, str) and rc else REASONING_PLACEHOLDER
+        )
+
+
+class _ReasoningEchoChat(ChatDeepSeek):
+    """ChatDeepSeek + 把 assistant 的 reasoning_content 回传给 API。
+
+    为什么不直接用 init_chat_model:要重写 _get_request_payload 这一层,而
+    init_chat_model 返回的是实例、没法换方法(pydantic 模型不接受给实例挂方法)。
+    另外本项目三家 provider 都走 model_provider="deepseek"(见 providers.py),所以
+    用 `graphcode_provider` 记住自己是哪家:只有 deepseek 有这个回传要求,Kimi /
+    本地 omlx 的 OpenAI 兼容接口不认识这个字段(多发有可能被拒),别给它们加。
+    """
+
+    graphcode_provider: str = ""
+
+    def _get_request_payload(self, input_: Any, *, stop: Any = None, **kwargs: Any) -> dict:  # noqa: ANN401
+        payload = super()._get_request_payload(input_, stop=stop, **kwargs)
+        if self.graphcode_provider != "deepseek":
+            return payload
+        try:
+            messages = self._convert_input(input_).to_messages()
+        except Exception:  # noqa: BLE001
+            return payload  # 转不出消息就原样发(让上游报它自己的错)
+        _echo_reasoning_content(payload, messages)
+        return payload
 
 # 模型客户端按「本会话绑定的 provider(没绑就用全局默认) + 它的 key/base/model」延迟
 # 构造并缓存:这些值来自 config(网页端「配置」面板保存的优先,其次环境变量,再次 provider
@@ -79,7 +146,18 @@ def chat_model(max_tokens: int | None = None, timeout: float | None = None):
                 kwargs["max_tokens"] = max_tokens
             if timeout is not None:
                 kwargs["timeout"] = timeout
-            cached = init_chat_model(model, **kwargs)
+            if provider.model_provider == "deepseek":
+                # 自己构造子类(而不是 init_chat_model):要在发请求前把
+                # reasoning_content 补回 payload,见 _ReasoningEchoChat。
+                # graphcode_provider 记住是哪家:只有 deepseek 有回传要求
+                params: dict[str, Any] = {
+                    **{k: v for k, v in kwargs.items() if k != "model_provider"},
+                    "model": model,
+                    "graphcode_provider": provider.name,
+                }
+                cached = _ReasoningEchoChat(**params)
+            else:
+                cached = init_chat_model(model, **kwargs)
             # 同一家换了 key(面板里改过)旧实例不会再命中,顺手清掉,免得缓存无限增长。
             # 只清这家的:会话之间可以各用各的 provider,别把别家正在用的也清了
             for stale in [k for k in _models if k[0] == provider.name and k[3] != key]:
