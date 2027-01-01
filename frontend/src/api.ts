@@ -35,6 +35,8 @@ export type AgentEvent =
   | { type: "tool_end"; id: string; result: string; cancelled?: boolean }
   | { type: "context"; context: Partial<ContextUsage>; usage?: SessionUsage }
   | { type: "task_list"; task_list: TaskList }
+  /** 语言服务的慢操作提示;text 为空串表示结束 */
+  | { type: "lsp_status"; text: string }
   | { type: "compacting"; manual: boolean; focus: string }
   | {
       type: "compaction";

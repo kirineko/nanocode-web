@@ -235,6 +235,9 @@ LSP_ROOTS = (
 # 六个官方归档实测 10.2–11.7 MB。首次下载独立计时,不给正常诊断增加等待预算。
 TSGO_DOWNLOAD_BYTES = 16 * 1024 * 1024
 TSGO_DOWNLOAD_TIMEOUT = 60.0
+TSGO_CONNECT_TIMEOUT = 10.0  # 网络不通时不必等满下载超时
+# 实测连不上时每批 TS 改动都卡 60s,失败后这段时间内直接报「未确认」。
+TSGO_RETRY_COOLDOWN = 300.0
 LSP_MAX_FILES = 12  # 控制一次打开的文档数量,超出时提示分批
 LSP_FILE_BYTES = 512 * 1024  # 大型生成文件序列化和诊断代价高
 LSP_FRAME_BYTES = 8 * 1024 * 1024  # 防止异常协议帧无限分配内存

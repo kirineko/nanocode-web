@@ -93,6 +93,8 @@ export function createEventHandler(store: ChatStore, slice: ChatSlice, parts: Pa
     parts.find((p): p is ToolPart => p.kind === "tool" && p.id === id) ??
     findToolPart(slice.turnsRef.current, id);
 
+  let lspStatus = "";
+
   return (event: AgentEvent) => {
     // 其他事件先落地待提交的内容,保证显示顺序不打乱
     if (event.type !== "token" && event.type !== "reasoning") flushTokens();
@@ -200,6 +202,13 @@ export function createEventHandler(store: ChatStore, slice: ChatSlice, parts: Pa
       case "task_list":
         slice.setTaskList(event.task_list);
         break;
+      case "lsp_status": {
+        const previous = lspStatus;
+        lspStatus = event.text;
+        // 结束时只撤掉自己那条,期间出现的其他提示保留。
+        slice.setBanner((current) => event.text || (current === previous ? null : current));
+        break;
+      }
       case "context":
         // 后端估算的上下文占用:每次模型调用/压缩后更新
         slice.setContext((prev) => ({ ...(prev ?? DEFAULT_CONTEXT), ...event.context }));

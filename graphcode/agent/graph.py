@@ -25,7 +25,8 @@ from graphcode.agent.lsp import LANGUAGES
 from graphcode.agent.permissions import approval_request
 from graphcode.agent.tools import tools, tools_by_name
 from graphcode.agent.tools.diagnostics import check_paths, lsp_enabled
-from graphcode.common.runtime import is_cancelled, publish_runtime, should_abandon
+from graphcode.common.paths import target_path
+from graphcode.common.runtime import is_cancelled, publish_runtime, should_abandon, workspace
 from graphcode.settings import (
     CANCELLED_TOOL_RESULT,
     MAX_LLM_CALLS,
@@ -264,7 +265,10 @@ def changed_files(state: MessagesState) -> list[tuple[ToolMessage, str]]:
         if not isinstance(msg, ToolMessage):
             break
         if isinstance(msg.artifact, dict) and (path := msg.artifact.get("changed")):
-            if Path(path).suffix in LANGUAGES:
+            # 工作区外的写入(如 /tmp 临时脚本)本来就查不了,别往回执里塞「未检查」。
+            if Path(path).suffix in LANGUAGES and target_path(path).resolve().is_relative_to(
+                Path(workspace()).resolve()
+            ):
                 changes.append((msg, path))
     return changes
 

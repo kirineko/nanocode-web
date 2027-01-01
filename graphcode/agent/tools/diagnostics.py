@@ -2,6 +2,7 @@
 
 import asyncio
 import os
+import sys
 import sysconfig
 import time
 from pathlib import Path
@@ -48,6 +49,26 @@ def project_root(path: Path, base: Path, python: bool) -> Path:
         if parent == base:
             break
     return package or base
+
+
+def python_env(root: Path, base: Path) -> dict[str, str]:
+    """ty 只在项目根找 .venv。单仓多包的环境在上层,工作区外的环境在变量里,都要告诉它。"""
+    for parent in (root, *root.parents):
+        if (parent / ".venv" / "pyvenv.cfg").is_file():
+            return {"VIRTUAL_ENV": str(parent / ".venv")}
+        if parent == base:
+            break
+    # `uv run graphcode` 会把 VIRTUAL_ENV 指向应用自己的环境,传下去会漏报缺失依赖。
+    own = Path(sys.prefix).resolve()
+    env = {}
+    for key in ("VIRTUAL_ENV", "CONDA_PREFIX"):
+        value = os.environ.get(key)
+        if value and Path(value).is_dir() and Path(value).resolve() != own:
+            env[key] = value
+    # ty 靠环境名区分 conda base 与项目环境。
+    if "CONDA_PREFIX" in env and (name := os.environ.get("CONDA_DEFAULT_ENV")):
+        env["CONDA_DEFAULT_ENV"] = name
+    return env
 
 
 def command(python: bool) -> list[str]:
@@ -148,7 +169,10 @@ def check_paths(paths: list[str]) -> str:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise TimeoutError
-            results = asyncio.run(diagnose(commands[python], root, files, remaining))
+            env = python_env(root, base) if python else None
+            results = asyncio.run(
+                diagnose(commands[python], root, files, remaining, env)
+            )
             for path, text in files.items():
                 reports[path] = (text, results[path.as_uri()])
         except InterruptedError:

@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 import signal
+import tempfile
 from collections.abc import Coroutine
 from contextlib import suppress
 from pathlib import Path
@@ -120,7 +121,18 @@ class Client:
         return results
 
 
-async def diagnose(cmd: list[str], root: Path, files: dict[Path, str], timeout: float):
+def log_tail(log) -> str:
+    log.seek(max(0, log.seek(0, os.SEEK_END) - 2000))
+    return " ".join(log.read().decode("utf-8", errors="replace").split())[-160:]
+
+
+async def diagnose(
+    cmd: list[str],
+    root: Path,
+    files: dict[Path, str],
+    timeout: float,
+    extra_env: dict[str, str] | None = None,
+):
     """读写都受截止时间约束,服务端卡在读入大文件时仍能取消。"""
     env = {
         key: os.environ[key]
@@ -129,33 +141,46 @@ async def diagnose(cmd: list[str], root: Path, files: dict[Path, str], timeout: 
     }
     # 检查不应触发 uv 联网安装脚本依赖。
     env["UV_OFFLINE"] = "1"
-    proc = await asyncio.create_subprocess_exec(
-        *cmd,
-        cwd=root,
-        env=env,
-        start_new_session=True,
-        stdin=asyncio.subprocess.PIPE,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.DEVNULL,
-    )
-    assert proc.stdout and proc.stdin
-    client = Client(proc.stdout, proc.stdin)
+    env.update(extra_env or {})
+    # stderr 落到临时文件:不用另开协程排空管道,崩溃时还能读到原因。
+    with tempfile.TemporaryFile() as log:
+        proc = await asyncio.create_subprocess_exec(
+            *cmd,
+            cwd=root,
+            env=env,
+            start_new_session=True,
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=log,
+        )
+        assert proc.stdout and proc.stdin
+        client = Client(proc.stdout, proc.stdin)
 
-    async def run():
-        results = await client.check(root, files)
-        await proc.wait()
-        return results
+        async def run():
+            results = await client.check(root, files)
+            await proc.wait()
+            return results
 
-    try:
-        return await cancellable(run(), timeout)
-    finally:
-        # 协议中断时也回收进程组,避免遗留工作区监听。
-        with suppress(ProcessLookupError):
-            if os.name == "posix":
-                os.killpg(proc.pid, signal.SIGKILL)
-            elif proc.returncode is None:
-                proc.kill()
-        await proc.communicate()
+        try:
+            try:
+                return await cancellable(run(), timeout)
+            except asyncio.IncompleteReadError, ConnectionError:
+                # stdout 先关、stderr 还没写完时立刻杀进程会丢掉崩溃原因。
+                with suppress(TimeoutError):
+                    await asyncio.wait_for(proc.wait(), 1)
+                raise
+            finally:
+                # 协议中断时也回收进程组,避免遗留工作区监听。
+                with suppress(ProcessLookupError):
+                    if os.name == "posix":
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    elif proc.returncode is None:
+                        proc.kill()
+                await proc.communicate()
+        except (asyncio.IncompleteReadError, ConnectionError) as exc:
+            raise RuntimeError(
+                f"语言服务器异常退出(退出码 {proc.returncode}): {log_tail(log)}"
+            ) from exc
 
 
 async def cancellable[T](coro: Coroutine[Any, Any, T], timeout: float) -> T:
