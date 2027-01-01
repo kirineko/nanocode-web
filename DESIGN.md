@@ -1621,8 +1621,23 @@ A/B 会话 artifacts 隔离、越界拒绝、审批一致、普通相对/绝对/
 不写界面流水。详情/轮询 API 与实时事件共用同一快照,SessionTools 以折叠面板只读
 展示,完成或放弃必须 task_clear。
 
+界面:输入区工具条右端一个 `☷ 清单 n/m` 按钮,点开是向上弹的只读浮层(`.task-list-panel`)。
+
+**踩过的坑(面板是透明的)**:浮层原本 `background: var(--surface)`,而 `--surface` 这个 CSS
+变量从头到尾**没在 `:root` 里定义过** —— `var()` 找不到变量时整条声明在计算值阶段失效、
+退回 `transparent`,所以面板没有底色:背后的聊天正文、「稍后处理」按钮直接透上来叠在清单
+文字上(用户截图一见即知)。同一个坑还坑了选中的导航项(`.config-nav-item.active`)和
+配置页卡片(`.settings-card` 的 `--surface-raised`),它们也一直是透明的。
+现在 `:root` 里定义了两个「面」色(`--surface` / `--surface-raised`,浅色主题都是 #ffffff:
+浮在带底色区域之上的纯白面;卡片本身必须白,它里面的 `.config-meta` 才看得出是灰底),
+三处一起修好。以后加 UI 配色**先在 `:root` 定义再 `var()`,并且给必要的 fallback**
+(`--amber` 那样写 `var(--amber, #d29922)` 就不会静默失效)。
+
 验证(临时 DB + 真实主图/工具节点 + 假模型):创建/更新、一个进行中约束、重复 id
 保留旧态、压缩恢复、提示注入、明确清空、详情与轮询快照均通过;ty/tsc/build 通过。
+透明问题用 Chromium 实测确认:修前 `var(--surface)` 解析成 `rgba(0, 0, 0, 0)`,
+修后 `.task-list-panel` / `.settings-card` / `.config-nav-item.active` 的背景都是
+`rgb(255, 255, 255)`。
 
 ## 工具
 
