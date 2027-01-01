@@ -1130,10 +1130,14 @@ DeepSeek,修之前 400、修之后 200;另测 Kimi / local 的 payload 里没有
 ### Code Mode(脚本模式)
 
 会话级开关(默认关,输入区工具条「脚本模式」,存 `sessions.code_mode`)。打开后模型看不到
-`read/ls/glob/grep/bash/write/edit`,改用一个 `code_mode(code)` 工具:在 Monty 沙箱里写
+`read/ls/glob/grep/bash/write/edit/show_image`,改用一个 `code_mode(code)` 工具:在 Monty 沙箱里写
 Python,把这些能力当 async 函数调用,只有打印和最后一个表达式回到上下文。`delete`、
 `tool_search`、任务清单、后台任务、`research_task`、`lsp_check` 仍是直接工具;联网开启时
 `web_search/web_fetch` 也能在脚本里调。研究子代理固定用直接的只读工具。
+
+切换模式后,历史消息仍保留旧工具调用,模型可能照着旧格式再调一次。每次模型回复时把当时的
+模式写入 checkpoint,执行前按该模式拦截已撤下的工具,返回纠正提示,不弹审批也不执行。
+这样即使等待审批时切换开关,原调用仍能按原模式恢复。旧 checkpoint 没有该字段时沿用原流程。
 
 **为什么是替换而不是并存**:8 个任务的 A/B(DeepSeek 3 次、本地 1 次,全部成功),两者并存时
 模型很少写脚本(DeepSeek 24 次里 6 次,本地 0 次),总输入基本不变;只走脚本时 DeepSeek 输入
