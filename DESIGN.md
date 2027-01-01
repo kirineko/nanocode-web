@@ -89,7 +89,8 @@ graphcode/storage/ (SQLite)
 | `reasoning` | 思考模式的思维链增量(前端展示成可折叠的「思考过程」) |
 | `token` | 助手文本增量 |
 | `tool_start` | 工具调用开始(name + args) |
-| `tool_end` | 工具返回(result) |
+| `tool_end` | 工具返回(result;脚本另带 `calls`) |
+| `script_call` | 脚本里的一次工具调用开始或结束(挂在脚本卡片下,按序号覆盖) |
 | `context` | 上下文占用(tokens / 百分比 / 消息条数),每次模型调用与压缩后推送 |
 | `compacting` | 开始压缩历史(`manual` 表示是主动压缩) |
 | `lsp_status` | 语言服务的慢操作提示(下载 TS 组件);`text` 为空串表示结束 |
@@ -409,7 +410,7 @@ LangGraph 的节点跑在工作线程里、ContextVar 是按值拷贝的,盒子�
 | 表 | 用途 |
 |---|---|
 | `checkpoints` / `writes` / `blobs` | `SqliteSaver` 管理,保存每步 Agent 状态与中断点 |
-| `sessions` | 会话列表:`session_id / title / created_at / updated_at / status / approval_required / reasoning_effort / workspace / provider` |
+| `sessions` | 会话列表:`session_id / title / created_at / updated_at / status / approval_required / reasoning_effort / workspace / provider / code_mode` |
 | `messages` | **界面历史流水**:`session_id / seq / key / kind / payload / created_at`,只追加不删除(见下节) |
 | `session_usage` | **会话级用量累计**:`session_id / calls / input_tokens / cache_hit_tokens / output_tokens / updated_at`,一行一个会话,给界面的缓存命中率用(见「DeepSeek 前缀缓存」) |
 
@@ -548,6 +549,7 @@ worker 还要从它读出 reasoning 写进**界面历史流水**)。为什么放
 | `GET /api/sessions/{id}/history` | 历史分页(「加载更早的消息」),只查流水不读 checkpoint |
 | `GET /api/sessions/{id}/status?after_seq=N` | 轻量轮询:会话状态 + `seq > N` 的新消息(增量),不重传整个历史 |
 | `POST /api/approval-mode` | 切换会话的人工审批开关(`{"session_id","enabled"}`),立即生效(本轮也生效) |
+| `POST /api/code-mode` | 切换会话的脚本模式(`{"session_id","enabled"}`),下一轮生效 |
 | `POST /api/reasoning-effort` | 切换会话的思考强度(`{"session_id","effort"}`,取值 `none`/`low`/`high`/`max`),下一轮生效 |
 | `POST /api/workspace` | 切换会话的工作区(`{"session_id","workspace"}`,空串 = 默认工作区),下一轮生效 |
 | `POST /api/provider` | 切换**会话绑定**的模型服务(`{"session_id","provider"}`),下一轮生效;响应带回按新 provider 重算的 `context`(窗口变了)与 `model` |
@@ -1112,6 +1114,45 @@ DeepSeek,修之前 400、修之后 200;另测 Kimi / local 的 payload 里没有
 命令通过原审批后，`tool_node` 只执行一次命令，把退出信息、引用、脚本和调用 ID 写入 `pending_analysis`。独立的 `analysis_node` 读取产物并产生配对的 bash 回执。分析阶段暂停后只重试脚本，插队时保留命令已执行的事实，不把整条调用当作未执行。这个保证从回执进 checkpoint 后开始，不能消除命令执行中途进程崩溃的风险。
 
 两个 worker 按需启动，每次 checkout 使用新会话，不挂载目录或暴露宿主回调。输入限制 2 MiB，代码 8,000 字符，堆 64 MiB，沙箱执行 1 秒，排队 2 秒，宿主请求兜底 3 秒。打印单独限制 4,000 字节，返回文本限制 4,000 字符，错误与预览各保留约 600 字符。限额集中在 `settings.py`。失败不调用宿主 Python 兜底。
+
+### Code Mode(脚本模式)
+
+会话级开关(默认关,输入区工具条「脚本模式」,存 `sessions.code_mode`)。打开后模型看不到
+`read/ls/glob/grep/bash/write/edit`,改用一个 `code_mode(code)` 工具:在 Monty 沙箱里写
+Python,把这些能力当 async 函数调用,只有打印和最后一个表达式回到上下文。`delete`、
+`tool_search`、任务清单、后台任务、`research_task`、`lsp_check` 仍是直接工具;联网开启时
+`web_search/web_fetch` 也能在脚本里调。研究子代理固定用直接的只读工具。
+
+**为什么是替换而不是并存**:8 个任务的 A/B(DeepSeek 3 次、本地 1 次,全部成功),两者并存时
+模型很少写脚本(DeepSeek 24 次里 6 次,本地 0 次),总输入基本不变;只走脚本时 DeepSeek 输入
+492K→228K(未命中缓存 112K→70K,耗时 104s→87s),本地 80K→39K。默认仍关,因为样本小、
+任务偏小,弱模型起手容易写错(实测出现过写成 JavaScript、引用未定义名字,都在执行前被拦下)。
+
+**执行模型**(`agent/codemode.py: code_node`):
+
+- 脚本里的调用返回 future,`await` 到结果时 Monty 冻结成几 KB 快照,宿主执行后再恢复。
+  没 `await` 的调用永远不执行。执行工具期间沙箱进程归还进程池。
+- 只读调用在同一步里并行(最多 8 个),可以安全重放。
+- **每个写入/命令占一个图步骤,且是步骤里的第一个动作**:参数和快照先进 checkpoint,
+  审批的 `interrupt()` 恢复后看到同一组参数,结果和新快照随即落盘,之后的暂停、重启不会
+  重做它。进程恰好在工具执行途中崩溃时会重做这一个,与直接工具一致。
+- 审批 id 是 `<脚本调用 id>:<序号>`,带 `parent_id`,界面挂到脚本卡片上。拒绝会终止脚本,
+  回执列出已经执行的写入和命令。规则(开关、工作区外路径守卫)与直接工具相同。
+- 停止后续跑的 `"continue"` 值可能落到审批的 `interrupt()` 上,识别后重新询问,不当成
+  拒绝。直接工具的 `tool_node` 做同样处理(踩过的坑:停止后点继续,工具直接回「用户拒绝」,
+  连弹窗都没有)。
+- 脚本停在半路时用户发了新消息,先补一条列出已执行操作的回执,免得模型重跑命令。
+- 写过的文件汇总在回执 artifact 里,沿用写后 LSP 复检。
+
+**类型检查只拦确定会失败的诊断**(语法错、参数错、TypedDict 错键、漏 `await`、未定义名字),
+其余放行,因为 ty 会把 `re.search(...).group()` 这类正常写法也报出来。放行「可能是 None」
+时只看实参类型,否则 `str["content"]` 会因为消息里带 `slice[... | None]` 漏过(踩过的坑)。
+
+限额在 `settings.py` 的 `CODE_MODE_*`:单脚本 200 次调用、30 次写入/命令、沙箱计算 2 秒
+(不含工具执行)、返回 12,000 字符(超出落盘)、审批前快照 4 MiB。
+
+进行中脚本的调用记录只在 checkpoint 里,会话详情和状态接口从 `pending_script` 补到卡片上;
+完成后写进历史流水的 tool 记录(`calls`)。实时事件是 `script_call`(按序号覆盖)。
 
 ### 工具输出落盘与「旧结果替身」
 
@@ -1814,6 +1855,7 @@ A/B 会话 artifacts 隔离、越界拒绝、审批一致、普通相对/绝对/
 | `glob(pattern, path=".")` | 按名字找文件(按 mtime 倒序) | 不含 `/` 的模式匹配**任意深度**;支持 `{a,b}` |
 | `web_search` / `web_fetch` | 见下文「联网工具」 | |
 | `job_start` / `job_list` / `job_logs` / `job_stop` | 见下文「后台任务(服务)」 | |
+| `code_mode(code)` | 脚本模式下代替文件与 shell 工具 | 见「Code Mode(脚本模式)」 |
 
 ### 只读研究子代理(research_task)
 
