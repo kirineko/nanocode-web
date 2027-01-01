@@ -1478,6 +1478,21 @@ Web 端(顶栏「▶ 服务」按钮 + 右侧抽屉):
 验证(假流 + 真实 llm_call):首片前 ConnectError 第二次恢复、429/5xx 可试、400 不试、
 首片后不重复、最多 1+2 次、用户取消不试,均通过;`uv run ty check graphcode` 通过。
 
+## Provider fallback(显式备用服务)
+
+配置弹窗可设 `fallback_provider` + `fallback_enabled`,默认关闭。首选流的重试耗尽、
+且尚未交付任何 chunk 时,`llm.stream_model_with_fallback` 才用 ContextVar 临时绑定
+备用 provider 重开;不会修改全局默认或 sessions 表里的永久 provider,下一轮仍从
+用户首选开始。切换通过 worker 的 runtime 事件队列发 `provider_fallback`,前端在
+对话里保留「A → 备用 B(模型名)」提示,不能静默跨模型。
+
+只在临时连接/超时/429/5xx 时切换;参数/认证错误、取消、首片后断流都不换。备用缺
+Key 明确报错。主图与研究子代理共用模型流策略;摘要属于辅助压缩调用,失败保留
+原有取消/降级路径,不在这里偷偷换前缀。
+
+验证(隔离 config/db + 假模型):显式开关、首选耗尽后切换、事件、永久配置不变、
+首片后禁切换、备用缺 Key 报错、API 非法服务/未选择服务均通过;ty/tsc/build 通过。
+
 ## 工具
 
 `graphcode/agent/tools/`:
