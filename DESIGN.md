@@ -638,10 +638,30 @@ schema。web 仍受 `config.search_enabled()` 限制,jobs 仍走人工审批,研
 `active_tools_base()` 再套只读白名单,主会话的 jobs 激活不能漏进去。工具合并按名
 保序去重,不能 set 打乱 schema 顺序让前缀缓存冷掉。
 
-本项是**元数据与激活基础**,不宣称所有工具已延迟加载:实测当前 14 个工具 schema
+本项是**元数据与激活基础**,不宣称所有工具已延迟加载:实测当时 14 个工具 schema
 约 10282 字符,skill 元数据提示约 6211 字符。后续正文驱动的工具延迟加载在独立改动
 实现。验证(临时 skill + 假模型):旧格式、有效/未知声明、展示、斜杠激活、配置边界、
 子代理隔离、run_stream 内层保持与外层清空均通过;ty/tsc 通过。
+
+### 正文驱动的工具延迟加载
+
+`agent/tool_selection.py` 只分析**当前用户消息**和显式 `/skill` 声明,不分析 skill 正文、
+网页或工具结果。文件读写/shell 与轻量 `tool_search` 是基础工具;`research`、`web`、
+`jobs` 组按需加载。明确意图词可直接选组,模型也可先调用 `tool_search` 发现能力。
+
+发现工具返回结构化 `{content, tool_groups}`,由 `tool_node` 写图状态;不能直接依赖
+工具内部 ContextVar,因为 `StructuredTool.invoke` 会恢复它。新工具 schema **下一次
+模型调用才生效**,当前响应不能调用尚未展示的工具。`llm_call` 合并 checkpoint 与当前
+意图,`compact_node` 恢复同组,主模型/摘要/用量估算共用 `tools_for_groups()`;新用户
+消息显式重置组,恢复与压缩沿用 checkpoint,防止历史无限累积。
+
+实测默认 schema 约 **7119** 字符,全集(含 tool_search)约 **11018** 字符,默认少约
+35%;代价是发现工具需要一次工具往返,故基础能力不走发现流程。web 仍受搜索开关/Key
+控制,jobs 仍走审批,研究子代理仍只读白名单。
+
+验证(真实图 + 假模型 + 临时 DB):默认基础 schema、意图加载、显式 skill、tool_search
+→ tool_node → 下一轮 schema、工具循环稳定、新任务重置、压缩恢复、子代理隔离均通过;
+`uv run ty check graphcode`、`npx tsc --noEmit`、前端 build 通过。
 
 ### 扫哪四个目录
 
