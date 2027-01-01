@@ -40,7 +40,7 @@ graphcode                       # 启动:随机空闲端口 + 自动打开浏览
 |---|---|
 | `graphcode` | 起本地 Web 界面（默认），自动开浏览器 |
 | `graphcode --port 8001` | 指定端口（被占用会直接报错退出） |
-| `graphcode --host 0.0.0.0` | 对外监听（局域网 / 容器里用） |
+| `graphcode --host 0.0.0.0` | 对外监听（局域网 / 容器里用，入口 URL 要带 token） |
 | `graphcode --no-browser` | 不自动开浏览器（也可 `GRAPHCODE_NO_BROWSER=1`） |
 | `graphcode chat` | 在终端里交互（`/q` 退出、`/c` 新会话、`/compact [重点]` 压缩） |
 | `graphcode version` | 打印版本号、代码位置与 Python 解释器（不确定跑的是哪一份时用） |
@@ -335,7 +335,23 @@ uv publish                         # 需要 UV_PUBLISH_TOKEN
 | `GRAPHCODE_DB` | 数据库路径（默认 `~/.graphcode/graphcode.db`） |
 | `GRAPHCODE_CONFIG` | 配置文件路径（默认 `~/.graphcode/config.json`） |
 | `GRAPHCODE_NO_BROWSER=1` | 启动时不自动开浏览器 |
+| `GRAPHCODE_TOKEN` | 覆盖进程 token（默认随机生成；调 API 用的门票，见「访问限制」） |
+| `GRAPHCODE_INSECURE_API=1` | 关掉同源/token 校验（仅在隔离环境用） |
 
 ## 安全提示
 
 graphcode 会按你的指令执行 Shell 命令、改文件。请只在本地受信任的环境里用，**不要把它直接暴露到公网**，也不要把真实密钥提交到仓库。需要把把关时，把「人工审批」开关打开。
+
+### 访问限制（同源 + 进程 token）
+
+默认在本机打开即可。用 `graphcode --host 0.0.0.0` 启动时，在受信任的局域网设备上打开终端打印的入口链接，把 `127.0.0.1` 换成服务器的局域网 IP，保留端口和 `?token=...`。请勿公开这个链接。普通 HTTP 不加密传输。
+
+浏览器会从地址栏清除 token，把它保存在当前标签页的 `sessionStorage` 中。刷新后仍可查看会话、缩略图和大图。新标签页、浏览器禁用了存储，或服务重启更换 token 后，请重新打开有效的入口链接。
+
+只有本机回环连接且地址为 `localhost`、`127.0.0.1` 或 `[::1]` 时，API 才允许省略 token。局域网访问即使同源也需要 token。浏览器请求还要通过来源检查。脚本调用请使用请求头，避免把 token 放进 API 地址。
+
+```bash
+curl -H "X-Graphcode-Token: <启动时的 token>" http://127.0.0.1:8001/api/health
+```
+
+确认在隔离环境里才可以用 `GRAPHCODE_INSECURE_API=1` 关掉这层防护（比如 CI 里起服务做自动化测试）；**不要**在对外监听时关它。

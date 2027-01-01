@@ -1681,6 +1681,29 @@ API Key(就是 DeepSeek 那一份,状态行写着 `已保存 sk-…d250 · 与�
 
 安装与常用命令见 [README.md](README.md)。
 
+## API 访问控制
+
+`/api/chat` 能执行命令和改文件。CORS 决定浏览器能否读取响应,写操作需要在路由执行前
+拦截。请求依次经过访问日志、`SecurityMiddleware`、CORS 和路由。
+
+- 静态页面不包含会话数据。本机名和 IP 地址可以读取首页,`/assets/` 和站点图标允许
+  GET/HEAD。浏览器请求这些文件时前端还没运行,要求它们带请求头会导致首页 200、JS 和
+  CSS 403。地址栏清掉 token 后刷新也需要重新加载首页。
+- 其余请求先检查 Origin 或 Referer 的协议、主机与端口。Vite 开发来源与 CORS 共用
+  `VITE_ORIGINS`,只在本机放行。拒绝时不记录来源原文,避免 Referer 带出查询参数。
+- 仅当连接来自回环地址且 Host 属于 `LOOPBACK_HOSTS` 时允许省略 token。非本机请求
+  即使同源也必须提供有效凭据。显式提供的凭据始终用 `hmac.compare_digest` 检查,
+  优先取 `X-Graphcode-Token`,兼容查询参数。传入 token 不豁免来源检查。
+- 进程启动生成随机 token,可由 `GRAPHCODE_TOKEN` 覆盖。启动链接对参数做 URL 编码。
+  首页设置 `Referrer-Policy: strict-origin`。前端读取入口参数后立即清掉地址栏参数,
+  保存到当前标签页的 sessionStorage,存储不可用时保留内存副本。API 请求限定为同源。
+- 原生 img 无法附带自定义请求头。缩略图进入视口才通过 `apiFetch` 取图片,灯箱打开时
+  立即读取,用 Blob URL 展示,卸载时取消请求并释放 URL。按凭据区分图片缓存。
+  用户上传的 data URL 仍直接展示。历史只保存原来的图片路径。
+- `GRAPHCODE_INSECURE_API=1` 仅供隔离环境使用,会关闭整层检查。
+
+`tests/test_security.py` 覆盖入口、静态资源、刷新、会话图片、来源校验、凭据与日志脱敏。
+
 ## 质量门禁(lint / 类型检查 / 测试 / CI)
 
 四道门禁在本地和 CI 用**同一批命令**跑,顺序也一样,不存在「本地过、CI 红」的偏差:
@@ -1714,7 +1737,7 @@ API Key(就是 DeepSeek 那一份,状态行写着 `已保存 sk-…d250 · 与�
 
 以前验证全靠 `/tmp/verify_*.py` 一次性脚本,跑完就删 —— 问题不是没法测,是**测过的
 不变量没沉淀**:删某个 `if` 之前没人能跑一遍「这个分支以前踩过坑」。现在把这些
-不变量钉成 310 个 pytest 用例(不联网、不碰 `~/.graphcode/`)。
+不变量钉成 330 个 pytest 用例(不联网、不碰 `~/.graphcode/`)。
 
 **隔离(`tests/conftest.py`)**:
 
@@ -1750,6 +1773,7 @@ API Key(就是 DeepSeek 那一份,状态行写着 `已保存 sk-…d250 · 与�
 | `test_codemode.py` | Monty 沙箱真跑短脚本(读目录/读文件)、脚本里的写入单独一步并弹审批、拒绝后脚本停住且打印不出现、调用预算上限、host 函数与 stub 一一对应 |
 | `test_snapshot.py` | `approval_payload` 白名单(不漏多余字段)、挂起识别、`records_to_turns` 的取消/暂停/运行中标记、worker 事件翻译去重 |
 | `test_smoke.py` | 隔离本身:数据库/配置都在临时目录 |
+| `test_security.py` | Host/Origin 校验(伪造 Host、跨站 POST、非本机 Host 无 Origin 均 403)、token 放行(头或 query)、vite dev 放行、静态资源和图片分开校验、`GRAPHCODE_INSECURE_API=1` 逃生门、启动 URL 带 token 且 token 不进日志 |
 | `test_observability.py` | 日志落到 `<DATA_DIR>/logs/graphcode.log` 并带 `[会话/run]` 前缀、幂等 setup、默认只收 INFO/终端只收 WARNING、`GRAPHCODE_LOG_LEVEL=debug` 放开、模型/工具/审批/压缩/HTTP 请求都在日志里留痕、**密钥与用户消息原文不进日志** |
 
 **取舍**:不追求行覆盖率,只钉「改错就会坏、手动复现很贵」的边界(路径守卫、工具配对、

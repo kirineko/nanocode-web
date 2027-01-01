@@ -40,6 +40,10 @@ build),推 `main` 或开 PR 时自动触发;**本地跑过再推**,别指望 CI 
   lifespan 调用)。**不把 API Key、用户消息正文、提示词、工具参数/结果原文写进日志**
   (明文文件),只写长度、计数、工具名、路径与审批规则;`except Exception` 吞异常前先想
   该记 WARNING 还是 DEBUG(见 `logging_setup.py` 的纪律)。
+- API 都要过 `api/security.py: SecurityMiddleware`(Origin/Host 校验 + 进程 token)。新增
+  接口别绕开它(挂在 FastAPI app 上即可);前端统一用 `api.ts: apiFetch()`(需要时自动带
+  `X-Graphcode-Token`,仅本机回环连接配合本机 Host 可免凭据)。token 不进日志、不写盘;`GRAPHCODE_INSECURE_API=1`
+  是给隔离环境自动化用的逃生门,默认开防护。
 - lint 规则集中在 `pyproject.toml` 的 `[tool.ruff]` / `[tool.ruff.lint]`:加规则要么先把
   存量改完再开,要么进 `ignore` 并写明为什么不开(实测数量、取舍)。别用 `# noqa` 悄悄绕过,
   被忽略的规则会记在 `RUF100` 里还要再删一遍。`**/__init__.py` 的 `F401` 已放开:那些包
