@@ -11,17 +11,17 @@ HTTP 请求超时;408/429/5xx 按文档建议退避重试(接口只读,重试安
 import json
 import re
 import threading
-import time
-from typing import Any, cast
+from typing import Any
 
 import httpx
 from langchain.tools import tool
 
 from graphcode import config
-from graphcode.common.runtime import is_cancelled
+from graphcode.common.runtime import is_cancelled, wait_for_cancel
 from graphcode.common.text import truncate_output
 from graphcode.settings import (
     CANCELLED_TOOL_RESULT,
+    RETRYABLE_HTTP_STATUS,
     USER_AGENT,
     WEB_RETRIES,
     WEB_RETRY_BACKOFF,
@@ -30,21 +30,11 @@ from graphcode.settings import (
 
 
 # ---------------------------------------------------------------- 工具 API 调用
-def sleep_interruptible(seconds: float) -> bool:
-    """等待指定秒数,期间轮询停止信号。返回 True 表示已被取消。"""
-    deadline = time.monotonic() + seconds
-    while time.monotonic() < deadline:
-        if is_cancelled():
-            return True
-        time.sleep(0.05)
-    return is_cancelled()
-
-
 def api_error_message(text: str) -> str:
     """从 OpenAI 兼容的错误响应里提取可读消息;不是 JSON 时退回原始文本。"""
     try:
         data = json.loads(text)
-    except (json.JSONDecodeError, ValueError):
+    except ValueError:
         return text.strip()[:500] or "(empty response)"
     error = data.get("error") if isinstance(data, dict) else None
     if isinstance(error, dict):
@@ -87,42 +77,41 @@ def tool_api_post(
         "User-Agent": USER_AGENT,
     }
 
+    def run(result: list[httpx.Response | Exception]) -> None:
+        try:
+            result.append(httpx.post(url, headers=headers, json=payload, timeout=WEB_TIMEOUT))
+        except Exception as err:
+            result.append(err)
+
     for attempt in range(WEB_RETRIES + 1):
         if is_cancelled():
             return None, CANCELLED_TOOL_RESULT
 
-        result: dict[str, Any] = {}
-
-        def run() -> None:
-            try:
-                response = httpx.post(url, headers=headers, json=payload, timeout=WEB_TIMEOUT)
-                result["status"] = response.status_code
-                result["text"] = response.text
-            except Exception as err:  # 网络错误/超时
-                result["exception"] = err
-
+        result: list[httpx.Response | Exception] = []
         # 后台线程 + 轮询:请求进行中也能响应停止;放弃时线程随进程/超时自行收尾(daemon)
-        worker = threading.Thread(target=run, daemon=True)
+        worker = threading.Thread(target=run, args=(result,), daemon=True)
         worker.start()
         while worker.is_alive():
             if is_cancelled():
                 return None, CANCELLED_TOOL_RESULT
             worker.join(timeout=0.05)
 
-        if "exception" in result:
-            return None, f"error: request failed: {result['exception']}"
-
-        status = cast(int, result["status"])
-        text = cast(str, result["text"])
+        response = result[0]
+        if isinstance(response, Exception):
+            return None, f"error: request failed: {response}"
+        status, text = response.status_code, response.text
         if status == 200:
             try:
-                return json.loads(text), None
-            except json.JSONDecodeError as err:
+                data = json.loads(text)
+            except ValueError as err:
                 return None, f"error: invalid JSON response: {err}"
+            if not isinstance(data, dict):
+                return None, "error: expected a JSON object"
+            return data, None
 
         message = api_error_message(text)
-        if status in (408, 429, 500, 502, 503, 504) and attempt < WEB_RETRIES:
-            if sleep_interruptible(WEB_RETRY_BACKOFF * (2**attempt)):
+        if status in RETRYABLE_HTTP_STATUS and attempt < WEB_RETRIES:
+            if wait_for_cancel(WEB_RETRY_BACKOFF * (2**attempt)):
                 return None, CANCELLED_TOOL_RESULT
             continue
         if status == 402:
@@ -167,7 +156,9 @@ def web_search(
     data, error = tool_api_post("/v1/tools/search", payload)
     if error is not None or data is None:
         return error or "error: empty response"
-    results = data.get("results") or []
+    results = data.get("results", [])
+    if not isinstance(results, list) or not all(isinstance(item, dict) for item in results):
+        return "error: invalid search results"
     if not results:
         return f"no results for {query!r}"
 
@@ -198,7 +189,10 @@ def _item_meta(item: dict) -> list[str]:
     if isinstance(authority, int) and authority >= 0:
         meta.append(f"authority: {authority}")
     if item.get("rerank_score") is not None:
-        meta.append(f"score: {float(item['rerank_score']):.2f}")
+        try:
+            meta.append(f"score: {float(item['rerank_score']):.2f}")
+        except (TypeError, ValueError, OverflowError):
+            pass  # 排名分数只是附注,不能让一个坏值吞掉整页搜索结果
     return meta
 
 
@@ -218,9 +212,13 @@ def web_fetch(url: str) -> str:
     data, error = tool_api_post("/v1/tools/fetch", {"url": url})
     if error is not None or data is None:
         return error or "error: empty response"
-    content = (data.get("content") or "").strip()
+    content = data.get("content") or ""
+    title = data.get("title") or ""
+    if not isinstance(content, str) or not isinstance(title, str):
+        return "error: invalid page content"
+    content = content.strip()
     if not content:
         return f"error: no content could be extracted from {url}"
-    title = (data.get("title") or "").strip()
+    title = title.strip()
     header = f"# {title}\n{url}" if title else url
     return truncate_output(f"{header}\n\n{content}", "web_fetch")
