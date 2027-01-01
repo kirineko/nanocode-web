@@ -23,7 +23,7 @@ from graphcode import config
 from graphcode.agent.history import ensure_tool_results, split_history
 from graphcode.agent.llm import build_system_prompt, record_usage, summary_model
 from graphcode.agent.usage import context_usage
-from graphcode.common.runtime import is_cancelled
+from graphcode.common.runtime import is_cancelled, set_loaded_tool_groups
 from graphcode.common.text import image_blocks, message_text, middle_truncate
 from graphcode.settings import (
     AUTO_COMPACT_RATIO,
@@ -291,6 +291,8 @@ def compact_node(state: dict, config: RunnableConfig | None = None) -> dict:
     if is_cancelled():
         interrupt({"reason": "stopped by user", "node": "compact_node"})
 
+    # 压缩可能与主模型分属不同节点/恢复路径,必须沿用同一组工具 schema。
+    set_loaded_tool_groups(tuple(state.get("tool_groups") or ()))
     request = state.get("compact_request")
     manual = request is not None
     focus = str((request or {}).get("focus") or "").strip()

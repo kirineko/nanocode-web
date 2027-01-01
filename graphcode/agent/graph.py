@@ -22,7 +22,7 @@ from graphcode.agent.history import pending_tool_call
 from graphcode.agent.llm import llm_call
 from graphcode.agent.permissions import approval_request
 from graphcode.agent.tools import tools, tools_by_name
-from graphcode.common.runtime import is_cancelled, should_abandon
+from graphcode.common.runtime import is_cancelled, loaded_tool_groups, should_abandon
 from graphcode.settings import (
     CANCELLED_TOOL_RESULT,
     MAX_LLM_CALLS,
@@ -46,6 +46,8 @@ class MessagesState(TypedDict):
     # 运行期间用户插队/排队的消息(见 api/worker.py 的收尾入队):下一次进 llm_call 时
     # 由节点消费并清空 —— 走 checkpoint,所以进程重启后也不会丢
     user_input: list[AnyMessage] | None
+    # 本次连续任务实际绑定的可选工具组;恢复/压缩沿用,避免 schema 与主请求不一致。
+    tool_groups: list[str] | None
 
 
 SKIPPED_TOOL_RESULT = "error: tool call skipped (step limit reached)"
@@ -131,12 +133,18 @@ def tool_node(state: dict, config: RunnableConfig | None = None):
             }
 
     tool = tools_by_name.get(name)
+    discovered_groups: list[str] | None = None
     if tool is None:
         observation = f"error: unknown tool: {name}"
     else:
         try:
             # 传运行配置:research_task 据此隔离子图 thread_id 并累计本会话用量。
             observation = tool.invoke(tool_call["args"], config=config)
+            if name == "tool_search" and isinstance(observation, dict):
+                # StructuredTool.invoke 会恢复 ContextVar,所以发现工具用结构化结果
+                # 把选择交给外层节点,而不是依赖工具内部 set ContextVar 泄漏。
+                discovered_groups = [str(group) for group in observation.get("tool_groups") or []]
+                observation = str(observation.get("content") or "")
         except Exception as err:
             # 单个工具失败也必须返回 ToolMessage,否则历史会缺少配对结果
             observation = f"error: tool {name} failed: {type(err).__name__}: {err}"
@@ -151,11 +159,16 @@ def tool_node(state: dict, config: RunnableConfig | None = None):
             {"reason": "stopped by user", "node": "tool_node", "tool_call_id": tool_call["id"]}
         )
 
-    return {
+    update = {
         "messages": [
             ToolMessage(content=observation, tool_call_id=tool_call["id"], name=name)
         ]
     }
+    if discovered_groups is not None:
+        # 工具发现只更新运行时状态还不够:必须进 checkpoint,下一轮 llm_call 才会
+        # 用同一组工具重建 schema;普通工具调用不扩大工具集。
+        update["tool_groups"] = discovered_groups
+    return update
 
 
 def limit_node(state: dict):

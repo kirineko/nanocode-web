@@ -13,7 +13,13 @@ from langchain_core.runnables import RunnableConfig
 from langgraph.graph import END, START, MessagesState, StateGraph
 from langgraph.prebuilt import ToolNode
 
-from graphcode.common.runtime import current_session_id, is_cancelled
+from graphcode import config
+from graphcode.common.runtime import (
+    current_session_id,
+    is_cancelled,
+    reset_loaded_tool_groups,
+    set_loaded_tool_groups,
+)
 from graphcode.common.text import message_text, truncate_output
 from graphcode.settings import (
     CANCELLED_TOOL_RESULT,
@@ -134,6 +140,9 @@ def research_task(task: str) -> str:
     task = task.strip()
     if not task:
         return "error: research task cannot be empty"
+    # 研究子图显式需要只读联网组;它自己的白名单仍会去掉所有写/后台工具。
+    groups = ("research", "web") if config.search_enabled() else ("research",)
+    loaded_token = set_loaded_tool_groups(groups)
     graph = build_research_graph()
     # 子图独立 id:防止将来加持久化时误用主会话 thread_id,造成历史串线。
     session_id = current_session_id()
@@ -155,3 +164,5 @@ def research_task(task: str) -> str:
         return report
     except Exception as err:
         return f"error: research_task failed: {type(err).__name__}: {err}"
+    finally:
+        reset_loaded_tool_groups(loaded_token)

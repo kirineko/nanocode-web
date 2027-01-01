@@ -33,6 +33,7 @@ from graphcode.common.runtime import (
     reset_provider,
     reset_abandon_box,
     reset_reasoning_effort,
+    reset_loaded_tool_groups,
     reset_session_id,
     reset_skill_tools,
     reset_stop_event,
@@ -43,6 +44,7 @@ from graphcode.common.runtime import (
     set_event_queue,
     set_provider,
     set_reasoning_effort,
+    set_loaded_tool_groups,
     set_session_id,
     set_skill_tools,
     set_stop_event,
@@ -186,6 +188,17 @@ def run_stream(
     queued 非 None = 这一轮是来消费运行期间攒下的插队/排队消息的(见 enqueue_queued):
     把它当本轮输入写进状态的 user_input,由 llm_call 在调模型前并进历史。
     """
+    # 每条独立用户消息重新选择可选工具;queued 是同一连续任务的插队,沿用已加载组。
+    from graphcode.agent.tool_selection import select_tool_groups
+
+    if user_message is not None:
+        session.loaded_tool_groups = select_tool_groups(user_message)
+    else:
+        # 进程重启后的 Session 是空的;恢复/压缩必须沿用 checkpoint 的组。
+        from graphcode.api.snapshot import state_values
+
+        session.loaded_tool_groups = tuple(state_values(session.session_id).get("tool_groups") or ())
+    set_loaded_tool_groups(session.loaded_tool_groups)
     # 恢复时重放已完成节点会再次产出旧 AI 消息的 token/tool_start,
     # 这些内容前端已经从 checkpoint 历史里拿到了,按消息 id 跳过避免重复。
     replay_ai_ids = {
@@ -218,11 +231,15 @@ def run_stream(
         # 显式命令才激活可选工具组;普通「读一下 SKILL.md」不会突然增加工具 schema。
         session.active_skill_tools = tuple(skill.tools) if skill is not None else ()
         set_skill_tools(session.active_skill_tools)
+        session.loaded_tool_groups = select_tool_groups(user_message)
+        set_loaded_tool_groups(session.loaded_tool_groups)
         content = expanded if skill is not None else user_message
         input_state = {
             "messages": [
                 HumanMessage(content=user_content(content, images), id=message_id)
-            ]
+            ],
+            # 新用户任务是新的工具选择边界;恢复/压缩不写此字段,沿用 checkpoint。
+            "tool_groups": list(session.loaded_tool_groups),
         }
         log_messages(
             session.session_id,
@@ -358,6 +375,7 @@ def agent_worker(
     # 命名保存 token:此前新增 event_queue 后,按数字 reset 会把 stop/workspace 恢复错;
     # 上下文越来越多,不能再靠人肉维护索引。
     session_token = set_session_id(session.session_id)
+    loaded_groups_token = set_loaded_tool_groups(session.loaded_tool_groups)
     skill_tools_token = set_skill_tools(getattr(session, "active_skill_tools", ()))
     events_token = set_event_queue(events)
     stop_token = set_stop_event(session.stop_signal.event)
@@ -419,7 +437,9 @@ def agent_worker(
             pass  # 清理只是省空间,不能因此把后面的收尾(尤其是 done 事件)一起带走
         reset_event_queue(events_token)
         reset_skill_tools(skill_tools_token)
+        reset_loaded_tool_groups(loaded_groups_token)
         session.active_skill_tools = ()
+        session.loaded_tool_groups = ()
         reset_session_id(session_token)
         reset_stop_event(stop_token)
         reset_approval_switch(approval_token)

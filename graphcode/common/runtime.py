@@ -272,6 +272,24 @@ def active_skill_tools() -> tuple[str, ...]:
     return _skill_tools.get()
 
 
+# 当前连续任务已经加载的可选工具组;不能跨会话共享,不能随历史工具调用无限累积。
+_loaded_tool_groups: contextvars.ContextVar[tuple[str, ...]] = contextvars.ContextVar(
+    "graphcode_loaded_tool_groups", default=()
+)
+
+
+def set_loaded_tool_groups(groups: list[str] | tuple[str, ...] | None):
+    return _loaded_tool_groups.set(tuple(groups or ()))
+
+
+def reset_loaded_tool_groups(token) -> None:
+    _loaded_tool_groups.reset(token)
+
+
+def loaded_tool_groups() -> tuple[str, ...]:
+    return _loaded_tool_groups.get()
+
+
 # ------------------------------------------------------------- 思考强度
 def set_reasoning_effort(effort: str | None):
     """设置本次运行的思考强度;不认识的值按默认处理。"""

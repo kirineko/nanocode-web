@@ -9,10 +9,11 @@
 from graphcode import config
 from graphcode.agent.research import research_task
 from graphcode.agent.tools.background import job_list, job_logs, job_start, job_stop
+from graphcode.agent.tools.discovery import tool_search
 from graphcode.agent.tools.files import delete, edit, glob, grep, ls, read, write
 from graphcode.agent.tools.shell import bash
 from graphcode.agent.tools.web import web_fetch, web_search
-from graphcode.common.runtime import active_skill_tools
+from graphcode.common.runtime import active_skill_tools, loaded_tool_groups
 
 # 联网工具:要靠 DeepSeek 的搜索接口(付费、要 key),所以**不是总有** —— 见 active_tools
 WEB_TOOLS = [web_search, web_fetch]
@@ -25,6 +26,7 @@ TOOL_GROUPS = {
 }
 
 tools = [
+    tool_search,
     research_task,
     bash,
     ls,
@@ -45,27 +47,38 @@ tools = [
 tools_by_name = {each.name: each for each in tools}
 
 
+CORE_TOOLS = [tool_search, bash, ls, read, write, edit, delete, grep, glob]
+
+
 def active_tools() -> list:
-    """这次请求真的暴露给模型的工具:没开联网就没有 web_search / web_fetch。
+    """基础工具 + 本次连续任务已加载的可选组,按全集顺序稳定输出。
 
-    为什么按请求现算而不是启动时定死:用户在配置弹窗里开关「DeepSeek Search」之后,
-    下一轮对话就该生效,不用重启服务(跟换模型 / 换 key 一样)。
-
-    没配 DeepSeek API key 时默认不算开启(调了也是 401,不如别让模型看见);
-    开了之后用户显式关掉就不再暴露 —— 规则都在 `config.search_enabled()`。
+    可选组默认不放进 schema;显式 /skill 或正文命中任务意图时才加载,已加载组在
+    本轮保持稳定,避免每轮增删工具让前缀缓存反复冷掉。工具全集仍用于执行老调用。
     """
-    # 按工具名保序去重:set 会改变 schema 顺序,让本来可复用的模型前缀缓存冷掉。
     selected = {tool.name: tool for tool in active_tools_base()}
-    activated = active_skill_tools()
-    for group in activated:
-        # 无效组不能从 skill 文件注入新工具;忽略未知组,正文和基础能力仍可用。
-        for tool in TOOL_GROUPS.get(group, []):
+    for group in (*loaded_tool_groups(), *active_skill_tools()):
+        for tool in enabled_group_tools(group):
             selected.setdefault(tool.name, tool)
     return [tool for tool in tools if tool.name in selected]
 
 
 def active_tools_base() -> list:
-    """不含 skill 临时激活组的基础工具;供子代理严格白名单复用。"""
-    if config.search_enabled():
-        return list(tools)
-    return [each for each in tools if each.name not in {t.name for t in WEB_TOOLS}]
+    """只含基础工具;可选组由调用方按任务显式加载。"""
+    return list(CORE_TOOLS)
+
+
+def enabled_group_tools(group: str) -> list:
+    """工具组声明 ≠ 无条件开启:web 仍受配置与 Key 控制。"""
+    if group == "web" and not config.search_enabled():
+        return []
+    return list(TOOL_GROUPS.get(group, []))
+
+
+def tools_for_groups(groups: tuple[str, ...] | list[str]) -> list:
+    """供图状态记录的工具组生成稳定 schema;压缩与主请求共用同一函数。"""
+    selected = {tool.name: tool for tool in CORE_TOOLS}
+    for group in groups:
+        for tool in enabled_group_tools(group):
+            selected.setdefault(tool.name, tool)
+    return [tool for tool in tools if tool.name in selected]

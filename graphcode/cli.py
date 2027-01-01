@@ -11,7 +11,9 @@ from langgraph.types import Command
 
 from graphcode import config as app_config
 from graphcode.agent import RECURSION_LIMIT, agent
-from graphcode.common.runtime import workspace
+from graphcode.agent.tool_selection import select_tool_groups
+from graphcode.common.runtime import set_loaded_tool_groups, set_skill_tools, workspace
+from graphcode.common.skills import expand_command
 
 
 def cli_config(thread_no: int) -> RunnableConfig:
@@ -111,7 +113,17 @@ def main() -> None:
             run_compact(config, user_input[len("/compact") :].strip())
             continue
 
-        result = agent.invoke({"messages": [HumanMessage(content=user_input)]}, config=config)
+        expanded, skill = expand_command(user_input)
+        set_skill_tools(tuple(skill.tools) if skill is not None else ())
+        set_loaded_tool_groups(select_tool_groups(user_input))
+        content = expanded if skill is not None else user_input
+        result = agent.invoke(
+            {
+                "messages": [HumanMessage(content=content)],
+                "tool_groups": list(select_tool_groups(user_input)),
+            },
+            config=config,
+        )
         # 人工审批:bash/write/edit 被 interrupt 挂起时,在终端逐个询问,批准后继续跑
         while (request := pending_approval_of(result)) is not None:
             result = agent.invoke(Command(resume=ask_approval(request)), config=config)

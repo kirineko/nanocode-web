@@ -48,6 +48,8 @@ class Session:
     auto_title: bool = AUTO_TITLE
     # 只由本次 /skill 命令设置;worker 收尾清空,不能跨普通用户消息残留。
     active_skill_tools: tuple[str, ...] = ()
+    # 本次连续运行的可选工具组;下一条独立用户消息重新选择,避免历史无限累积。
+    loaded_tool_groups: tuple[str, ...] = ()
 
     @property
     def has_waiting(self) -> bool:

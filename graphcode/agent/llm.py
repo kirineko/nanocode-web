@@ -15,12 +15,14 @@ from graphcode.agent.history import (
     evict_old_tool_results,
     shrink_old_tool_args,
 )
-from graphcode.agent.tools import active_tools
+from graphcode.agent.tools import active_tools, tools_for_groups
 from graphcode.common.instructions import load_instructions
 from graphcode.common.skills import skills_prompt
 from graphcode.common.runtime import (
     current_reasoning_effort,
     is_cancelled,
+    loaded_tool_groups,
+    set_loaded_tool_groups,
     should_abandon,
     workspace,
     publish_runtime,
@@ -84,22 +86,18 @@ def chat_model(max_tokens: int | None = None, timeout: float | None = None):
         return cached
 
 
-def model_with_tools():
-    """当前生效 key 对应的、已绑定工具集的模型(每次运行取一次,换 key 即可生效)
-
-    绑的是 `active_tools()`:没开 DeepSeek Search 时联网工具不在里面(见
-    agent/tools/__init__.py)。每轮都现算,所以配置弹窗里一开一关下一轮就生效。
-    """
-    return chat_model().bind_tools(active_tools())
+def model_with_tools(groups: tuple[str, ...] | None = None):
+    """绑定实际选中的工具组;调用方传图状态中的同一组,避免摘要/主请求漂移。"""
+    return chat_model().bind_tools(tools_for_groups(groups) if groups is not None else active_tools())
 
 
-def model_for_effort(effort: str):
+def model_for_effort(effort: str, groups: tuple[str, ...] | None = None):
     """按思考强度取要用的模型。
 
     默认强度直接用 model_with_tools(不传 reasoning_effort 就是 DeepSeek 的默认行为,
     和显式传 high 等价);其余强度临时绑定 reasoning_effort 参数。
     """
-    bound = model_with_tools()
+    bound = model_with_tools(groups)
     if effort in REASONING_EFFORTS and effort != DEFAULT_REASONING_EFFORT:
         return bound.bind(reasoning_effort=effort)
     return bound
@@ -167,7 +165,9 @@ def summary_model():
     所以这里要和主请求用同一套绑定,只改 max_tokens(max_tokens 不影响前缀,实测 95.8% 命中)。
     也不能用 tool_choice="none":那样 tools 会被从请求里去掉,同样 0% 命中。
     """
-    bound = chat_model(max_tokens=SUMMARY_MAX_TOKENS).bind_tools(active_tools())
+    bound = chat_model(max_tokens=SUMMARY_MAX_TOKENS).bind_tools(
+        tools_for_groups(loaded_tool_groups())
+    )
     effort = current_reasoning_effort()
     if effort in REASONING_EFFORTS and effort != DEFAULT_REASONING_EFFORT:
         return bound.bind(reasoning_effort=effort)
@@ -245,6 +245,16 @@ def llm_call(state: dict, config: RunnableConfig | None = None):
     # 放 llm_call 而不是单独的入口节点:恢复一条挂起的审批时 LangGraph 从 tool_node
     # 接着跑、不重新进图的入口,只有「每次要调模型前」这个点两种路径都会经过。
     queued_input = list(state.get("user_input") or [])
+    # 运行时选择器负责合并当前用户意图/显式 skill;状态只是恢复时的回退。
+    # 不能用 state 覆盖 ContextVar:下一条独立用户消息可能已经换了工具组。
+    from graphcode.agent.tool_selection import select_tool_groups
+
+    selected_groups = select_tool_groups()
+    # tool_search 已在 tool_node 写入最新状态;以它为基线,再合并当前意图/显式 skill,
+    # 不能被「当前 ContextVar 还是空」的选择结果覆盖。
+    if state.get("tool_groups") is not None:
+        selected_groups = tuple(dict.fromkeys([*state["tool_groups"], *selected_groups]))
+    set_loaded_tool_groups(selected_groups)
 
     # 后台任务通知只进运行时 SystemMessage,不伪装成用户消息,也不改变 FIFO 用户队列。
     from graphcode.common.notices import restore, take
@@ -306,7 +316,7 @@ def llm_call(state: dict, config: RunnableConfig | None = None):
     # 不会继续跑完整个模型输出;累积出的消息保留流式 chunk 的 id,避免重复发送 token。
     # 思考强度按本次运行设置取(默认不传 reasoning_effort,即 DeepSeek 的默认 high)。
     stream = stream_model_with_fallback(
-        lambda: model_for_effort(current_reasoning_effort()).stream(prompt)
+        lambda: model_for_effort(current_reasoning_effort(), selected_groups).stream(prompt)
     )
     full: Any = None
     notices_committed = False
@@ -351,6 +361,7 @@ def llm_call(state: dict, config: RunnableConfig | None = None):
         "messages": [*shrunk, *evicted, *queued_input, *notice_input, response],
         "llm_calls": llm_calls,
         "user_input": None,
+        "tool_groups": list(selected_groups),
     }
 
 
@@ -389,8 +400,11 @@ def build_system_prompt(summary: str = "", history_path: str = "") -> str:
         "use job_start instead of bash — bash waits for the command and times out after\n"
         f"{BASH_TIMEOUT}s. Manage them with job_list / job_logs / job_stop.\n"
         "For research that needs several reads or web searches, delegate a focused question to\n"
-        "research_task. It is read-only and returns a compact report with evidence; keep\n"
-        "implementation, edits and shell commands in the main agent."
+        "research_task after loading the research group with tool_search if needed. It is\n"
+        "read-only and returns a compact report with evidence; keep implementation, edits\n"
+        "and shell commands in the main agent.\n"
+        "Optional capabilities (research, web, jobs) are loaded on demand with tool_search;\n"
+        "loaded tools appear on the next model call. Do not invent an unavailable tool."
     )
     instructions = load_instructions()
     if instructions:
