@@ -85,7 +85,22 @@ KEEP_RECENT_WINDOW_RATIO = 0.25
 KEEP_RECENT_TURN_EXTRA_TOKENS = 20_000
 KEEP_RECENT_MANUAL_MESSAGES = 4  # 手动压缩保留得更少,否则刚聊几轮点压缩等于没压
 KEEP_RECENT_MANUAL_TOKENS = 0  # 手动压缩不看 token 下限:点了就压,能压多少压多少
-SUMMARY_MAX_TOKENS = 4000  # 摘要本身的最大输出
+# 摘要本身的最大输出。**这份预算里含思考** —— Kimi / DeepSeek 这类模型把思维链和正文
+# 算在同一份额度里,thinking 开着时给太小就等于什么都没写出来。
+# 实测「LangChain 调研」会话(1398 条待压缩消息,渲染成 24 万字符)用 Kimi Code
+# (k3.1-pro-highspeed,思考 high,输出 24000 以内服务端都收,已实测 12K/24K 都 OK):
+#   - 4000:output_tokens=4000 **全是 reasoning**(思维链写到 18686 字符还没想完)、
+#     finish_reason=length、正文空串 → 压缩直接报「模型返回空内容」;
+#   - 12000:正常完成,output_tokens=8497(其中思考 3922),正文 10254 字符,
+#     finish_reason=stop,还留约 3.5K 余量(同一输入两次分别 8497 / 5312+987 tokens,
+#     思考长度波动不小,所以余量要留)。
+# 结论:按「思考 + 正文」两份来给,不能再按纯正文估。
+SUMMARY_MAX_TOKENS = 12_000
+# 被 length 截断(思考把预算吃光,或者摘要本来就长)时的补救重试:上限再放大一档,
+# 同时关掉思考 —— 总结这种活儿关思考质量损失有限,却能把整份预算留给正文。
+# 24000 是上面那次实测(去掉思考后正文约 4.5K token)之上留的大余量;
+# 已实测 DeepSeek / Kimi 都接受 max_tokens=24000(不会 400)。
+SUMMARY_RETRY_MAX_TOKENS = 24_000
 SUMMARY_MSG_MAX_CHARS = 8_000  # 送进摘要的单条消息最大字符数(头尾保留)
 SUMMARY_INPUT_MAX_CHARS = 240_000  # 降级路径(不能复用前缀时)送进摘要的总字符上限
 # 「分叉摘要」的门槛:上一次模型调用的缓存命中率达到这个比例,才认为前缀还热、

@@ -156,21 +156,34 @@ def stream_model_with_fallback(model_factory):
     return fallback_stream()
 
 
-def summary_model():
-    """摘要用的模型:独立 max_tokens,其余(工具集 / 思考强度)与主请求保持一致。
+def summary_model(
+    max_tokens: int = SUMMARY_MAX_TOKENS,
+    *,
+    with_tools: bool = True,
+    effort: str | None = None,
+):
+    """摘要用的模型:独立 max_tokens,其余(工具集 / 思考强度)默认与主请求保持一致。
 
-    为什么必须绑同样的 tools:DeepSeek 的硬盘缓存按**前缀**匹配(system + 工具 schema
+    为什么默认必须绑同样的 tools:DeepSeek 的硬盘缓存按**前缀**匹配(system + 工具 schema
     + 消息),实测同样的 messages 只要不绑 tools 命中率就是 0%(tools 少了 1668 token,
     前缀从第 0 个 token 起就对不上)。摘要走「分叉」时要把主请求的前缀原样复用,
     所以这里要和主请求用同一套绑定,只改 max_tokens(max_tokens 不影响前缀,实测 95.8% 命中)。
     也不能用 tool_choice="none":那样 tools 会被从请求里去掉,同样 0% 命中。
+
+    两个关键字参数只给「降级重试」用 —— 那种时候前缀本来就复用不到(见 compact.summarize):
+    - `with_tools=False`:非分叉路径换了 system 提示词,前缀已经 100% 未命中,再绑 tools
+      只会白送那 1668 token,而且 schema 会诱发模型去调工具而不是写摘要(实测 Kimi 会真的
+      调 ls 而不是写正文);`tool_choice="none"` 解决不了这个(它把 tools 整个删掉,一样 0% 命中);
+    - `effort="none"`:关掉思考。Kimi 的思维链和正文**共用 max_tokens**,实测 24 万字符的
+      压缩任务思考 alone 就能写掉 4000 token(finish_reason=length、正文空串),重试时关掉
+      思考才把预算全留给正文。传 None(默认)表示跟随主请求当前的思考强度。
     """
-    bound = chat_model(max_tokens=SUMMARY_MAX_TOKENS).bind_tools(
-        tools_for_groups(loaded_tool_groups())
-    )
-    effort = current_reasoning_effort()
-    if effort in REASONING_EFFORTS and effort != DEFAULT_REASONING_EFFORT:
-        return bound.bind(reasoning_effort=effort)
+    bound = chat_model(max_tokens=max_tokens)
+    if with_tools:
+        bound = bound.bind_tools(tools_for_groups(loaded_tool_groups()))
+    chosen = current_reasoning_effort() if effort is None else effort
+    if chosen in REASONING_EFFORTS and chosen != DEFAULT_REASONING_EFFORT:
+        return bound.bind(reasoning_effort=chosen)
     return bound
 
 

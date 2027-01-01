@@ -5,6 +5,7 @@
 
 import json
 import time
+from dataclasses import dataclass
 from typing import Any, Mapping
 
 from langchain.messages import (
@@ -33,7 +34,9 @@ from graphcode.settings import (
     KEEP_RECENT_MESSAGES,
     KEEP_RECENT_TOKENS,
     SUMMARY_INPUT_MAX_CHARS,
+    SUMMARY_MAX_TOKENS,
     SUMMARY_MSG_MAX_CHARS,
+    SUMMARY_RETRY_MAX_TOKENS,
 )
 
 # ---------------------------------------------------------------- 摘要提示词
@@ -172,6 +175,32 @@ def _offload_history(messages: list[AnyMessage], summary: str) -> str:
         return ""
 
 
+@dataclass(frozen=True)
+class SummaryAttempt:
+    """一次摘要调用的结果 + 失败诊断。
+
+    以前 summarize 只回一个字符串,空内容就一律报「模型返回空内容」—— 从报错里完全看不出
+    是**预算被思考吃光**(finish_reason=length)、还是**模型去调工具了**(tool_calls),
+    只能回头翻日志重放。所以把判据一起带回来,既给重试判断用,也写进错误信息。
+    """
+
+    text: str
+    finish_reason: str = ""
+    reasoning_chars: int = 0
+    tool_calls: int = 0
+
+    @property
+    def truncated(self) -> bool:
+        """被 max_tokens 截断(不管有没有吐出半截正文)。"""
+        return self.finish_reason == "length"
+
+    def diagnosis(self) -> str:
+        return (
+            f"finish_reason={self.finish_reason or '未知'}, "
+            f"思考 {self.reasoning_chars} 字, 工具调用 {self.tool_calls} 次"
+        )
+
+
 def summarize(
     messages: list[AnyMessage],
     existing_summary: str,
@@ -180,7 +209,9 @@ def summarize(
     fork: bool = False,
     config: RunnableConfig | None = None,
     history_path: str = "",
-) -> str:
+    max_tokens: int = SUMMARY_MAX_TOKENS,
+    disable_thinking: bool = False,
+) -> SummaryAttempt:
     """调用模型把旧消息压成摘要;已有的摘要会被合并进来(增量压缩)。
 
     fork=True 走「分叉摘要」:请求 = 主请求的前缀(system + 这些原始消息) + 末尾一条
@@ -192,10 +223,16 @@ def summarize(
 
     fork=False 退回原来的「截断渲染」:换了 system 提示词,前缀完全不同,一定 100%
     未命中 —— 但缓存本来就冷的时候(比如隔天回来手动压缩),它送的 token 少得多
-    (SUMMARY_INPUT_MAX_CHARS 截断),更划算。
+    (SUMMARY_INPUT_MAX_CHARS 截断),更划算。这条路也不绑 tools:前缀都已经不指望命中,
+    绑着只会白送 schema,还容易让模型去调工具(见 llm.summary_model)。
 
     history_path 是**上一次**压缩留下的历史文件路径 —— 主请求的 system 提示词里就带着它,
     分叉摘要要复用同一前缀,所以这里必须传同一个值。
+
+    max_tokens / disable_thinking 只由 compact_node 的**降级重试**传(默认值与主请求一致):
+    模型在思考里把输出预算写光时(实测 Kimi + high 思考:4000 全是 reasoning,正文空串,
+    finish_reason=length),重试要放大预算并关掉思考,否则再问一次还是同样的结果。
+    这两个参数都不进前缀(实测换 max_tokens 仍命中 95.8%),分叉路径照旧吃得上缓存。
     """
     prompt: list[AnyMessage]
     if fork:
@@ -222,7 +259,12 @@ def summarize(
     # 摘要是一次较长的模型调用:自己消费流式 chunk 以便随时响应停止
     from graphcode.agent.retry import stream_with_retry
 
-    stream = stream_with_retry(lambda: summary_model().stream(prompt))
+    model = summary_model(
+        max_tokens,
+        with_tools=fork,
+        effort="none" if disable_thinking else None,
+    )
+    stream = stream_with_retry(lambda: model.stream(prompt))
     full: Any = None
     try:
         for chunk in stream:
@@ -237,7 +279,16 @@ def summarize(
         interrupt({"reason": "stopped by user", "node": "compact_node"})
     # 摘要本身也是一次模型调用,同样算进「本会话用量」(分叉摘要的那次大多是缓存命中)
     record_usage(config, getattr(full, "usage_metadata", None) if full is not None else None)
-    return message_text(full.content if full is not None else "").strip()
+    if full is None:
+        return SummaryAttempt(text="")
+    metadata = getattr(full, "response_metadata", None) or {}
+    additional = getattr(full, "additional_kwargs", None) or {}
+    return SummaryAttempt(
+        text=message_text(full.content).strip(),
+        finish_reason=str(metadata.get("finish_reason") or ""),
+        reasoning_chars=len(additional.get("reasoning_content") or ""),
+        tool_calls=len(getattr(full, "tool_calls", None) or ()),
+    )
 
 
 def _notes(existing_summary: str, focus: str) -> str:
@@ -323,16 +374,34 @@ def compact_node(state: dict, config: RunnableConfig | None = None) -> dict:
 
     # 前缀还热就走分叉摘要(复用 DeepSeek 的硬盘缓存),否则退回截断渲染
     fork = cache_hit_ratio(messages) >= CACHE_WARM_RATIO
-    new_summary = summarize(
+    attempt = summarize(
         to_summarize, summary, focus, fork=fork, config=config, history_path=prev_history
     )
-    if not new_summary and fork:
-        # 分叉那条路模型有时会去调工具、不写正文:退回截断渲染再要一次
-        new_summary = summarize(
-            to_summarize, summary, focus, fork=False, config=config, history_path=prev_history
+    if attempt.truncated and not attempt.tool_calls:
+        # 输出预算被 length 截断吃光:空正文 = 思考就把预算写完了(实测 Kimi + high 思考),
+        # 有正文 = 摘要写到一半被切断。原样重试一次 —— 放大上限 + 关思考
+        # (见 settings.SUMMARY_RETRY_MAX_TOKENS)。fork 不变:max_tokens / reasoning_effort
+        # 都不进前缀,热缓存照旧命中。重试拿不到正文时保留这次的结果(半截摘要还能用,
+        # 空内容则留给下面的兜底)。
+        retry = summarize(
+            to_summarize, summary, focus, fork=fork, config=config, history_path=prev_history,
+            max_tokens=SUMMARY_RETRY_MAX_TOKENS, disable_thinking=True,
         )
+        if retry.text and not retry.tool_calls:
+            attempt = retry
+    if fork and (attempt.tool_calls or not attempt.text):
+        # 分叉那条路模型有时会去调工具(只写一句开场白就去调 ls、read):退回截断渲染再要一次。
+        # 这条路不绑 tools —— 前缀本来就不指望命中了,绑着只会诱发它再调一次工具
+        # (见 llm.summary_model);同样放大预算 + 关思考,走到这儿多半已经因 length 失败过。
+        attempt = summarize(
+            to_summarize, summary, focus, fork=False, config=config, history_path=prev_history,
+            max_tokens=SUMMARY_RETRY_MAX_TOKENS, disable_thinking=True,
+        )
+    # 调了工具就不是摘要:它写的通常只是一句开场白(实测 Kimi 返回「我先定位项目里的…」+ tool_calls)
+    new_summary = "" if attempt.tool_calls else attempt.text
     if not new_summary:
-        raise RuntimeError("摘要生成失败:模型返回空内容")
+        # 带上诊断:以前只说「模型返回空内容」,分不清是预算被思考吃光还是模型去调工具了
+        raise RuntimeError(f"摘要生成失败:模型返回空内容({attempt.diagnosis()})")
 
     # 被摘要替换掉的原文追加落盘:压缩原本是**彻底丢弃**(界面流水还在,但模型看不到),
     # 有了这个文件,模型想找回被压掉的细节可以用 read/grep 翻。必须在 summarize **之后**写:
