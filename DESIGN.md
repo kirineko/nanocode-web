@@ -1576,6 +1576,23 @@ Key 明确报错。主图与研究子代理共用模型流策略;摘要属于辅
 验证(临时 DATA_DIR/工作区 + 真实文件工具/审批):三种根读写、grep/glob、虚拟回显、
 A/B 会话 artifacts 隔离、越界拒绝、审批一致、普通相对/绝对/~ 路径回归均通过;ty 通过。
 
+## 轻量任务清单(P2)
+
+`agent/tasks.py` + `agent/tools/tasks.py` 提供 `task_write` / `task_clear`:最多 12 项,
+每项 id/content/status/note,状态只有 pending / in_progress / done,最多一个进行中,
+正文与备注各最多 160 字符。只记录当前用户请求的执行状态,不做项目看板、依赖图、
+自动排期或每轮强制更新。
+
+为什么放 checkpoint 而非 messages 表:清单是**当前快照**,不是聊天发言;压缩后仍需
+知道剩余步骤,流水只追加也不能用「更新旧清单消息」伪造当前状态。工具返回结构化
+快照,由 tool_node 原子写入 `state.task_list` 并发 `task_list` 事件;非法整体替换
+保留旧态。已有清单时 llm_call 注入一条固定 id 的内部 SystemMessage(原位替换),
+不写界面流水。详情/轮询 API 与实时事件共用同一快照,SessionTools 以折叠面板只读
+展示,完成或放弃必须 task_clear。
+
+验证(临时 DB + 真实主图/工具节点 + 假模型):创建/更新、一个进行中约束、重复 id
+保留旧态、压缩恢复、提示注入、明确清空、详情与轮询快照均通过;ty/tsc/build 通过。
+
 ## 工具
 
 `graphcode/agent/tools/`:

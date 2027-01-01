@@ -123,6 +123,10 @@ Kimi Code 的 key 在 [Kimi Code 控制台](https://www.kimi.com/code/console) �
 
 输出过长的工具结果会截断显示，完整内容落盘在 `~/.graphcode/artifacts/<会话>/`，结果里会给路径让它自己去读。
 
+### 轻量任务清单
+
+多步骤任务中，模型可用 `task_write` 保存最多 12 项简短清单，阶段验证完成后更新状态，完成或放弃时用 `task_clear` 清空。输入区工具条出现「☷ 清单 完成数/总数」时可展开查看；它是当前会话的 checkpoint 快照，压缩和恢复后仍保留，不会变成额外聊天消息。简单问答不会强制创建清单，也不支持复杂项目看板或依赖调度。
+
 ### 技能（Skills）
 
 按 [Agent Skills](https://agentskills.io) 标准写的目录就是技能：一个目录 + 一份 `SKILL.md`（YAML 头写 `name` / `description`，正文写怎么干这件事）。
