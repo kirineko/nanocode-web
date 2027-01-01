@@ -266,7 +266,7 @@ cd frontend && npm install && npm run dev
 
 ```bash
 uv run ty check graphcode          # Python 静态检查
-cd frontend && npx tsc --noEmit    # 前端只查类型(比 build 快)
+cd frontend && npm run typecheck   # 前端只查类型(tsgo,比 build 快)
 cd frontend && npm run build       # 前端类型检查 + 构建
 ```
 

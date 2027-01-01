@@ -10,9 +10,9 @@
 uv sync                                          # 装 Python 依赖
 uv run uvicorn graphcode.api.app:app --port 8001 # 后端(开发用,带 reload 请加 --reload)
 cd frontend && npm run dev                       # 前端(vite 把 /api 代理到 8001)
-cd frontend && npm run build                     # 前端类型检查(tsc --noEmit)+ 构建
+cd frontend && npm run build                     # 前端类型检查(tsgo --noEmit)+ 构建
 uv run ty check graphcode                        # Python 静态检查(改完必跑)
-cd frontend && npx tsc --noEmit                  # 只查类型,不构建(比 build 快)
+cd frontend && npm run typecheck                 # 只查类型,不构建(tsgo,比 build 快)
 ```
 
 发版走 `./release.sh`,它不进版本库(在 `.git/info/exclude` 里),别手动改它。
@@ -35,7 +35,7 @@ cd frontend && npx tsc --noEmit                  # 只查类型,不构建(比 bu
 仓库**没有测试框架**(零测试),所以验证靠三件套:
 
 1. `uv run ty check graphcode` —— 必须通过;
-2. 前端改动:`cd frontend && npx tsc --noEmit`;
+2. 前端改动:`cd frontend && npm run typecheck`(tsgo,TypeScript 原生编译器);
 3. 用临时脚本驱动真实函数/真实图跑一遍(见下)。
 
 写验证脚本的规矩:
