@@ -15,14 +15,23 @@ concurrency:
 
 jobs:
   python:
-    name: Python(ruff + ty + pytest)
-    runs-on: ubuntu-latest
+    name: Python (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      PYTHONUTF8: "1"
     steps:
       - uses: actions/checkout@v7
       # uv 自己会按 .python-version 装 Python 3.14(硬门槛,见 README),不用额外 setup-python
-      - uses: astral-sh/setup-uv@v10
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
           enable-cache: true
+      # 后端测试不需要前端产物,但 Hatchling 的 force-include 要求目录存在。
+      - run: mkdir -p frontend/dist
+        shell: bash
       # --locked:uv.lock 和 pyproject.toml 不一致时直接失败,别让 CI 偷偷改锁文件
       - run: uv sync --locked
       - run: uv run ruff check
