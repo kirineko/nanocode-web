@@ -186,22 +186,12 @@ def test_store_image_dedupes_by_content(isolated, tmp_path, sid):
     assert len(list(directory.iterdir())) == 1
 
 
-def test_is_complete_for_png_and_gif():
-    assert images.is_complete(images.read_image(_write(tmp_path_png())))
-    gif = gif_bytes(2, 2)
-    assert images.is_complete(images.ImageFile(
-        source=__import__("pathlib").Path("x"), data=gif, suffix="gif", width=2, height=2, digest="d"
-    ))
-
-
-def tmp_path_png():
-    import tempfile
-    from pathlib import Path
-
-    path = Path(tempfile.mkdtemp()) / "p.png"
-    path.write_bytes(png_bytes(2, 2) + b"\x00\x00\x00\x00IEND\xaeB`\x82")
-    return path
-
-
-def _write(path):
-    return path
+def test_is_complete_for_png_and_gif(tmp_path):
+    # 这里只测结束标记。样本没有真实像素,落到临时目录会被运行 pytest 的会话误收为图片。
+    for suffix, data, end in (
+        ("png", png_bytes(2, 2), b"\x00\x00\x00\x00IEND\xaeB`\x82"),
+        ("gif", gif_bytes(2, 2)[:-1], b";"),
+    ):
+        source = tmp_path / f"sample.{suffix}"
+        assert not images.is_complete(images.ImageFile(source, data, suffix, 2, 2, "d"))
+        assert images.is_complete(images.ImageFile(source, data + end, suffix, 2, 2, "d"))
