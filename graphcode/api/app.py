@@ -26,7 +26,9 @@ from graphcode.api import (
     routes_sessions,
     routes_skills,
 )
+from graphcode.api.security import SecurityMiddleware
 from graphcode.common.logging_setup import setup_logging
+from graphcode.settings import VITE_ORIGINS
 
 logger = logging.getLogger(__name__)
 
@@ -63,7 +65,7 @@ def mount_frontend(app: FastAPI, dist_dir: str) -> None:
 
     @app.get("/")
     def index():
-        return FileResponse(os.path.join(dist_dir, "index.html"))
+        return FileResponse(os.path.join(dist_dir, "index.html"), headers={"Referrer-Policy": "strict-origin"})
 
     # 站点图标由 vite 从 frontend/public 复制到 dist 根目录;只挂了 /assets,
     # 这里单独把它暴露出来,否则生产模式下 /favicon.svg 会 404
@@ -137,16 +139,15 @@ class AccessLogMiddleware:
                 logger.warning("请求中断: %s %s %.0fms", method, path, (time.perf_counter() - started) * 1000)
 
 
-app.add_middleware(AccessLogMiddleware)
-
-
-# vite dev server (5173) 等本地前端跨域调试用;生产走同域/代理
+# Starlette 后注册的在外层:先记录耗时,再检查来源与凭据。CORS 单独处理开发预检。
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
+    allow_origins=VITE_ORIGINS,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+app.add_middleware(SecurityMiddleware)
+app.add_middleware(AccessLogMiddleware)
 
 for module in (
     routes_config,

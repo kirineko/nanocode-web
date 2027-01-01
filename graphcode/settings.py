@@ -34,6 +34,11 @@ LOG_BACKUPS = 3
 LOG_DEFAULT_LEVEL = "INFO"  # 文件收 INFO 及以上;终端只收 WARNING 及以上(别盖住回答)
 LOG_LEVEL_ENV = "GRAPHCODE_LOG_LEVEL"  # 设成 debug:终端也带 INFO/DEBUG,排查用
 
+# urlsplit 已去掉 IPv6 方括号。通配监听地址不能代表请求来自本机。
+LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+# 开发页面和 API 端口不同,来源检查与 CORS 必须使用同一份名单。
+VITE_ORIGINS = ("http://localhost:5173", "http://127.0.0.1:5173")
+
 # 工作区与工具输出约束
 DEFAULT_CWD = os.getcwd()  # 默认工作区:进程启动目录;web 端可按会话指定别的目录
 MAX_OUTPUT = 30_000  # 工具输出最大字符数,防止撑爆上下文

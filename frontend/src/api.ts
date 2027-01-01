@@ -1,3 +1,38 @@
+// 空间受限时 sessionStorage 可能不可用,仍应清掉地址栏并保留当前页面的凭据。
+const API_TOKEN_KEY = "graphcode.api.token";
+
+function readApiToken(): string {
+  if (typeof window === "undefined") return "";
+  const url = new URL(window.location.href);
+  const fromUrl = url.searchParams.get("token");
+  if (fromUrl !== null) {
+    url.searchParams.delete("token");
+    window.history.replaceState(window.history.state, "", url.toString());
+  }
+  try {
+    if (fromUrl !== null) sessionStorage.setItem(API_TOKEN_KEY, fromUrl);
+    return fromUrl ?? sessionStorage.getItem(API_TOKEN_KEY) ?? "";
+  } catch {
+    return fromUrl ?? "";
+  }
+}
+
+const apiToken = readApiToken();
+
+/** 限制请求和跳转都在本站,避免会话中的路径把凭据带到其他站点。 */
+async function apiFetch(url: string, init: RequestInit = {}): Promise<Response> {
+  const headers = new Headers(init.headers);
+  if (apiToken) headers.set("X-Graphcode-Token", apiToken);
+  return fetch(url, { ...init, headers, mode: "same-origin" });
+}
+
+/** img 无法设置凭据头,用与历史接口相同的请求方式读取会话图片。 */
+export async function fetchSessionImage(src: string, signal: AbortSignal): Promise<Blob> {
+  const response = await apiFetch(src, { signal, redirect: "error" });
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  return response.blob();
+}
+
 import type {
   ApprovalRule,
   ConfigView,
@@ -108,7 +143,7 @@ async function streamNdjson(
   onEvent: (event: AgentEvent) => void,
   signal?: AbortSignal,
 ): Promise<void> {
-  const res = await fetch(url, {
+  const res = await apiFetch(url, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
@@ -120,7 +155,7 @@ async function streamNdjson(
 
 /** 普通 JSON POST;后端返回 {ok:false,error} 时抛出该错误 */
 async function postJson<T>(url: string, body: unknown): Promise<T> {
-  const res = await fetch(url, {
+  const res = await apiFetch(url, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
@@ -143,7 +178,7 @@ export type QueuedAck = {
 
 /** 普通 JSON GET(非 2xx 抛错) */
 async function getJson<T>(url: string): Promise<T> {
-  const res = await fetch(url);
+  const res = await apiFetch(url);
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return (await res.json()) as T;
 }
@@ -188,7 +223,7 @@ export async function chatStream(
     provider: payload.provider || undefined,
     mode: payload.mode,
   };
-  const res = await fetch("/api/chat", {
+  const res = await apiFetch("/api/chat", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
@@ -262,7 +297,7 @@ export async function fetchSuggestion(
   provider: string,
   signal?: AbortSignal,
 ): Promise<string> {
-  const res = await fetch("/api/suggest", {
+  const res = await apiFetch("/api/suggest", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ session_id: sessionId, draft, provider: provider || undefined }),
@@ -311,7 +346,7 @@ export async function compactStream(
 
 /** 请求后端停止当前运行 */
 export async function stopRun(sessionId: string): Promise<void> {
-  await fetch("/api/stop", {
+  await apiFetch("/api/stop", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ session_id: sessionId }),
@@ -323,7 +358,7 @@ export async function cancelQueuedMessage(
   sessionId: string,
   queuedId: string,
 ): Promise<{ ok: boolean; items: QueuedInput[]; error?: string }> {
-  const res = await fetch("/api/chat/queued/cancel", {
+  const res = await apiFetch("/api/chat/queued/cancel", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ session_id: sessionId, queued_id: queuedId }),
@@ -400,7 +435,7 @@ export async function fetchSessionStatus(
 }
 
 export async function deleteSession(sessionId: string): Promise<void> {
-  await fetch(`/api/sessions/${encodeURIComponent(sessionId)}`, { method: "DELETE" });
+  await apiFetch(`/api/sessions/${encodeURIComponent(sessionId)}`, { method: "DELETE" });
 }
 
 /** 切换会话的工作区(下一轮生效) */
@@ -513,7 +548,7 @@ export async function saveProvider(
 export async function clearProviderKey(
   name: string,
 ): Promise<{ ok: boolean; config?: ConfigView; error?: string }> {
-  const res = await fetch(`/api/config/providers/${encodeURIComponent(name)}/api-key`, {
+  const res = await apiFetch(`/api/config/providers/${encodeURIComponent(name)}/api-key`, {
     method: "DELETE",
   });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -546,7 +581,7 @@ export async function saveSearchProvider(
 export async function clearSearchProviderKey(
   name: string,
 ): Promise<{ ok: boolean; config?: ConfigView; error?: string }> {
-  const res = await fetch(`/api/config/search/${encodeURIComponent(name)}/api-key`, {
+  const res = await apiFetch(`/api/config/search/${encodeURIComponent(name)}/api-key`, {
     method: "DELETE",
   });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -568,7 +603,7 @@ export async function startJob(
   cmd: string,
   name = "",
 ): Promise<{ ok: boolean; job?: JobInfo; error?: string }> {
-  const res = await fetch("/api/jobs", {
+  const res = await apiFetch("/api/jobs", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ session_id: sessionId, cmd, name }),
@@ -578,7 +613,7 @@ export async function startJob(
 }
 
 export async function stopJob(jobId: string): Promise<{ ok: boolean; error?: string }> {
-  const res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/stop`, { method: "POST" });
+  const res = await apiFetch(`/api/jobs/${encodeURIComponent(jobId)}/stop`, { method: "POST" });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return res.json();
 }
@@ -586,13 +621,13 @@ export async function stopJob(jobId: string): Promise<{ ok: boolean; error?: str
 export async function restartJob(
   jobId: string,
 ): Promise<{ ok: boolean; job?: JobInfo; error?: string }> {
-  const res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/restart`, { method: "POST" });
+  const res = await apiFetch(`/api/jobs/${encodeURIComponent(jobId)}/restart`, { method: "POST" });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return res.json();
 }
 
 export async function removeJob(jobId: string): Promise<void> {
-  await fetch(`/api/jobs/${encodeURIComponent(jobId)}`, { method: "DELETE" });
+  await apiFetch(`/api/jobs/${encodeURIComponent(jobId)}`, { method: "DELETE" });
 }
 
 /** 读取 job 最近的输出(抽屉里展开日志时轮询) */

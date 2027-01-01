@@ -154,9 +154,11 @@ def test_http_request_logged_by_middleware(isolated):
 
     from graphcode.api.app import app
 
-    with TestClient(app) as client:
-        assert client.get("/api/definitely-missing").status_code == 404
-        assert client.get("/api/sessions").status_code == 200
+    # Host 用本机地址(api/security.py 拒绝伪造 Host 的请求,TestClient 默认是 testserver)
+    headers = {"host": "127.0.0.1:8001"}
+    with TestClient(app, client=("127.0.0.1", 50000)) as client:
+        assert client.get("/api/definitely-missing", headers=headers).status_code == 404
+        assert client.get("/api/sessions", headers=headers).status_code == 200
     log = read_log(isolated)
     # 404 走 INFO,能看到方法与路径
     assert "GET /api/definitely-missing → 404" in log

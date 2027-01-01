@@ -175,7 +175,7 @@ def session_image(session_id: str, filename: str):
         path, mime = resolve_image(session_id, filename)
     except (ValueError, FileNotFoundError, OSError):
         return JSONResponse(status_code=404, content={"error": "图片不存在"})
-    return FileResponse(path, media_type=mime, headers={"Cache-Control": "private, max-age=31536000, immutable"})
+    return FileResponse(path, media_type=mime, headers={"Cache-Control": "private, max-age=31536000, immutable", "Vary": "X-Graphcode-Token"})
 
 
 @router.get("/api/sessions/{session_id}/history")

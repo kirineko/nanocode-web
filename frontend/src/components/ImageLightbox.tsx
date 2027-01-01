@@ -1,7 +1,8 @@
 /** 本轮图片的画廊,以及它和用户附图共用的灯箱。历史只保存图片引用,不保存图片字节。 */
 
 import { createContext, useContext, useEffect, useRef, useState } from "react";
-import type { PointerEvent as ReactPointerEvent, ReactNode } from "react";
+import { fetchSessionImage } from "../api";
+import type { ComponentProps, PointerEvent as ReactPointerEvent, ReactNode } from "react";
 import type { TranscriptImage } from "../types";
 import { Modal } from "./Modal";
 
@@ -47,6 +48,57 @@ export function UserImage({ url }: { url: string }) {
   );
 }
 
+/** 缩略图进入视口才加载,避免翻历史时同时下载几十张大图。用户上传的 data URL 原样显示。 */
+function SessionImage({
+  src, ref, onFailure, ...props
+}: Omit<ComponentProps<"img">, "ref" | "src"> & {
+  src: string;
+  ref?: React.RefObject<HTMLImageElement | null>;
+  onFailure: () => void;
+}) {
+  const localRef = useRef<HTMLImageElement>(null);
+  const element = ref ?? localRef;
+  const failure = useRef(onFailure);
+  useEffect(() => { failure.current = onFailure; }, [onFailure]);
+  const [objectUrl, setObjectUrl] = useState<string>();
+  const sessionImage = src.startsWith("/api/sessions/");
+  const lazy = props.loading === "lazy";
+
+  useEffect(() => {
+    if (!sessionImage || !element.current) return;
+    const controller = new AbortController();
+    let url: string | undefined;
+    const load = async () => {
+      try {
+        const blob = await fetchSessionImage(src, controller.signal);
+        if (controller.signal.aborted) return;
+        url = URL.createObjectURL(blob);
+        setObjectUrl(url);
+      } catch {
+        if (!controller.signal.aborted) failure.current();
+      }
+    };
+    let observer: IntersectionObserver | undefined;
+    if (lazy && typeof IntersectionObserver !== "undefined") {
+      observer = new IntersectionObserver(([entry]) => {
+        if (!entry.isIntersecting || controller.signal.aborted) return;
+        observer?.disconnect();
+        void load();
+      });
+      observer.observe(element.current);
+    } else {
+      void load();
+    }
+    return () => {
+      observer?.disconnect();
+      controller.abort();
+      if (url) URL.revokeObjectURL(url);
+    };
+  }, [src, element, sessionImage, lazy]);
+
+  return <img {...props} ref={element} src={sessionImage ? objectUrl : src} onError={onFailure} />;
+}
+
 export function ImageGallery({ images, skipped }: { images: TranscriptImage[]; skipped: number }) {
   const openViewer = useContext(LightboxContext);
   const [failed, setFailed] = useState<Set<string>>(new Set());
@@ -67,11 +119,11 @@ export function ImageGallery({ images, skipped }: { images: TranscriptImage[]; s
               {failed.has(image.id) ? (
                 <span>图片不可用</span>
               ) : (
-                <img
+                <SessionImage
                   src={image.src}
                   alt={title}
                   loading="lazy"
-                  onError={() => setFailed((current) => new Set(current).add(image.id))}
+                  onFailure={() => setFailed((current) => new Set(current).add(image.id))}
                 />
               )}
             </button>
@@ -201,12 +253,13 @@ function ImageLightbox({
         {failed ? (
           <div className="image-lightbox-error" role="status">图片文件已不可用，请重新生成或检查会话产物。</div>
         ) : (
-          <img
+          <SessionImage
+            key={image.src}
             ref={imageRef}
             src={image.src}
             alt={title}
             draggable={false}
-            onError={() => setFailed(true)}
+            onFailure={() => setFailed(true)}
             style={{ transform: `translate(${offset.x}px, ${offset.y}px) scale(${zoom})` }}
           />
         )}

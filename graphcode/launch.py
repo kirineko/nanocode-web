@@ -12,6 +12,7 @@ import sys
 import threading
 import time
 import webbrowser
+from urllib.parse import urlencode
 
 import uvicorn
 
@@ -36,6 +37,7 @@ def bind_socket(host: str, port: int) -> socket.socket:
 
 
 def open_browser_when_ready(server: uvicorn.Server, url: str, timeout: float = 20.0):
+    # url 里带的 token(query)也要保留:它是本进程的门票,前端读一次后从地址栏清掉
     """等 uvicorn 真正起来之后再开浏览器,免得浏览器先打开看到「无法连接」。"""
 
     def run() -> None:
@@ -71,6 +73,7 @@ def serve(host: str = DEFAULT_HOST, port: int = 0, open_browser: bool = True) ->
     """启动 Web 服务;port=0 表示随机空闲端口。返回进程退出码。"""
     from graphcode import config
     from graphcode.api.app import DIST_DIR, app
+    from graphcode.api.security import current_token
     from graphcode.common.logging_setup import setup_logging
 
     log_path = setup_logging()
@@ -78,7 +81,9 @@ def serve(host: str = DEFAULT_HOST, port: int = 0, open_browser: bool = True) ->
     actual_port = int(sock.getsockname()[1])
     # 监听 0.0.0.0 时浏览器要访问 127.0.0.1(0.0.0.0 不是可访问的地址)
     browse_host = "127.0.0.1" if host in ("0.0.0.0", "::", "") else host
-    url = f"http://{browse_host}:{actual_port}"
+    # 自定义 token 可能带 +、& 等保留字符,必须按查询参数编码。
+    address = f"[{browse_host}]" if ":" in browse_host else browse_host
+    entry_url = f"http://{address}:{actual_port}/?{urlencode({'token': current_token()})}"
 
     # 只打印自己的两行信息:uvicorn 的访问日志会刷屏,降到 warning
     # timeout_graceful_shutdown 是兜底:万一还有别的连接关不掉,最多等 3 秒就退
@@ -88,7 +93,7 @@ def serve(host: str = DEFAULT_HOST, port: int = 0, open_browser: bool = True) ->
     server = GraphcodeServer(uv_config)
     active = config.active_provider()
     print(f"graphcode | {active.label} / {config.model_name()}")
-    print(f"➜  {url}" + (f"  (监听 {host}:{actual_port})" if browse_host != host else ""))
+    print(f"➜  {entry_url}" + (f"  (监听 {host}:{actual_port})" if browse_host != host else ""))
     print(f"   数据目录 {config.DATA_DIR}  ·  Ctrl+C 停止")
     if log_path:
         print(f"   日志     {log_path}  (GRAPHCODE_LOG_LEVEL=debug 看细节)")
@@ -97,7 +102,7 @@ def serve(host: str = DEFAULT_HOST, port: int = 0, open_browser: bool = True) ->
     sys.stdout.flush()
 
     if open_browser and not os.environ.get(NO_BROWSER_ENV):
-        open_browser_when_ready(server, url)
+        open_browser_when_ready(server, entry_url)
     try:
         server.run(sockets=[sock])
     finally:

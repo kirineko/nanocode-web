@@ -297,10 +297,12 @@ def test_switch_mode_between_turns(monkeypatch, isolated):
         text_chunks("完成"),
     ])
     monkeypatch.setattr(llm, "chat_model", lambda: model)
-    client = TestClient(app)
+    client = TestClient(app, client=("127.0.0.1", 50000))
+    # Host 用本机地址(api/security.py 拒绝伪造 Host;TestClient 默认是 testserver)
+    local = {"host": "127.0.0.1:8001"}
 
     def chat(**kwargs):
-        response = client.post("/api/chat", json={
+        response = client.post("/api/chat", headers=local, json={
             "message": "写文件", "workspace": str(ws), "auto_title": False,
             "approval_required": False, **kwargs,
         })
@@ -311,13 +313,13 @@ def test_switch_mode_between_turns(monkeypatch, isolated):
     sid = chat(code_mode=False)
     assert (ws / "first").exists()
     assert "write" in bindings[0] and "code_mode" not in bindings[0]
-    client.post("/api/code-mode", json={"session_id": sid, "enabled": True}).raise_for_status()
+    client.post("/api/code-mode", headers=local, json={"session_id": sid, "enabled": True}).raise_for_status()
     chat(session_id=sid)
     assert "code_mode" in bindings[2] and "write" not in bindings[2]
     assert "code_mode" in model.prompts[2][0].content
     assert not (ws / "stale").exists()
     assert (ws / "second").exists()
-    client.post("/api/code-mode", json={"session_id": sid, "enabled": False}).raise_for_status()
+    client.post("/api/code-mode", headers=local, json={"session_id": sid, "enabled": False}).raise_for_status()
     chat(session_id=sid)
     assert "write" in bindings[5] and "code_mode" not in bindings[5]
     assert not (ws / "stale_script").exists()
