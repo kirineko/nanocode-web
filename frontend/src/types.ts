@@ -176,6 +176,8 @@ export type SearchProviderView = {
 export type ConfigView = {
   /** 全局默认的模型服务名(新会话照它建;每个会话可以单独绑别家) */
   provider: string;
+  /** 显式配置的临时故障备用服务;不改写会话永久 provider */
+  fallback: { enabled: boolean; provider: string };
   providers: ProviderView[];
   /** 搜索服务(目前只有 DeepSeek 一家) */
   search: { providers: SearchProviderView[] };

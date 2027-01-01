@@ -5,6 +5,7 @@ CLI 不设置就走默认值。这样同一个进程能同时跑多个会话而�
 """
 
 import contextvars
+import queue
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -26,6 +27,24 @@ def reset_session_id(token) -> None:
 
 def current_session_id() -> str:
     return _session_id.get()
+
+
+# 运行时提示事件(fallback / 后台任务通知):沿用本会话的 NDJSON 队列,不另建连接。
+_events: contextvars.ContextVar[queue.Queue | None] = contextvars.ContextVar("graphcode_events", default=None)
+
+
+def set_event_queue(events: queue.Queue | None):
+    return _events.set(events)
+
+
+def reset_event_queue(token) -> None:
+    _events.reset(token)
+
+
+def publish_runtime(event: dict) -> None:
+    events = _events.get()
+    if events is not None:
+        events.put(event)
 
 
 # 停止信号:工具执行期间轮询它,从而实现真正的取消;CLI 不设置(始终为 None)

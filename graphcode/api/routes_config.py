@@ -14,6 +14,7 @@ from fastapi import APIRouter
 
 from graphcode import config
 from graphcode.api.schemas import (
+    FallbackRequest,
     ProviderPatchRequest,
     ProviderRequest,
     SearchPatchRequest,
@@ -89,6 +90,10 @@ def config_view() -> dict:
     return {
         # 全局默认的模型服务(新会话照它建;每个会话可以在输入区单独绑别家)
         "provider": active.name,
+        "fallback": {
+            "enabled": bool(config._load().get("fallback_enabled")),
+            "provider": str(config._load().get("fallback_provider") or ""),
+        },
         "providers": [provider_view(provider) for provider in MODEL_PROVIDERS.values()],
         "search": {
             "providers": [
@@ -134,6 +139,16 @@ def set_active_provider(req: ProviderRequest):
     if req.provider not in MODEL_PROVIDERS:
         return _unknown(req.provider)
     config.set_active(req.provider)
+    return {"ok": True, "config": config_view()}
+
+
+@router.post("/api/config/fallback")
+def set_fallback(req: FallbackRequest):
+    """设置临时故障备用服务;必须是用户明确选择的已知 provider。"""
+    try:
+        config.set_fallback(req.provider.strip(), req.enabled)
+    except ValueError as err:
+        return {"ok": False, "error": str(err)}
     return {"ok": True, "config": config_view()}
 
 

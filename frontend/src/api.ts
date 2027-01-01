@@ -18,6 +18,15 @@ import type {
 /** 后端流式事件(NDJSON,每行一个);与 graphcode/api/__init__.py 的协议对应 */
 export type AgentEvent =
   | { type: "meta"; session_id: string; provider?: string; model: string; cwd: string }
+  | {
+      type: "provider_fallback";
+      from_provider: string;
+      to_provider: string;
+      from_label: string;
+      to_label: string;
+      to_model: string;
+      reason: string;
+    }
   | { type: "token"; content: string }
   /** 思考模式下模型输出的思维链增量 */
   | { type: "reasoning"; content: string }
@@ -431,6 +440,17 @@ export async function setActiveProvider(
   provider: string,
 ): Promise<{ ok: boolean; config?: ConfigView; error?: string }> {
   return postJson<{ ok: boolean; config?: ConfigView }>("/api/config/active", { provider });
+}
+
+/** 显式设置临时故障备用服务 */
+export async function saveFallback(
+  provider: string,
+  enabled: boolean,
+): Promise<{ ok: boolean; config?: ConfigView }> {
+  return postJson<{ ok: boolean; config?: ConfigView }>("/api/config/fallback", {
+    provider,
+    enabled,
+  });
 }
 
 /** 保存某个模型服务的设置(只传要改的字段;api_key 传空串 = 清除保存值) */

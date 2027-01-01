@@ -23,6 +23,7 @@ from graphcode.common.runtime import (
     is_cancelled,
     should_abandon,
     workspace,
+    publish_runtime,
 )
 from graphcode.settings import (
     AUX_REASONING_EFFORT,
@@ -102,6 +103,59 @@ def model_for_effort(effort: str):
     if effort in REASONING_EFFORTS and effort != DEFAULT_REASONING_EFFORT:
         return bound.bind(reasoning_effort=effort)
     return bound
+
+
+def stream_model_with_fallback(model_factory):
+    """首选流耗尽临时重试后,显式配置的备用 provider 才接管。
+
+    切换只在本轮流的 ContextVar 中生效,不改会话永久 provider。因为每轮重新调用
+    model_for_effort,下一次模型调用会回到用户选择的首选;界面 event 明确告知本次切换。
+    """
+    from graphcode.agent.retry import stream_with_retry
+
+    primary = config._name(None)
+    fallback = config.fallback_name()
+    if not fallback:
+        return stream_with_retry(model_factory)
+
+    def fallback_stream():
+        emitted = False
+        try:
+            for chunk in stream_with_retry(model_factory):
+                emitted = True
+                yield chunk
+            return
+        except Exception as primary_error:
+            from graphcode.agent.retry import retryable_error
+            from graphcode.common.runtime import is_cancelled
+
+            # 已经交给前端的 token/tool_call 不能换一家再生成一遍。
+            if emitted or is_cancelled() or not retryable_error(primary_error):
+                raise
+            if not config.api_key(fallback):
+                raise RuntimeError(
+                    f"{config.get_model(primary).label}临时不可用,"
+                    f"备用服务{config.get_model(fallback).label}未配置 API Key,未切换模型"
+                ) from primary_error
+
+            # Python 会在 except 块结束时删除异常变量,切换信息必须在块内构造。
+            switch_event = {
+                "type": "provider_fallback",
+                "from_provider": primary,
+                "to_provider": fallback,
+                "from_label": config.get_model(primary).label,
+                "to_label": config.get_model(fallback).label,
+                "to_model": config.model_name(fallback),
+                "reason": f"{type(primary_error).__name__}: {primary_error}",
+            }
+            publish_runtime(switch_event)
+            token = config.runtime.set_provider(fallback)
+        try:
+            yield from stream_with_retry(model_factory)
+        finally:
+            config.runtime.reset_provider(token)
+
+    return fallback_stream()
 
 
 def summary_model():
@@ -216,9 +270,9 @@ def llm_call(state: dict, config: RunnableConfig | None = None):
     # 自己消费流式 chunk:每个 chunk 之间检查停止信号,用户暂停时立即关闭流并 interrupt,
     # 不会继续跑完整个模型输出;累积出的消息保留流式 chunk 的 id,避免重复发送 token。
     # 思考强度按本次运行设置取(默认不传 reasoning_effort,即 DeepSeek 的默认 high)。
-    from graphcode.agent.retry import stream_with_retry
-
-    stream = stream_with_retry(lambda: model_for_effort(current_reasoning_effort()).stream(prompt))
+    stream = stream_model_with_fallback(
+        lambda: model_for_effort(current_reasoning_effort()).stream(prompt)
+    )
     full: Any = None
     try:
         for chunk in stream:

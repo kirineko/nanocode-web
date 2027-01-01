@@ -87,6 +87,13 @@ export function createEventHandler(store: ChatStore, slice: ChatSlice, parts: Pa
         // 后端建库发生在请求开始时,这里刷新一次让新会话立刻出现在侧栏
         void store.refreshSessions();
         break;
+      case "provider_fallback": {
+        const text = `⚠ 已从「${event.from_label}」切换到备用服务「${event.to_label}」（${event.to_model}）。`;
+        parts.push({ kind: "text", text });
+        commit();
+        slice.setBanner(text);
+        break;
+      }
       case "token":
         queueToken("text", event.content);
         break;

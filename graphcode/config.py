@@ -70,6 +70,8 @@ def _normalize(raw: object) -> dict:
     if not isinstance(raw, dict):
         return {
             "provider": DEFAULT_MODEL_PROVIDER,
+            "fallback_provider": "",
+            "fallback_enabled": False,
             "providers": {},
             "search": {"providers": {}},
         }
@@ -100,8 +102,13 @@ def _normalize(raw: object) -> dict:
     active = str(raw.get("provider") or DEFAULT_MODEL_PROVIDER)
     if active not in MODEL_PROVIDERS:
         active = DEFAULT_MODEL_PROVIDER
+    fallback = str(raw.get("fallback_provider") or "")
+    if fallback not in MODEL_PROVIDERS or fallback == active:
+        fallback = ""
     return {
         "provider": active,
+        "fallback_provider": fallback,
+        "fallback_enabled": raw.get("fallback_enabled") is True and bool(fallback),
         "providers": providers,
         "search": _normalize_search(raw.get("search")),
     }
@@ -182,6 +189,28 @@ def active_provider() -> Provider:
 def current_provider() -> Provider:
     """当前生效的那家:会话绑定的(worker 设的 ContextVar) > 全局默认。"""
     return get_model(_name(None))
+
+
+def fallback_name() -> str:
+    """用户显式选定的备用 provider;未启用、与当前相同则返回空串。"""
+    data = _load()
+    fallback = str(data.get("fallback_provider") or "")
+    if not data.get("fallback_enabled") or fallback == _name(None):
+        return ""
+    return fallback if fallback in MODEL_PROVIDERS else ""
+
+
+def set_fallback(name: str = "", enabled: bool = False) -> None:
+    """显式配置临时故障备用 provider;不改全局默认,也不改会话永久绑定。"""
+    if name and name not in MODEL_PROVIDERS:
+        raise ValueError(f"未知的备用模型服务:{name}")
+    if enabled and not name:
+        raise ValueError("启用备用服务前请先选择一家模型服务")
+    with _lock:
+        data = _load()
+        data["fallback_provider"] = name
+        data["fallback_enabled"] = enabled
+        _save(data)
 
 
 def set_active(name: str) -> None:

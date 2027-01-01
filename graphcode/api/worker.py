@@ -29,6 +29,7 @@ from graphcode.api.snapshot import (
 from graphcode.common.runtime import (
     reset_approval_switch,
     reset_forced_approval,
+    reset_event_queue,
     reset_provider,
     reset_abandon_box,
     reset_reasoning_effort,
@@ -38,6 +39,7 @@ from graphcode.common.runtime import (
     set_abandon_box,
     set_approval_switch,
     set_forced_approval,
+    set_event_queue,
     set_provider,
     set_reasoning_effort,
     set_session_id,
@@ -350,6 +352,7 @@ def agent_worker(
     # 所有工具调用都要审批,用户明明关着开关也逃不掉。
     tokens = [
         set_session_id(session.session_id),
+        set_event_queue(events),
         set_stop_event(session.stop_signal.event),
         set_approval_switch(session.approval_switch),
         set_forced_approval(pending_approval(session.session_id)),
@@ -411,6 +414,7 @@ def agent_worker(
             storage.prune_checkpoints(session.session_id)
         except Exception:
             pass  # 清理只是省空间,不能因此把后面的收尾(尤其是 done 事件)一起带走
+        reset_event_queue(tokens[1])
         reset_session_id(tokens[-1])
         reset_stop_event(tokens[0])
         reset_approval_switch(tokens[1])

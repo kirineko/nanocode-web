@@ -110,6 +110,13 @@ class SessionProviderRequest(BaseModel):
     provider: str = Field(min_length=1, max_length=40)
 
 
+class FallbackRequest(BaseModel):
+    """显式配置临时故障备用服务;空 provider 只能与 enabled=False 一起用。"""
+
+    provider: str = Field(default="", max_length=40)
+    enabled: bool = False
+
+
 class ProviderPatchRequest(BaseModel):
     """保存某个 provider 的字段:给的才改(api_key 空串 = 清除保存值)。
 

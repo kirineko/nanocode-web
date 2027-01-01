@@ -33,6 +33,7 @@ import {
   clearProviderKey,
   clearSearchProviderKey,
   fetchProviderModels,
+  saveFallback,
   saveProvider,
   saveSearchProvider,
   setActiveProvider,
@@ -82,6 +83,9 @@ export function ConfigModal(props: Props) {
   }));
   const modelProviders = config?.providers ?? [];
   const searchProviders = config?.search.providers ?? [];
+  const [fallbackEnabled, setFallbackEnabled] = useState(config?.fallback.enabled ?? false);
+  const [fallbackProvider, setFallbackProvider] = useState(config?.fallback.provider ?? "");
+  const [fallbackNotice, setFallbackNotice] = useState<Notice | null>(null);
   const selectedModel =
     section.kind === "model"
       ? (modelProviders.find((item) => item.name === section.name) ??
@@ -190,6 +194,55 @@ export function ConfigModal(props: Props) {
           </nav>
 
           <div className="config-pane">
+            <section className="fallback-settings" aria-label="备用模型服务">
+              <label className="config-check">
+                <input
+                  type="checkbox"
+                  checked={fallbackEnabled}
+                  onChange={(e) => {
+                    setFallbackEnabled(e.target.checked);
+                    setFallbackNotice(null);
+                  }}
+                />
+                <span>临时故障时切换到备用服务</span>
+              </label>
+              <select
+                aria-label="备用模型服务"
+                value={fallbackProvider}
+                disabled={!fallbackEnabled}
+                onChange={(e) => {
+                  setFallbackProvider(e.target.value);
+                  setFallbackNotice(null);
+                }}
+              >
+                <option value="">请选择备用服务</option>
+                {modelProviders.map((item) => (
+                  <option key={item.name} value={item.name}>
+                    {item.label} · {item.model}
+                  </option>
+                ))}
+              </select>
+              <button
+                className="btn"
+                disabled={fallbackEnabled && !fallbackProvider}
+                onClick={async () => {
+                  try {
+                    const result = await saveFallback(fallbackProvider, fallbackEnabled);
+                    if (result.config) onChange(result.config);
+                    setFallbackNotice({
+                      kind: "ok",
+                      text: fallbackEnabled ? "备用服务已保存；切换时会明确提示" : "备用服务已关闭",
+                    });
+                  } catch (err) {
+                    setFallbackNotice({ kind: "err", text: (err as Error).message });
+                  }
+                }}
+              >
+                保存备用服务
+              </button>
+              <span className="field-note">仅在重试耗尽且尚未输出时生效，不修改会话默认模型。</span>
+              {fallbackNotice && <ConfigNotice notice={fallbackNotice} />}
+            </section>
             {selectedModel && (
               <>
                 {/* 右栏抬头:哪一家 + 一句话说明(左栏只有名字,放不下这句) */}
