@@ -331,6 +331,10 @@ def build_system_prompt(summary: str = "", history_path: str = "") -> str:
     prompt = (
         "You are a coding agent. You help the user read, write and refactor code.\n"
         f"Working directory: {workspace()}\n"
+        "Stable virtual roots: /workspace (session files), /artifacts (this session's tool\n"
+        "outputs and compacted history), /memories (persistent user notes). They work with\n"
+        "file tools and retain normal approval rules. Only write durable, user-approved facts\n"
+        "under /memories, never secrets or transient tasks.\n"
         "Prefer ls/read/grep/glob to understand code before editing.\n"
         "Use edit for precise changes; verify with bash (e.g. run tests) when useful.\n"
     )

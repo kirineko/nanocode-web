@@ -23,7 +23,7 @@ from typing import Literal
 from langchain.tools import tool
 from wcmatch import glob as wcglob
 
-from graphcode.common.paths import target_path
+from graphcode.common.paths import display_path, target_path
 from graphcode.common.runtime import is_cancelled, workspace
 from graphcode.common.text import rel_path, should_ignore, truncate_output
 from graphcode.settings import (
@@ -220,7 +220,7 @@ def grep(
     for file in files:
         if is_cancelled():
             return CANCELLED_TOOL_RESULT
-        shown = rel_path(file, cwd)
+        shown = display_path(file, cwd)
         try:
             text = file.read_text(encoding="utf-8", errors="replace")
         except Exception:
@@ -292,6 +292,14 @@ def glob(pattern: str, path: str = ".") -> str:
     raw = pattern.strip()
     if not raw:
         return "error: empty pattern"
+    # /memories/*.md 这类虚拟绝对 pattern:先路由到根,再把模式变为根内相对 pattern。
+    for prefix in ("/workspace", "/artifacts", "/memories"):
+        if raw == prefix or raw.startswith(prefix + "/"):
+            root = target_path(prefix)
+            raw = raw[len(prefix) :].lstrip("/")
+            break
+    if not root.is_dir():
+        return f"error: directory not found: {path}"
     if "/" not in raw:
         raw = f"**/{raw}"  # 不含 / 的模式:任意深度
 
@@ -310,7 +318,7 @@ def glob(pattern: str, path: str = ".") -> str:
     matches.sort(key=lambda f: f.stat().st_mtime, reverse=True)
     extra = len(matches) - GLOB_MAX_RESULTS
     shown = matches[:GLOB_MAX_RESULTS]
-    out = "\n".join(rel_path(f, cwd) for f in shown)
+    out = "\n".join(display_path(f, cwd) for f in shown)
     if extra > 0:
         out += f"\n... [{extra} more files; narrow the pattern or path]"
     return truncate_output(out, "glob")

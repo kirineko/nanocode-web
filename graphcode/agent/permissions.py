@@ -25,6 +25,7 @@ import tempfile
 from pathlib import Path
 from typing import Any, Mapping
 
+from graphcode import config
 from graphcode.common import artifacts
 from graphcode.common.paths import target_path
 from graphcode.common.runtime import forced_approval, is_approval_required, workspace
@@ -42,6 +43,7 @@ def allowed_roots() -> list[Path]:
         "/tmp",  # 模型最爱往这儿写临时脚本(实测 macOS 上是 /private/tmp)
         _tempdir(),
         artifacts.ARTIFACT_DIR,  # 本应用自己的输出落盘目录
+        config.DATA_DIR + "/memories",  # /memories 是显式持久化根,不是任意 ~/.graphcode 文件
         *PATH_GUARD_EXTRA_ROOTS,
     ]
     roots: list[Path] = []

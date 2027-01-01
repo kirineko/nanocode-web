@@ -11,10 +11,58 @@
 
 from pathlib import Path
 
-from graphcode.common.runtime import workspace
+from graphcode import config
+from graphcode.common.artifacts import session_dir
+from graphcode.common.runtime import current_session_id, workspace
+
+
+VIRTUAL_ROOTS = ("/workspace", "/artifacts", "/memories")
+
+
+def _virtual_target(path: str) -> Path | None:
+    """把稳定虚拟路径映射到当前会话真实目录;拒绝 `..` 跨出虚拟根。
+
+    借鉴 DeepAgents CompositeBackend 的「按前缀路由」,但后端仍是本地文件系统。
+    /artifacts 必须绑定当前会话,不能把 A 会话的输出默认为 B 会话可见。
+    """
+    for prefix in VIRTUAL_ROOTS:
+        if path != prefix and not path.startswith(prefix + "/"):
+            continue
+        relative = path[len(prefix) :].lstrip("/")
+        parts = Path(relative).parts
+        if any(part in ("..", "~") for part in parts):
+            raise ValueError(f"虚拟路径不能越出 {prefix}: {path}")
+        if prefix == "/workspace":
+            root = Path(workspace())
+        elif prefix == "/artifacts":
+            root = Path(session_dir(current_session_id()))
+        else:
+            root = Path(config.DATA_DIR) / "memories"
+        return root / relative
+    return None
+
+
+def display_path(path: Path, workspace_path: str | None = None) -> str:
+    """真实路径 → 稳定虚拟路径;普通工作区文件仍保持相对路径。
+
+    仅用于文件工具的列表/搜索输出,避免模型看见真实 artifacts 路径后下次绕过虚拟根。
+    """
+    resolved = Path(path).resolve()
+    for prefix in VIRTUAL_ROOTS:
+        root = _virtual_target(prefix)
+        assert root is not None
+        if resolved.is_relative_to(root.resolve()):
+            relative = resolved.relative_to(root.resolve()).as_posix()
+            return prefix + (f"/{relative}" if relative != "." else "")
+    from graphcode.common.text import rel_path
+
+    return rel_path(resolved, workspace_path or workspace())
 
 
 def target_path(path: str) -> Path:
     """工具参数 `path` → 本地路径(未 resolve:`..` 与符号链接还留着,真实路径用 .resolve())。"""
+    virtual = _virtual_target(path)
+    if virtual is not None:
+        return virtual
     raw = Path(path).expanduser()
     return raw if raw.is_absolute() else Path(workspace(), raw)

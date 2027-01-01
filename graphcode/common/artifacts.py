@@ -27,8 +27,9 @@ _SAFE_LABEL = re.compile(r"[^A-Za-z0-9_-]+")
 
 def session_dir(session_id: str) -> str:
     """本次会话的输出目录;会话 id 为空时用 cli 目录。"""
+    # DATA_DIR 可能在测试/嵌入运行时被替换,不能锁死导入时的 ARTIFACT_DIR。
     name = _SAFE_LABEL.sub("_", session_id or "cli")[:64] or "cli"
-    return os.path.join(ARTIFACT_DIR, name)
+    return os.path.join(config.DATA_DIR, "artifacts", name)
 
 
 def save(text: str, label: str, session_id: str) -> str:
