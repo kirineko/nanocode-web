@@ -106,16 +106,19 @@ def tool_node(state: dict, config: RunnableConfig | None = None):
     # 所以审查开关有待审批时不许关(api/routes_sessions.py)、也不能改工作区(判定依赖它)。
     gate = approval_request(name, tool_call["args"], str(tool_call.get("id") or ""))
     if gate is not None:
-        decision = interrupt(
-            {
-                "reason": "approval",
-                "node": "tool_node",
-                "tool_call_id": tool_call["id"],
-                "name": name,
-                "args": tool_call["args"],
-                **gate,
-            }
-        )
+        request = {
+            "reason": "approval",
+            "node": "tool_node",
+            "tool_call_id": tool_call["id"],
+            "name": name,
+            "args": tool_call["args"],
+            **gate,
+        }
+        decision = interrupt(request)
+        # 先按过停止时,这次重跑不再经过入口的停止 interrupt,续跑带的 "continue" 会落到
+        # 这里。它不是审批结论,要重新询问,否则会被当成拒绝。
+        while decision == "continue":
+            decision = interrupt(request)
         if decision == "interrupt":
             # 等审批期间用户插队了新消息:这次工具调用作废(补一条「已取消」结果),
             # 接着进 llm_call 由它把插队消息并进历史、回答用户的新问题。
