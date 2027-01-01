@@ -66,6 +66,9 @@ def chat_model(max_tokens: int | None = None, timeout: float | None = None):
                 # 这里是 openai SDK 的 default_headers:不传的话它会发 `OpenAI/Python 3.x`
                 # —— 不是我们的身份,有些网关/WAF 会按 UA 拦(而且日志里认不出谁在调)。
                 "default_headers": {"User-Agent": USER_AGENT},
+                # 流式默认未必带 usage:Kimi / 本地 omlx 实测没有它就没有
+                # cache_read,缓存灯永远不亮。客户端级设置不会被 bind_tools 覆盖。
+                "stream_usage": True,
             }
             if max_tokens is not None:
                 kwargs["max_tokens"] = max_tokens
