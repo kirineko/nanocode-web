@@ -993,6 +993,51 @@ by tool messages`);第三类是 2027-01 补的「空正文 assistant 消息」,�
    选占位而不是丢弃:空 content 本身非法;保留这条 turn 才看得出「模型这轮什么都没说」,
    也保住 user/assistant 交替。
 
+### DeepSeek thinking 模式要求回传 `reasoning_content`
+
+真实故障(2027-01):会话「LangChain 调研」的 Kimi 额度用完(429),在输入区切到 DeepSeek 后
+点「继续运行」,一直报 400
+`The \`reasoning_content\` in the thinking mode must be passed back to the API.`
+—— 换模型也走不下去。
+
+**规则(用 openai SDK 直连 api.deepseek.com 逐条实测)**:
+
+| 情形 | 结果 |
+|---|---|
+| 最后一个 user 消息**之后**的 assistant(带 `tool_calls`) 缺 `reasoning_content` | **400** |
+| 当前 turn 里第一条带 tool_calls 的缺 rc、第二条有 | 400(每一条都要) |
+| 上一轮(最后一个 user 之前)的 assistant 缺 rc | 200(不受影响) |
+| 当前 turn 里有 rc,但值为空串 / 占位文本 | 200(只要求字段存在) |
+| 列表里没有 user 消息(压缩后的保留段常这样) | 全部 assistant 都要带 rc |
+| 当前 turn 只有纯文本 assistant(无 tool_calls) | 200(不要求) |
+| `reasoning_effort=none` 或整段前补一条 user 消息 | 200(thinking 才要) |
+
+为什么我们一直踩:**思考内容在写 checkpoint 前就被剥掉了**(`storage.strip_reasoning_content`,
+为了省空间,见上),而且 langchain 的 `_convert_message_to_dict` 根本不看
+`additional_kwargs["reasoning_content"]` —— 实测即使消息上带着它,payload 里也没有。
+于是「当前 turn 以工具结果收尾」时(停止后继续运行、插队续跑、换模型接着跑都会这样),
+发出去的请求里那条 assistant 永远缺 rc → 400。DeepSeek 自己的会话也一样会撞(只是
+平时一轮跑完不中断,就没暴露)。
+
+**修复两处**:
+
+1. **回传**:`agent/llm.py: _ReasoningEchoChat`(ChatDeepSeek 子类,重写
+   `_get_request_payload`)—— 发请求前把「最后一个 user 之后、带 tool_calls 的 assistant」
+   的 `reasoning_content` 补回 payload:有真 rc 发真的,没有发
+   `settings.REASONING_PLACEHOLDER` 占位。用 `graphcode_provider` 记住是哪家,**只对
+   deepseek 生效**(Kimi / 本地 omlx 的 OpenAI 兼容接口不认识这个字段,别乱加)。
+   `chat_model()` 因此对 deepseek 不再走 `init_chat_model`(返回的实例没法换方法)。
+2. **保留**:`storage.strip_reasoning_content` 改成「当前 turn(最后一个 user 消息之后)的
+   思考内容不剥」—— 这样回传的是真实思考,而不是占位。下一轮用户消息进来后它们变成
+   「上一轮」,下次写 checkpoint 照旧剥掉,所以只多占一个 turn(几十条 × 几 KB),不是
+   原来那种整段历史 14MB 的浪费。压缩后的保留段若没有 user 消息,仍全剥、靠占位兜底。
+
+实测验证:用该会话真实 checkpoint 的 489 条消息(19.6 万 token,带 system + tools)发
+DeepSeek,修之前 400、修之后 200;另测 Kimi / local 的 payload 里没有被加这个字段。
+
+不用改代码的两条临时绕过(当时告诉用户的):把「思考」切到**关**(`none` 不要求回传),
+或者在输入框直接**发一条消息**(新 user 把旧 turn 封口,旧 turn 的 assistant 不再受约束)。
+
 ### 工具输出落盘与「旧结果替身」
 
 `MAX_OUTPUT`(30K 字符)原来是把中段**永久丢弃**:模型想看被丢掉的那段只能重跑命令(有副作用
