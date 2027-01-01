@@ -20,6 +20,10 @@
 
 ## 安装
 
+支持 Windows x64、macOS 和 Linux。Windows 可直接在 PowerShell 或命令提示符中安装并启动，无需 WSL 或 Git Bash。
+
+Windows 上，工具名仍为 `bash`，普通命令、脚本模式里的命令和后台服务都使用 `cmd.exe`。带空格的路径请用双引号，临时目录用 `%TEMP%`。要用 PowerShell 语法，请显式运行 `powershell.exe -NoProfile -Command "Get-Location"`。停止或超时会强制结束整个 Windows 任务，服务需要正常收尾时请先执行它自己的关闭命令。
+
 需要 [uv](https://docs.astral.sh/uv/)（Python ≥ 3.14）和一个模型服务的 API Key（DeepSeek，或 Kimi Code，或本地跑的模型服务）。
 
 ```bash

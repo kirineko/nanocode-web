@@ -35,7 +35,7 @@ graphcode/
 │                   images.py(图片识别与存取)、capture.py(收集本轮产生的图片)
 ├─ storage/         db.py(连接/表结构/checkpoint 清理)、sessions.py(会话表读写)、
 │                   history.py(界面历史流水:只追加、分页、增量)
-├─ jobs/            job.py(Job 模型/端口探测/杀进程组)、manager.py(JobManager + 单例 JOBS + 会话归属)
+├─ jobs/            job.py(Job 模型/端口探测)、process.py 和 windows.py(进程树管理)、manager.py(JobManager + 单例 JOBS + 会话归属)
 ├─ agent/           graph.py(状态/节点/路由/组图)、llm.py(模型客户端 + 系统提示词 + llm_call)、
 │                   history.py(历史切分与修复)、permissions.py(审批的两条规则:工具名级开关 + 路径级守卫)、
 │                   usage.py(上下文计量)、compact.py(压缩 + 摘要)、
@@ -74,7 +74,7 @@ graphcode/agent/graph.py (LangGraph StateGraph: llm_call ⇄ tool_node)
    后台服务: job_start / job_list / job_logs / job_stop  → jobs.JOBS
 
 graphcode/jobs/ (后台任务登记表,进程级单例 JOBS)
-   └─ 每个 job 独立进程组 + 有界日志缓冲;Web 端 /api/jobs 与 Agent 工具共用同一份
+   └─ 每个 job 独立管理进程树 + 有界日志缓冲;Web 端 /api/jobs 与 Agent 工具共用同一份
 
 graphcode/storage/ (SQLite)
    ├─ checkpointer (SqliteSaver) → 模型的上下文(每步状态 / 中断点;压缩会改它)
@@ -666,7 +666,7 @@ worker 还要从它读出 reasoning 写进**界面历史流水**)。为什么放
 - **HTML 注释 `<!-- ... -->` 会被剥掉** —— 写给自己看的备注不该占模型的上下文;围栏代码块与
   行内代码里的 `<!--` 保留原样(那多半是文档在讲 HTML);
 - 整段最多 `settings.AGENTS_MAX_CHARS`(8000 字符),超了截断并在末尾说明(别悄悄少半截);
-- 按 `(路径, mtime, size)` 缓存:改完立刻生效,不用重启服务;文件不存在时**一个字都不加**
+- 每次重读全局和项目两份说明。Windows CI 实测快速等长改写可能保留相同时间戳,按时间和大小缓存会继续使用旧指令。文件不存在时**一个字都不加**
   (不然会白改前缀、让整个会话的缓存冷掉);
 - 它属于缓存前缀的一部分(跟摘要段、`Working directory` 一样):改了内容 = 这个会话的
   DeepSeek 前缀缓存冷一次;
@@ -765,7 +765,7 @@ schema。web 仍受 `config.search_enabled()` 限制,jobs 仍走人工审批,研
 
 ### 缓存
 
-解析结果按 `(路径, mtime_ns, size)` 缓存(跟 `common/instructions.py` 一个路子):改完
+解析结果按 `(路径, mtime_ns, size)` 缓存:改完
 SKILL.md 立刻生效、不用重启;输出按 name 排序保持稳定(顺序一变就是白改前缀)。
 **一个 skill 都没有时一个字都不加** —— 空标题也是提示词变化,会让缓存冷掉。
 
@@ -1706,9 +1706,10 @@ API Key(就是 DeepSeek 那一份,状态行写着 `已保存 sk-…d250 · 与�
 
 ## 质量门禁(lint / 类型检查 / 测试 / CI)
 
-四道门禁在本地和 CI 用**同一批命令**跑,顺序也一样,不存在「本地过、CI 红」的偏差:
+本地和 CI 使用同一组检查命令:
 `uv run ruff check` → `uv run ty check graphcode` → `uv run pytest` → 前端
-`npm run typecheck` / `npm run build`(`ci.yml` 里拆成 Python、前端两个 job 并行)。
+`npm run typecheck` / `npm run build`。
+Python 在 Ubuntu 和 Windows 上分别运行,前端在 Ubuntu 上独立构建。后端检查先建空的 `frontend/dist`,因为 Hatchling 在可编辑安装时也会检查打包目录是否存在。
 本地先跑一遍是纪律:`ci.yml` 只在推 `main` / 开 PR / 手动 `workflow_dispatch` 时触发,
 推别的分支不跑(同一提交在分支和 PR 上各跑一遍纯属浪费 runner);同一 ref 连着推时
 `concurrency` 取消上一次未完成的,结论只看最新提交。
@@ -1737,7 +1738,7 @@ API Key(就是 DeepSeek 那一份,状态行写着 `已保存 sk-…d250 · 与�
 
 以前验证全靠 `/tmp/verify_*.py` 一次性脚本,跑完就删 —— 问题不是没法测,是**测过的
 不变量没沉淀**:删某个 `if` 之前没人能跑一遍「这个分支以前踩过坑」。现在把这些
-不变量钉成 343 个 pytest 用例(不联网、不碰 `~/.graphcode/`)。
+不变量写进 pytest 用例(不联网、不碰 `~/.graphcode/`)。
 
 **隔离(`tests/conftest.py`)**:
 
@@ -1979,12 +1980,14 @@ run id;TestClient 打两个请求验证中间件(404 走 INFO、200 GET 只在 D
 | `job_start(cmd, name="")` | 在后台启动进程,立刻返回 job id / pid / 猜到的端口 / 首批日志(等约 1.2s 观察是否秒退) |
 | `job_list()` | 列出本会话的 job(状态、pid、端口、运行时长、命令) |
 | `job_logs(job_id, lines=50)` | 读最近输出 |
-| `job_stop(job_id)` | 停掉(杀整个进程组) |
+| `job_stop(job_id)` | 停止整棵进程树 |
 
 实现要点:
 
-- 每个 job 用 `start_new_session=True` 独立成进程组,所以 `npm run dev` 派生的 `node`/`vite` 子进程能一起收掉(SIGTERM → 等 `STOP_TIMEOUT`=3s → SIGKILL;以前注释里写 5s,实际代码里是 `min(timeout, 3.0)` 的硬编码,对不上);
-- `terminate_process` 判断的是**整个进程组**是否还活着(`killpg(pgid, 0)`),不是只看组长
+- 普通命令、CodeMode 的 bash 和后台 job 共用 `jobs/process.py`。Windows 下用系统目录中的 `cmd.exe /d /s /c`，按 UTF-8 读输出。启动时先挂起，加入独立的 Job Object 再恢复，避免启动很快的子进程漏管。绑定失败时终止挂起进程，向调用方报错。
+- Windows 主动停止使用 `TerminateJobObject`。另起线程等根进程退出，关闭带 `KILL_ON_JOB_CLOSE` 的最后一个任务句柄，防止后代占住输出管道导致日志线程无法读到 EOF。停止失败时保留任务，避免重启出第二份服务。Linux 和 Windows CI 用真实子进程持有临时库写锁来检查回收效果。
+- POSIX 上每个 job 用 `start_new_session=True` 独立成进程组,所以 `npm run dev` 派生的 `node`/`vite` 子进程能一起收掉(SIGTERM → 等 `STOP_TIMEOUT`=3s → SIGKILL;以前注释里写 5s,实际代码里是 `min(timeout, 3.0)` 的硬编码,对不上);
+- POSIX 上 `terminate_process` 判断的是**整个进程组**是否还活着(`killpg(pgid, 0)`),不是只看组长
   `proc.poll()`:组长 shell 退出后,`&` 留下的后台子进程还在同组里占着 stdout/stderr 管道,
   以前组长一退就直接 return,这些子孙永远收不掉(见下面 `bash` 的死锁);
 - stdout+stderr 合并后由读线程持续收进**有界环形缓冲**(`jobs.MAX_LOG_CHARS`,默认 200K 字符),
