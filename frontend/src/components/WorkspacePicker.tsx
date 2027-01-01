@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { listDirs } from "../api";
 import type { DirEntry } from "../api";
 import { Modal } from "./Modal";
+import { FolderIcon } from "./icons";
 
 /** 选择工作区:从最近用过的里挑,或逐级浏览目录。打开着某个会话时,
  *  可以在所选目录新建会话,也可以把当前会话切过去。 */
@@ -143,7 +144,7 @@ export function WorkspacePicker({
                 onClick={() => void load(dir.path)}
                 title={dir.path}
               >
-                📁 {dir.name}
+                <FolderIcon /> {dir.name}
               </button>
             ))}
         </div>

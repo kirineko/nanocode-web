@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { fetchJobLogs, fetchJobs, removeJob, restartJob, startJob, stopJob } from "../api";
 import type { JobInfo } from "../types";
+import { ServerIcon } from "./icons";
 
 const STATUS_LABEL: Record<JobInfo["status"], string> = {
   running: "运行中",
@@ -76,7 +77,7 @@ export function JobsDrawer({ open, sessionId, onCounts, onClose }: Props) {
         inert={!open}
       >
         <div className="drawer-head">
-          <span className="drawer-title">▶ 后台服务</span>
+          <span className="drawer-title"><ServerIcon /> 后台服务</span>
           <button ref={closeRef} className="drawer-close" onClick={onClose} title="关闭 (Esc)" aria-label="关闭后台服务">
             ×
           </button>

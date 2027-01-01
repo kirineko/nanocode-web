@@ -6,6 +6,7 @@
  */
 
 import type { ConfigView, ProviderView } from "../types";
+import { SettingsIcon } from "./icons";
 
 type Props = {
   config: ConfigView | null;
@@ -38,7 +39,7 @@ export function ConfigToggle({ config, provider, onOpen }: Props) {
           .filter(Boolean)
           .join("\n")}
       >
-        <span className="config-toggle-icon">⚙</span>
+        <span className="config-toggle-icon"><SettingsIcon /></span>
         <span className="config-toggle-label">配置</span>
         <span className={`config-dot ${source}`} />
         <span className={`config-state ${source}`}>{stateText}</span>

@@ -25,6 +25,7 @@ import { MAX_ATTACHMENTS } from "../constants";
 import type { PendingImage } from "../hooks/useAttachments";
 import type { SlashCommands } from "../hooks/useSlashCommands";
 import { SlashMenu } from "./SlashMenu";
+import { PaperclipIcon } from "./icons";
 
 /** 文本框自动增高的上限(超过就内部滚动) */
 const MAX_TEXTAREA_HEIGHT = 220;
@@ -200,10 +201,10 @@ export function Composer(props: Props) {
             }}
             placeholder={
               busy
-                ? "补充消息：Enter 等当前回复完成，⌘/Ctrl+Enter 优先处理"
+                ? "补充消息…"
                 : props.images.length > 0
-                  ? "给图片补充说明(可留空),Enter 发送"
-                  : "输入消息,Enter 发送,Shift+Enter 换行;`/` 选技能,可粘贴/拖拽图片"
+                  ? "给图片补充说明（可留空）"
+                  : "输入消息，/ 选技能，可粘贴图片"
             }
             rows={1}
           />
@@ -215,8 +216,9 @@ export function Composer(props: Props) {
             onClick={() => props.fileInputRef.current?.click()}
             disabled={busy || props.images.length >= MAX_ATTACHMENTS}
             title={`添加图片(JPEG/PNG/GIF/WebP,最多 ${MAX_ATTACHMENTS} 张)`}
+            aria-label="添加图片"
           >
-            📎
+            <PaperclipIcon size={16} />
           </button>
           <input
             ref={props.fileInputRef}

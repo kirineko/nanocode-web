@@ -47,6 +47,7 @@ import type {
 } from "../types";
 import { formatTokens } from "./ContextBar";
 import { Modal } from "./Modal";
+import { EyeIcon, EyeOffIcon } from "./icons";
 
 type Props = {
   config: ConfigView | null;
@@ -457,7 +458,7 @@ function KeyField({
           aria-label={show ? "隐藏 API Key" : "显示 API Key"}
           type="button"
         >
-          {show ? "🙈" : "👁"}
+          {show ? <EyeOffIcon size={16} /> : <EyeIcon size={16} />}
         </button>
       </div>
       <span className={`config-hint ${hint.className}`} title={hint.title}>

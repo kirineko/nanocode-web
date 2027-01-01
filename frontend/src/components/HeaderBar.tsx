@@ -5,6 +5,7 @@
 import { ContextBar } from "./ContextBar";
 import { PROCESS_LABEL_DONE } from "../constants";
 import type { ContextUsage, SessionUsage } from "../types";
+import { ServerIcon } from "./icons";
 
 type Props = {
   sidebarOpen: boolean;
@@ -69,7 +70,8 @@ export function HeaderBar(props: Props) {
           onClick={props.onToggleJobs}
           title="后台服务:查看/停止/重启 Agent 启动的常驻进程"
         >
-          ▶ 服务
+          <ServerIcon size={13} />
+          服务
           {jobCounts.total > 0 && (
             <span className="jobs-badge">
               {jobCounts.running > 0

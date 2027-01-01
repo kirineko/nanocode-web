@@ -28,6 +28,11 @@
   box-sizing: border-box;
 }
 
+.icon {
+  flex-shrink: 0;
+  vertical-align: -2px;
+}
+
 body {
   margin: 0;
   background: var(--bg);
@@ -806,7 +811,6 @@ body {
 .context-label em {
   font-style: normal;
   color: var(--muted);
-  opacity: 0.75;
   font-size: 11px;
 }
 
@@ -2339,7 +2343,7 @@ body {
 .composer-hint {
   flex: 1 1 auto;
   font-size: 11px;
-  color: color-mix(in srgb, var(--muted) 80%, transparent);
+  color: var(--muted);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -3722,44 +3726,6 @@ body {
 
 .config-save {
   margin-left: auto;
-}
-
-/* AI 辅助功能的开关(输入框补全 / 自动命名标题):两个勾选框,默认都开。
-   挂在左栏底部(margin-top: auto),不跟着某家服务走 —— 它们是全局开关。 */
-.config-assist {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  margin-top: auto;
-  padding-top: 18px;
-  border-top: 1px solid var(--border);
-}
-
-.config-assist .config-nav-title {
-  margin-top: 0;
-}
-
-.config-check {
-  min-height: 34px;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 5px 10px;
-  font-size: 12px;
-  line-height: 1.5;
-  color: var(--text);
-  cursor: pointer;
-  border-radius: 7px;
-}
-
-.config-check:hover {
-  background: color-mix(in srgb, var(--border) 35%, transparent);
-}
-
-.config-check input {
-  margin: 0;
-  cursor: pointer;
-  accent-color: var(--accent);
 }
 
 /* 次要按钮:描边;primary 才是实心(保存) */

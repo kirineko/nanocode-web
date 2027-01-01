@@ -13,6 +13,7 @@ import { ConfigToggle } from "./ConfigToggle";
 import type { ConfigView, ProviderView, SessionMeta } from "../types";
 import type { WorkspaceGroup } from "../utils/workspace";
 import { formatTime, workspaceLabel } from "../utils/workspace";
+import { ChatIcon, FolderIcon } from "./icons";
 
 type Props = {
   groups: WorkspaceGroup[];
@@ -78,7 +79,7 @@ export function Sidebar(props: Props) {
           onClick={onOpenWorkspace}
           title={`工作区: ${currentWorkspace}\n点击切换工作区`}
         >
-          <span className="workspace-pick-icon">📁</span>
+          <span className="workspace-pick-icon"><FolderIcon size={15} /></span>
           <span className="workspace-pick-text">
             <span className="workspace-pick-caption">工作区</span>
             <span className="workspace-pick-name">
@@ -118,7 +119,7 @@ export function Sidebar(props: Props) {
       <div className="session-list">
         {sessionsCount === 0 && (
           <div className="session-empty">
-            <span className="session-empty-mark">🗒</span>
+            <span className="session-empty-mark"><ChatIcon size={20} /></span>
             <span>还没有会话</span>
             <span className="session-empty-hint">在上面点「新会话」开始</span>
           </div>

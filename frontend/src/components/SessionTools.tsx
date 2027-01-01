@@ -9,6 +9,7 @@ import { EFFORT_HINTS, EFFORT_LABELS } from "../constants";
 import type { CompactionInfo, ProviderView, ReasoningEffort, TaskList } from "../types";
 import { formatTokens } from "./ContextBar";
 import { SummaryPanel } from "./SummaryPanel";
+import { CompressIcon, FileTextIcon, ListIcon } from "./icons";
 
 type Props = {
   /** 有没有选中的会话(没有会话时压缩/摘要按钮不显示) */
@@ -70,7 +71,7 @@ export function SessionTools(props: Props) {
                 aria-expanded={showTasks}
                 title="查看本次任务的轻量清单"
               >
-                ☷ 清单 <span className="task-list-count">{props.taskList.done}/{props.taskList.total}</span>
+                <ListIcon size={13} /> 清单 <span className="task-list-count">{props.taskList.done}/{props.taskList.total}</span>
               </button>
               {showTasks && <TaskListPanel taskList={props.taskList} onClose={() => setShowTasks(false)} />}
             </div>
@@ -81,7 +82,7 @@ export function SessionTools(props: Props) {
               onClick={() => setShowSummary((v) => !v)}
               title="查看被压缩掉的历史摘要"
             >
-              📝 摘要
+              <FileTextIcon size={13} /> 摘要
             </button>
           )}
           <button
@@ -94,7 +95,7 @@ export function SessionTools(props: Props) {
                 : "把较早的历史消息压缩成摘要（可指定重点）"
             }
           >
-            {props.compacting ? "压缩中…" : "🗜 压缩上下文"}
+            <CompressIcon size={13} /> {props.compacting ? "压缩中…" : "压缩上下文"}
           </button>
 
           {showSummary && props.summary && (
