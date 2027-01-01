@@ -34,6 +34,7 @@ from graphcode.common.runtime import (
     reset_abandon_box,
     reset_reasoning_effort,
     reset_session_id,
+    reset_skill_tools,
     reset_stop_event,
     reset_workspace,
     set_abandon_box,
@@ -43,6 +44,7 @@ from graphcode.common.runtime import (
     set_provider,
     set_reasoning_effort,
     set_session_id,
+    set_skill_tools,
     set_stop_event,
     set_workspace,
 )
@@ -212,7 +214,10 @@ def run_stream(
         # common/skills.py: expand_command)。**界面流水里记的仍是用户打的那行字** ——
         # 否则历史回放一屏都是技能正文。两条消息共用同一个 id,按 id 去重不会多出一条。
         message_id = uuid.uuid4().hex
-        expanded, skill = expand_command(user_message)
+        expanded, skill = expand_command(user_message, session.workspace or None)
+        # 显式命令才激活可选工具组;普通「读一下 SKILL.md」不会突然增加工具 schema。
+        session.active_skill_tools = tuple(skill.tools) if skill is not None else ()
+        set_skill_tools(session.active_skill_tools)
         content = expanded if skill is not None else user_message
         input_state = {
             "messages": [
@@ -353,6 +358,7 @@ def agent_worker(
     # 命名保存 token:此前新增 event_queue 后,按数字 reset 会把 stop/workspace 恢复错;
     # 上下文越来越多,不能再靠人肉维护索引。
     session_token = set_session_id(session.session_id)
+    skill_tools_token = set_skill_tools(getattr(session, "active_skill_tools", ()))
     events_token = set_event_queue(events)
     stop_token = set_stop_event(session.stop_signal.event)
     approval_token = set_approval_switch(session.approval_switch)
@@ -412,6 +418,8 @@ def agent_worker(
         except Exception:
             pass  # 清理只是省空间,不能因此把后面的收尾(尤其是 done 事件)一起带走
         reset_event_queue(events_token)
+        reset_skill_tools(skill_tools_token)
+        session.active_skill_tools = ()
         reset_session_id(session_token)
         reset_stop_event(stop_token)
         reset_approval_switch(approval_token)

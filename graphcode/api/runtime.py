@@ -46,6 +46,8 @@ class Session:
     # 是否允许用模型自动起标题(前端配置面板的开关,随 /api/chat 一起带上来;
     # 不落库:每次请求都会带,没带就沿用这里的默认值)
     auto_title: bool = AUTO_TITLE
+    # 只由本次 /skill 命令设置;worker 收尾清空,不能跨普通用户消息残留。
+    active_skill_tools: tuple[str, ...] = ()
 
     @property
     def has_waiting(self) -> bool:

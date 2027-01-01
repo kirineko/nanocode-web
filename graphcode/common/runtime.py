@@ -254,6 +254,24 @@ def current_provider() -> str:
     return _provider.get()
 
 
+# 显式 /skill 命令激活的可选工具组;ContextVar 按 worker 隔离,不写全局可变集合。
+_skill_tools: contextvars.ContextVar[tuple[str, ...]] = contextvars.ContextVar(
+    "graphcode_skill_tools", default=()
+)
+
+
+def set_skill_tools(groups: list[str] | tuple[str, ...] | None):
+    return _skill_tools.set(tuple(groups or ()))
+
+
+def reset_skill_tools(token) -> None:
+    _skill_tools.reset(token)
+
+
+def active_skill_tools() -> tuple[str, ...]:
+    return _skill_tools.get()
+
+
 # ------------------------------------------------------------- 思考强度
 def set_reasoning_effort(effort: str | None):
     """设置本次运行的思考强度;不认识的值按默认处理。"""

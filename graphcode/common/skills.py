@@ -80,8 +80,10 @@ class Skill:
 
     name: str
     description: str
-    path: str  # SKILL.md 的绝对路径
-    source: str  # 来源目录(同名覆盖时能看出来谁赢了)
+    path: str
+    # 可选 graphcode 扩展:声明此技能需要哪组可选工具;未声明保持旧行为。
+    tools: tuple[str, ...] = ()
+    source: str = ""  # 来源目录(同名覆盖时能看出来谁赢了)
 
 
 # (路径, mtime_ns, size) → 解析结果(None = 这个文件不合格,同样缓存下来,免得每轮重读)
@@ -160,7 +162,27 @@ def _skill_from_text(text: str, path: str, directory_name: str, source: str) -> 
         )
         description = description[:SKILL_DESCRIPTION_MAX]
 
-    return Skill(name=name, description=description, path=path, source=source)
+    return Skill(
+        name=name,
+        description=description,
+        path=path,
+        tools=_declared_tools(data),
+        source=source,
+    )
+
+
+def _declared_tools(metadata: dict) -> tuple[str, ...]:
+    """读取可选 `tools` 列表;坏声明当作未声明,不能让整个 skill 失效。
+
+    这是 graphcode 扩展,不要求标准 Agent Skills 都写。工具组是否有效由
+    agent/tools/__init__.py 校验,skill 文件不能凭空注册或执行任意工具。
+    """
+    value = metadata.get("tools")
+    if isinstance(value, str):
+        value = [value]
+    if not isinstance(value, list):
+        return ()
+    return tuple(dict.fromkeys(item.strip() for item in value if isinstance(item, str) and item.strip()))
 
 
 def _load_one(path: str, directory_name: str, source: str) -> Skill | None:
@@ -362,6 +384,8 @@ def skills_prompt() -> str:
     ]
     for skill in skills:
         lines.append(f"- **{skill.name}**: {skill.description}")
+        if skill.tools:
+            lines.append(f"  -> Declared tool groups: {', '.join(skill.tools)}")
         lines.append(f"  -> Read `{skill.path}` for the full instructions")
     lines += [
         "",
