@@ -21,6 +21,7 @@ pattern 和 `..` 都会无视工作区 —— 实测 `glob("/etc/*")` 直接列�
 文件。它守的是「模型用 write/edit/delete 悄悄改工作区外的文件」,不构成沙箱。
 """
 
+import os
 import tempfile
 from collections.abc import Mapping
 from pathlib import Path
@@ -42,8 +43,7 @@ def allowed_roots() -> list[Path]:
     """可以不经批准就写入的根(全部 resolve 成真实路径再比较)。"""
     raw = [
         workspace(),
-        "/tmp",  # 模型最爱往这儿写临时脚本(实测 macOS 上是 /private/tmp)
-        _tempdir(),
+        *_temp_roots(),
         artifacts.ARTIFACT_DIR,  # 本应用自己的输出落盘目录
         config.DATA_DIR + "/memories",  # /memories 是显式持久化根,不是任意 ~/.graphcode 文件
         *PATH_GUARD_EXTRA_ROOTS,
@@ -61,12 +61,14 @@ def allowed_roots() -> list[Path]:
     return roots
 
 
-def _tempdir() -> str:
-    """系统临时目录($TMPDIR);取不到就空串,由 /tmp 兜底。"""
+def _temp_roots() -> list[str]:
+    """Windows 只豁免系统临时目录,避免额外放行当前盘的 tmp 目录。"""
+    roots = ["/tmp"] if os.name == "posix" else []
     try:
-        return tempfile.gettempdir()
-    except Exception:
-        return ""
+        roots.append(tempfile.gettempdir())
+    except OSError:
+        pass
+    return roots
 
 
 def outside_workspace(path: str) -> str:

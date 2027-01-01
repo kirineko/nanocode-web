@@ -15,7 +15,8 @@ def test_relative_path_joins_workspace(isolated):
 
 
 def test_absolute_path_is_kept(isolated):
-    assert target_path("/etc/hosts") == Path("/etc/hosts")
+    path = isolated["home"] / "hosts"
+    assert target_path(str(path)) == path
 
 
 def test_tilde_expands_before_joining_workspace(isolated):

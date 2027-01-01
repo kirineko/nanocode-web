@@ -1,14 +1,12 @@
 """进程级 job 登记表:启动 / 查日志 / 停止 / 重启 / 移除,以及「job 属于哪个会话」。
 
 单例 JOBS:Agent 的 job_* 工具与 /api/jobs 接口共用同一份;进程退出时统一终止所有 job
-(atexit),不会留下孤儿进程。每个 job 用 start_new_session 独立成进程组,所以
-terminate_process 能连 npm 派生的 node 一起收掉。
+(atexit)。POSIX 进程组和 Windows Job Object 都由 process.py 统一管理。
 """
 
 import builtins
 import logging
 import os
-import subprocess
 import threading
 import time
 import uuid
@@ -21,8 +19,8 @@ from graphcode.jobs.job import (
     default_name,
     detect_port,
     pump_job,
-    terminate_process,
 )
+from graphcode.jobs.process import start_process, terminate_process
 from graphcode.settings import MAX_JOBS, STARTUP_PROBE_SECONDS
 
 logger = logging.getLogger(__name__)
@@ -77,20 +75,8 @@ class JobManager:
             started_at=time.time(),
             port=detect_port(cmd),
         )
-        env = dict(os.environ, PYTHONUNBUFFERED="1")
         try:
-            job.proc = subprocess.Popen(
-                cmd,
-                shell=True,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                errors="replace",  # 子进程偶尔写出非文本字节,仍需继续排空管道
-                bufsize=1,
-                cwd=cwd,
-                start_new_session=True,
-                env=env,
-            )
+            job.proc = start_process(cmd, cwd, background=True)
         except Exception as err:  # 命令本身有问题(比如 shell 找不到)
             return None, f"启动失败: {err}"
 
@@ -131,18 +117,21 @@ class JobManager:
         job = self.get(job_id)
         if job is None:
             return None, "job 不存在"
-        # 状态的读-改必须在 job.lock 里:pump_job 的收尾也是在锁里判 status 再改写。
-        # 之前这里不持锁,两边一交错就能把已经停掉的 job 又标回「自己结束」并写进
-        # 被 kill 的退出码。terminate_process 会等几秒,pump_job 还要拿这把锁写日志,
-        # 所以不能全程持有 —— 只在改状态的那两小段持锁。
-        with job.lock:
+        # 先确认进程树已回收。失败时保留登记,否则界面会显示停止且不能再次尝试。
+        with job.stop_lock:
             if job.status != "running" or job.proc is None:
-                return job, ""  # 已经结束了,幂等返回
-            job.status = "stopped"
-        terminate_process(job.proc)
-        with job.lock:
-            job.exit_code = job.proc.returncode
-            job.ended_at = time.time()
+                return job, ""
+            try:
+                terminate_process(job.proc)
+            except Exception as err:
+                logger.warning("停止后台任务 %s 失败", job.id, exc_info=True)
+                return None, f"停止失败: {err}"
+            if job.proc.returncode is None:
+                return None, "未能确认后台任务已退出"
+            with job.lock:
+                job.status = "stopped"
+                job.exit_code = job.proc.returncode
+                job.ended_at = time.time()
         publish(
             job.session_id,
             {
@@ -165,7 +154,9 @@ class JobManager:
         cmd, cwd, session_id, name = job.cmd, job.cwd, job.session_id, job.name
         restarts = job.restarts + 1
         if job.status == "running":
-            self.stop(job_id)
+            _, error = self.stop(job_id)
+            if error:
+                return None, error
         new_job, error = self.start(cmd, cwd=cwd, session_id=session_id, name=name)
         if error and new_job is None:
             return None, error
@@ -179,7 +170,9 @@ class JobManager:
         if job is None:
             return False
         if job.status == "running":
-            self.stop(job_id)
+            _, error = self.stop(job_id)
+            if error:
+                return False
         with self._lock:
             self._jobs.pop(job_id, None)
         return True

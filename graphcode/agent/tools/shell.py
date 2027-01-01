@@ -1,7 +1,6 @@
 """bash 工具:执行 shell 命令并返回合并后的输出。"""
 
 import logging
-import subprocess
 import threading
 import time
 
@@ -12,7 +11,7 @@ from graphcode.agent.tools.analysis import analyze
 from graphcode.common import artifacts
 from graphcode.common.runtime import current_session_id, is_cancelled, workspace
 from graphcode.common.text import middle_truncate, truncate_output
-from graphcode.jobs import terminate_process
+from graphcode.jobs import start_process, terminate_process
 from graphcode.settings import (
     BASH_TIMEOUT,
     BASH_TIMEOUT_MAX,
@@ -34,17 +33,7 @@ def finish_analysis(receipt: dict) -> str:
 def run_command(cmd: str, limit: int) -> tuple[int, str] | None:
     """在工作区跑一条命令,返回(退出码, 合并输出);被用户停止返回 None,超时抛 TimeoutError。"""
     try:
-        # start_new_session:让命令及子进程处于独立进程组,停止时可以整组杀掉
-        proc = subprocess.Popen(
-            cmd,
-            shell=True,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            errors="replace",  # 单个非法字节不能让整路输出丢失
-            cwd=workspace(),
-            start_new_session=True,
-        )
+        proc = start_process(cmd, workspace())
     except Exception as err:
         raise OSError(str(err)) from err
 
@@ -104,6 +93,8 @@ def run_command(cmd: str, limit: int) -> tuple[int, str] | None:
             f"command timed out after {limit}s"
             f" (use a larger timeout, or job_start for long-running commands)"
         )
+    if proc.returncode is None:
+        raise OSError("未能确认命令已退出")
     return proc.returncode, "".join(out_chunks) + "".join(err_chunks)
 
 

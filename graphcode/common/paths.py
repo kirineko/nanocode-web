@@ -28,8 +28,9 @@ def _virtual_target(path: str) -> Path | None:
         if path != prefix and not path.startswith(prefix + "/"):
             continue
         relative = path[len(prefix) :].lstrip("/")
-        parts = Path(relative).parts
-        if any(part in ("..", "~") for part in parts):
+        # Windows 盘符与反斜杠根路径会替换前面的目录,不能让虚拟根拼接后失效。
+        child = Path(relative)
+        if child.anchor or any(part in ("..", "~") for part in child.parts):
             raise ValueError(f"虚拟路径不能越出 {prefix}: {path}")
         if prefix == "/workspace":
             root = Path(workspace())

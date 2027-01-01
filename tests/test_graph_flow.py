@@ -175,7 +175,7 @@ def test_approval_batch_of_two_calls_each_asked(make_graph, use_model, isolated)
 def test_path_guard_interrupt_even_when_switch_off(make_graph, use_model, isolated, tmp_path, monkeypatch):
     from graphcode.agent import permissions
 
-    monkeypatch.setattr(permissions, "_tempdir", lambda: "")
+    monkeypatch.setattr(permissions, "_temp_roots", lambda: [])
     outside = tmp_path / "elsewhere"
     outside.mkdir()
     target = outside / "x.txt"

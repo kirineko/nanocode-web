@@ -1,6 +1,7 @@
 """配置读写与模型服务选择(纯逻辑,不碰网络)。"""
 
 import json
+import os
 
 import pytest
 
@@ -251,4 +252,5 @@ def test_config_file_written_with_restricted_permissions(isolated):
     config.set_fields("deepseek", api_key="sk-secret")
     path = isolated["tmp"] / "config.json"
     assert json.loads(path.read_text(encoding="utf-8"))["providers"]["deepseek"]["api_key"] == "sk-secret"
-    assert oct(path.stat().st_mode & 0o777) == oct(0o600)
+    if os.name == "posix":  # Windows 使用 ACL,没有 POSIX 权限位。
+        assert oct(path.stat().st_mode & 0o777) == oct(0o600)

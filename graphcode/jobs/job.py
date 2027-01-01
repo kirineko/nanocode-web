@@ -1,10 +1,7 @@
-"""后台任务(常驻进程)的数据模型:Job 本体、端口探测、进程组终止。"""
+"""后台任务(常驻进程)的数据模型:Job 本体、端口探测。"""
 
 import logging
-import os
 import re
-import signal
-import subprocess
 import threading
 import time
 from collections import deque
@@ -13,7 +10,8 @@ from itertools import islice
 from typing import Any
 
 from graphcode.common.notices import publish
-from graphcode.settings import JOB_NOTICE_LOG_CHARS, JOB_NOTICE_LOG_LINES, MAX_LOG_CHARS, STOP_TIMEOUT
+from graphcode.jobs.process import Process
+from graphcode.settings import JOB_NOTICE_LOG_CHARS, JOB_NOTICE_LOG_LINES, MAX_LOG_CHARS
 
 logger = logging.getLogger(__name__)
 
@@ -46,58 +44,6 @@ def default_name(cmd: str) -> str:
     return text if len(text) <= 40 else text[:37] + "..."
 
 
-def terminate_process(proc: subprocess.Popen, timeout: float = STOP_TIMEOUT) -> None:
-    """终止 proc 所在进程组(先 SIGTERM,超时再 SIGKILL)。
-
-    start_new_session=True 启动时 proc.pid 就是进程组 id。不能因为组长进程已退出就直接
-    返回:shell 用 `&` 留下的后台子进程还在同组里,它们可能占着 stdout/stderr 管道,
-    不清理的话读管道的线程永远等不到 EOF(实测 `cmd & sleep 4; ...` 把 worker 卡死在
-    pipe.close() —— 两次 Ctrl+C 都救不回来,只能 kill -9)。
-    """
-    pgid = proc.pid
-
-    def group_alive() -> bool:
-        try:
-            os.killpg(pgid, 0)
-            return True
-        except ProcessLookupError:
-            return False
-        except (PermissionError, AttributeError):
-            return proc.poll() is None
-
-    def signal_group(sig: signal.Signals) -> None:
-        try:
-            os.killpg(pgid, sig)
-        except (ProcessLookupError, PermissionError, AttributeError):
-            # 没有独立进程组时退回只杀组长进程
-            if proc.poll() is None:
-                try:
-                    proc.send_signal(sig)
-                except ProcessLookupError:
-                    pass
-
-    if proc.poll() is not None and not group_alive():
-        return
-    signal_group(signal.SIGTERM)
-    # 上限就是 STOP_TIMEOUT:调用方传更大的值也不会等更久(停止要快,不能拖住接口)
-    deadline = time.monotonic() + min(timeout, STOP_TIMEOUT)
-    while (proc.poll() is None or group_alive()) and time.monotonic() < deadline:
-        if proc.poll() is None:
-            try:
-                proc.wait(timeout=0.05)
-            except subprocess.TimeoutExpired:
-                pass
-        else:
-            time.sleep(0.05)
-    if proc.poll() is None or group_alive():
-        signal_group(signal.SIGKILL)
-    try:
-        if proc.poll() is None:
-            proc.wait(timeout=1.0)
-    except subprocess.TimeoutExpired:
-        pass
-
-
 @dataclass
 class Job:
     """一个后台进程及其日志缓冲。"""
@@ -109,7 +55,7 @@ class Job:
     cwd: str
     started_at: float
     port: int | None = None
-    proc: subprocess.Popen | None = None
+    proc: Process | None = None
     # running=在跑, exited=自己结束了, stopped=被我们停掉
     status: str = "running"
     exit_code: int | None = None
@@ -118,6 +64,8 @@ class Job:
     log: deque[str] = field(default_factory=deque)
     log_chars: int = 0
     lock: threading.Lock = field(default_factory=threading.Lock)
+    # 停止操作只与退出状态的提交互斥,不能挡住读线程排空管道。
+    stop_lock: threading.Lock = field(default_factory=threading.Lock)
 
     @property
     def pid(self) -> int | None:
@@ -190,9 +138,8 @@ def pump_job(job: Job) -> None:
         except Exception:
             pass
     code = proc.wait()
-    # stop() 会先把状态改成 stopped;只在仍是 running 时才算「自己结束」
-    # 只在自然退出时记录 ended_at;stop() 已设置 stopped/ended_at,不能伪装成失败。
-    with job.lock:
+    # 等 stop 确认退出之后再决定是否发送自然退出通知。
+    with job.stop_lock, job.lock:
         if job.status == "running":
             job.status = "exited"
             job.exit_code = code

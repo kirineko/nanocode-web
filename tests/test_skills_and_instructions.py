@@ -1,5 +1,6 @@
 """AGENTS.md 注入(instructions)与 Agent Skills 加载/斜杠命令。"""
 
+import os
 from pathlib import Path
 
 from graphcode.common import instructions, skills
@@ -70,8 +71,8 @@ def test_load_skills_scans_workspace_dirs(isolated):
     write_skill(ws / ".graphcode" / "skills", "beta", "来自 .graphcode")
     found = skills.load_skills(str(ws))
     assert [s.name for s in found] == ["alpha", "beta"]
-    assert found[0].source.endswith(".agents/skills")
-    assert found[1].source.endswith(".graphcode/skills")
+    assert Path(found[0].source).as_posix().endswith(".agents/skills")
+    assert Path(found[1].source).as_posix().endswith(".graphcode/skills")
 
 
 def test_same_name_project_overrides_user(isolated):
@@ -228,9 +229,12 @@ def test_load_instructions_clips_too_long(isolated):
     assert len(text) < AGENTS_MAX_CHARS + 200
 
 
-def test_instructions_cache_sees_updates(isolated):
+def test_instructions_sees_same_size_updates(isolated):
     path = isolated["workspace"] / "AGENTS.md"
     path.write_text("第一版", encoding="utf-8")
     assert "第一版" in instructions.load_instructions()
+    stat = path.stat()
     path.write_text("第二版", encoding="utf-8")
+    # 强制复现 Windows 上两次快速写入拿到相同时间戳的情况。
+    os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
     assert "第二版" in instructions.load_instructions()

@@ -1,6 +1,7 @@
 """模型客户端、系统提示词与 llm_call 节点。"""
 
 import logging
+import sys
 import threading
 import time
 from typing import Any, cast, override
@@ -529,6 +530,13 @@ def build_system_prompt(summary: str = "", history_path: str = "") -> str:
         "file tools and retain normal approval rules. Only write durable, user-approved facts\n"
         "under /memories, never secrets or transient tasks.\n"
     )
+    if sys.platform == "win32":
+        prompt += (
+            "Native Windows: bash (including code_mode bash) and job_start use cmd.exe, not Bash.\n"
+            "Use Windows commands, double-quote paths, use %TEMP%, and chain with &&. "
+            "For PowerShell syntax explicitly run powershell.exe -NoProfile -Command. "
+            "Prefer file tools or Python over Unix utilities. Use virtual roots only in file tools.\n"
+        )
     if scripted:
         prompt += (
             "All file access and shell commands go through code_mode: call read/ls/glob/grep/bash/\n"

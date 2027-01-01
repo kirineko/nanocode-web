@@ -56,7 +56,7 @@ def test_save_rejects_symlinked_session_dir(isolated, tmp_path, sid):
     target.mkdir()
     artifacts_root = isolated["data"] / "artifacts"
     artifacts_root.mkdir(parents=True, exist_ok=True)
-    (artifacts_root / sid).symlink_to(target)
+    (artifacts_root / sid).symlink_to(target, target_is_directory=True)
     with pytest.raises(ValueError):
         artifacts.save("x", "bash", sid)
 
@@ -91,7 +91,7 @@ def test_clear_session_ignores_symlinked_dir(isolated, tmp_path, sid):
     (target / "file.txt").write_text("x")
     artifacts_root = isolated["data"] / "artifacts"
     artifacts_root.mkdir(parents=True, exist_ok=True)
-    (artifacts_root / sid).symlink_to(target)
+    (artifacts_root / sid).symlink_to(target, target_is_directory=True)
     artifacts.clear_session(sid)
     assert (target / "file.txt").exists()  # 不跟随符号链接删外面的文件
 

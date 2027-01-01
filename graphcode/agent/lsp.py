@@ -136,7 +136,7 @@ async def diagnose(
     """读写都受截止时间约束,服务端卡在读入大文件时仍能取消。"""
     env = {
         key: os.environ[key]
-        for key in ("PATH", "HOME", "TMPDIR", "LANG", "SystemRoot")
+        for key in ("PATH", "HOME", "TMPDIR", "LANG", "SystemRoot", "USERPROFILE", "TEMP", "TMP")
         if key in os.environ
     }
     # 检查不应触发 uv 联网安装脚本依赖。
@@ -148,7 +148,7 @@ async def diagnose(
             *cmd,
             cwd=root,
             env=env,
-            start_new_session=True,
+            start_new_session=os.name == "posix",
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=log,

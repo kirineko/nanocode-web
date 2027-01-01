@@ -12,8 +12,8 @@
 另外:HTML 注释 `<!-- ... -->` 会被剥掉 —— 写给自己看的备注(比如「这段先别删」)不该占模型
 的上下文。**围栏代码块与行内代码里的 `<!--` 保留原样** —— 那多半是文档在讲 HTML。
 
-缓存按 `(路径, mtime, size)` 做:本地文件几乎每次调用都读一遍太浪费,但改完立刻生效
-(不用重启服务)。整段最多 `AGENTS_MAX_CHARS` 字符,超了截断并说明 —— 防止一份 100K 的
+每次直接读取全局和项目说明,避免等长改写而时间戳不变时仍使用旧指令。
+整段最多 `AGENTS_MAX_CHARS` 字符,超了截断并说明 —— 防止一份 100K 的
 说明书撑爆上下文。
 
 **注意它属于缓存前缀**:内容变了 => system 提示词变了 => 这个会话的 DeepSeek 前缀缓存
@@ -21,15 +21,10 @@
 """
 
 import os
-import threading
 
 from graphcode import config
 from graphcode.common.runtime import workspace
 from graphcode.settings import AGENTS_FILE, AGENTS_MAX_CHARS
-
-# (路径, mtime_ns, size) → 读好的内容。工作区切换后路径不同,自然分桶。
-_CACHE: dict[tuple[str, int, int], str] = {}
-_LOCK = threading.Lock()
 
 
 def candidate_paths() -> list[str]:
@@ -45,27 +40,12 @@ def candidate_paths() -> list[str]:
 
 
 def _read(path: str) -> str:
-    """读一个文件(带 mtime 缓存);不存在或读不了返回空串。"""
-    try:
-        stat = os.stat(path)
-    except OSError:
-        return ""
-    key = (path, stat.st_mtime_ns, stat.st_size)
-    with _LOCK:
-        cached = _CACHE.get(key)
-    if cached is not None:
-        return cached
+    """最多读取两个文件。Windows 连续改写时 mtime_ns 和大小可能同时不变。"""
     try:
         with open(path, encoding="utf-8", errors="replace") as file:
-            text = file.read()
+            return file.read()
     except OSError:
         return ""
-    with _LOCK:
-        # 同一个文件的新版本进来了就丢掉旧的(不然缓存会随编辑次数无限增长)
-        for stale in [k for k in _CACHE if k[0] == path and k != key]:
-            _CACHE.pop(stale, None)
-        _CACHE[key] = text
-    return text
 
 
 def strip_comments(text: str) -> str:

@@ -3,6 +3,7 @@
 这些是「开关关着时也生效」的安全边界,必须钉死。
 """
 
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -20,7 +21,7 @@ def outside(isolated, tmp_path, monkeypatch):
     355/356 次越界就是往 /tmp 写脚本)—— 所以先关掉「系统临时目录豁免」,才造得出
     「工作区之外」的路径。
     """
-    monkeypatch.setattr(permissions, "_tempdir", lambda: "")
+    monkeypatch.setattr(permissions, "_temp_roots", lambda: [])
     path = tmp_path / "elsewhere"
     path.mkdir()
     return path
@@ -33,7 +34,7 @@ def test_inside_workspace_needs_no_approval(isolated):
 
 def test_tmp_is_exempt():
     # /tmp 与 $TMPDIR 默认豁免(否则模型每写一个分析脚本都要弹审批)
-    assert outside_workspace("/tmp/script.py") == ""
+    assert outside_workspace(str(Path(tempfile.gettempdir()) / "script.py")) == ""
 
 
 def test_artifacts_dir_is_exempt(isolated):
@@ -55,12 +56,12 @@ def test_parent_escape_is_caught(isolated, outside):
     # ../ 跨出工作区:必须被解析后再判(resolve 之后再看在不在允许根里)
     result = outside_workspace("../x.py")
     assert result != ""
-    assert result.endswith("/x.py")
+    assert Path(result).name == "x.py"
 
 
 def test_symlink_escape_is_caught(isolated, outside):
     link = isolated["workspace"] / "link"
-    link.symlink_to(outside)
+    link.symlink_to(outside, target_is_directory=True)
     result = outside_workspace("link/secret.txt")
     assert result == str((outside / "secret.txt").resolve())
 

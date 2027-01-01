@@ -28,7 +28,13 @@ from graphcode.common.runtime import ApprovalSwitch  # noqa: E402
 
 def pytest_sessionfinish(session, exitstatus):
     """整个测试会话跑完删掉临时根目录(不留在 /tmp)。"""
-    shutil.rmtree(_TEST_ROOT, ignore_errors=True)
+    # Windows 不允许删除仍被 SQLite 打开的文件。
+    from graphcode.storage import db
+
+    logging_setup.reset_logging()
+    db.checkpointer.conn.close()
+    db._conn.close()
+    shutil.rmtree(_TEST_ROOT)
 
 
 class FakeChatModel:
@@ -72,6 +78,7 @@ def isolated(tmp_path, monkeypatch):
     """每个测试:HOME/数据目录/配置/运行时上下文全部指到临时目录。"""
     home = tmp_path / "home"
     home.mkdir()
+    monkeypatch.setenv("USERPROFILE", str(home))  # Windows 展开 ~ 时优先使用 USERPROFILE
     monkeypatch.setenv("HOME", str(home))  # skills/instructions 的 ~ 路径隔离
     # 清掉真实 API Key/地址,免得测试读到你本机的凭据、或真去调接口
     for name in (

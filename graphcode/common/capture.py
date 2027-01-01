@@ -172,7 +172,7 @@ class ImageCapture:
 
     def _scan(self) -> Iterator[Path]:
         seen: set[Path] = {Path(config.DATA_DIR).resolve()}
-        temporary = ("/tmp", tempfile.gettempdir())
+        temporary = (tempfile.gettempdir(), "/tmp") if os.name == "posix" else (tempfile.gettempdir(),)
         roots = [(self.workspace, False)]
         roots += [(Path(root), True) for root in temporary]
         roots += [(Path(os.path.expanduser(root)), False) for root in IMAGE_EXTRA_ROOTS]

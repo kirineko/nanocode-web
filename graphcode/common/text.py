@@ -64,7 +64,7 @@ def should_ignore(parts) -> bool:
 def rel_path(path: Path, root: str) -> str:
     """相对工作区的路径;路径在工作区之外(模型给了绝对路径)时原样返回。"""
     try:
-        return str(path.relative_to(root))
+        return path.relative_to(root).as_posix()
     except ValueError:
         return str(path)
 

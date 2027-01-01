@@ -4,6 +4,11 @@ version = "0.3.1"
 description = "Minimal coding agent (LangGraph + LangChain) with a FastAPI web UI"
 readme = "README.md"
 requires-python = ">=3.14"
+classifiers = [
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+]
 dependencies = [
     "langchain>=1.0",
     "langchain-deepseek>=1.0",
@@ -20,6 +25,7 @@ dependencies = [
     "pyyaml>=6.0",
     "ty>=1.5.0",
     "pydantic-monty==1.7.0",
+    "pywin32>=311 ; sys_platform == 'win32'",
 ]
 
 [project.scripts]
@@ -45,6 +51,7 @@ packages = ["graphcode"]
 dev = [
     "pytest>=9.2.0",
     "ruff>=0.17.8",
+    "types-pywin32>=312.0.0.20261224",
 ]
 
 [tool.pytest.ini_options]
