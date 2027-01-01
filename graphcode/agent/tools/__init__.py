@@ -1,6 +1,7 @@
 """Agent 可调用的工具集。
 
   files.py       ls / read / grep / glob(只读)与 write / edit / delete
+  diagnostics.py lsp_check (Python / TS / TSX 文件诊断)
   shell.py       bash(默认 30s 超时,timeout 可按次指定,适合一次性命令)
   web.py         web_search / web_fetch(走 DeepSeek 工具 API)
   background.py  job_start / job_list / job_logs / job_stop(常驻进程)
@@ -9,6 +10,7 @@
 from graphcode import config
 from graphcode.agent.research import research_task
 from graphcode.agent.tools.background import job_list, job_logs, job_start, job_stop
+from graphcode.agent.tools.diagnostics import lsp_check
 from graphcode.agent.tools.discovery import tool_search
 from graphcode.agent.tools.files import delete, edit, glob, grep, ls, read, write
 from graphcode.agent.tools.shell import bash
@@ -21,6 +23,7 @@ WEB_TOOLS = [web_search, web_fetch]
 # skill 的 tools 声明只能选这里登记的组,不能借 SKILL.md 注册任意 Python 可调用对象。
 # 基础文件/shell 工具始终保留:不声明的旧 skill 按原方式工作,声明也不减少审批保护。
 TOOL_GROUPS = {
+    "lsp": [lsp_check],
     "web": WEB_TOOLS,
     "jobs": [job_start, job_list, job_logs, job_stop],
     "research": [research_task],
@@ -28,6 +31,7 @@ TOOL_GROUPS = {
 
 tools = [
     tool_search,
+    lsp_check,
     task_write,
     task_clear,
     research_task,

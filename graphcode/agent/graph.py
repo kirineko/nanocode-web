@@ -9,6 +9,7 @@
 消费并清空(见 llm.py: llm_call)。
 """
 
+from pathlib import Path
 from typing import Annotated, Literal, TypedDict
 
 from langchain.messages import AIMessage, AnyMessage, ToolMessage
@@ -20,8 +21,10 @@ from langgraph.types import Command, interrupt
 from graphcode.agent.compact import compact_node, needs_compaction
 from graphcode.agent.history import pending_tool_call
 from graphcode.agent.llm import llm_call
+from graphcode.agent.lsp import LANGUAGES
 from graphcode.agent.permissions import approval_request
 from graphcode.agent.tools import tools, tools_by_name
+from graphcode.agent.tools.diagnostics import check_paths, lsp_enabled
 from graphcode.common.runtime import is_cancelled, publish_runtime, should_abandon
 from graphcode.settings import (
     CANCELLED_TOOL_RESULT,
@@ -31,7 +34,7 @@ from graphcode.settings import (
 from graphcode.storage import checkpointer
 
 # 与 api.runtime.RECURSION_LIMIT 同源的兜底上限:主控制是 MAX_LLM_CALLS,这里只是保险
-RECURSION_LIMIT = MAX_LLM_CALLS * (len(tools) + 2) + 100
+RECURSION_LIMIT = MAX_LLM_CALLS * (len(tools) + 3) + 100
 
 
 # ---------------------------------------------------------------- 状态
@@ -133,13 +136,17 @@ def tool_node(state: dict, config: RunnableConfig | None = None):
     tool = tools_by_name.get(name)
     discovered_groups: list[str] | None = None
     task_update: dict | None = None
+    changed = None
     if tool is None:
         observation = f"error: unknown tool: {name}"
     else:
         try:
             # 传运行配置:research_task 据此隔离子图 thread_id 并累计本会话用量。
             observation = tool.invoke(tool_call["args"], config=config)
-            if name == "tool_search" and isinstance(observation, dict):
+            if name in {"write", "edit"} and isinstance(observation, dict):
+                changed = observation["changed"]
+                observation = observation["content"]
+            elif name == "tool_search" and isinstance(observation, dict):
                 # StructuredTool.invoke 会恢复 ContextVar,所以发现工具用结构化结果
                 # 把选择交给外层节点,而不是依赖工具内部 set ContextVar 泄漏。
                 discovered_groups = [str(group) for group in observation.get("tool_groups") or []]
@@ -164,7 +171,10 @@ def tool_node(state: dict, config: RunnableConfig | None = None):
 
     update = {
         "messages": [
-            ToolMessage(content=observation, tool_call_id=tool_call["id"], name=name)
+            ToolMessage(
+                content=observation, tool_call_id=tool_call["id"], name=name,
+                artifact={"changed": changed} if changed else None,
+            )
         ]
     }
     if discovered_groups is not None:
@@ -244,16 +254,48 @@ def after_compact(state: MessagesState) -> Literal["llm_call", "__end__"]:
     return "__end__" if compaction.get("manual") else "llm_call"
 
 
+def changed_files(state: MessagesState) -> list[tuple[ToolMessage, str]]:
+    """只取最近一次模型调用后写成功的文件,从回执恢复批次,不另维护跨轮队列。"""
+    changes = []
+    for msg in reversed(state["messages"]):
+        if not isinstance(msg, ToolMessage):
+            break
+        if isinstance(msg.artifact, dict) and (path := msg.artifact.get("changed")):
+            if Path(path).suffix in LANGUAGES:
+                changes.append((msg, path))
+    return changes
+
+
+def lsp_node(state: MessagesState):
+    """写入已进 checkpoint。中途暂停只需重跑诊断,不重复执行已经生效的 edit。"""
+    changes = changed_files(state)
+    if should_abandon():
+        # 插队时消费对应的 resume 值,保留上一批写入回执。
+        interrupt({"reason": "stopped by user", "node": "lsp_node"})
+        return {}
+    if not changes:
+        return {}
+    try:
+        report = check_paths([path for _, path in changes])
+    except Exception as exc:
+        report = f"LSP 未确认: {exc}"
+    if is_cancelled() and report == CANCELLED_TOOL_RESULT:
+        interrupt({"reason": "stopped by user", "node": "lsp_node"})
+        return {}
+    # 同 id 更新模型上下文中的工具结果,避免伪造调用或将不可信诊断升格为系统指令。
+    receipt = changes[0][0]
+    return {"messages": [receipt.model_copy(update={"content": f"{receipt.content}\n{report}"})]}
+
+
 def after_tool_node(
     state: MessagesState,
-) -> Literal["tool_node", "compact_node", "llm_call"]:
+) -> Literal["tool_node", "lsp_node", "compact_node", "llm_call"]:
     """还有未执行的 tool_call 就继续下一个;否则视上下文用量决定压缩或回到模型"""
     if pending_tool_call(state["messages"]) is not None:
         return "tool_node"
-    # 工具输出往往一次就顶掉几万 token,所以每轮工具执行完都检查一次用量
-    if needs_compaction(state):
-        return "compact_node"
-    return "llm_call"
+    if changed_files(state) and lsp_enabled():
+        return "lsp_node"
+    return route_entry(state)
 
 
 # ---------------------------------------------------------------- 组图
@@ -264,6 +306,7 @@ def build_graph():
 
     builder.add_node("llm_call", llm_call)
     builder.add_node("tool_node", tool_node)
+    builder.add_node("lsp_node", lsp_node)
     builder.add_node("limit_node", limit_node)
     builder.add_node("compact_node", compact_node)
 
@@ -273,8 +316,9 @@ def build_graph():
         "llm_call", should_continue, ["tool_node", "limit_node", END]
     )
     builder.add_conditional_edges(
-        "tool_node", after_tool_node, ["tool_node", "compact_node", "llm_call"]
+        "tool_node", after_tool_node, ["tool_node", "lsp_node", "compact_node", "llm_call"]
     )
+    builder.add_conditional_edges("lsp_node", route_entry, ["compact_node", "llm_call"])
     builder.add_edge("limit_node", END)
     return builder
 

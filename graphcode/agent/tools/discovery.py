@@ -22,6 +22,7 @@ def tool_search(query: str) -> dict[str, object]:
 
     text = query.lower()
     aliases = {
+        "lsp": ("lsp", "diagnostic", "type check", "typecheck", "类型检查", "诊断", "语法检查"),
         "web": ("web", "联网", "网页", "搜索", "search", "fetch", "http"),
         "research": ("research", "调研", "研究", "investigate", "资料"),
         "jobs": ("job", "后台", "服务", "进程", "server", "process", "watch"),
@@ -32,7 +33,7 @@ def tool_search(query: str) -> dict[str, object]:
             "content": (
                 "error: no optional tool group matched. Available groups: "
                 + ", ".join(sorted(TOOL_GROUPS))
-                + ". Try a capability such as web, research, or jobs."
+                + ". Try a capability such as lsp, web, research, or jobs."
             ),
             "tool_groups": list(loaded_tool_groups()),
         }

@@ -226,3 +226,19 @@ EMPTY_REPLY_PLACEHOLDER = "(上一轮模型没有输出正文:只返回了思考
 # 实测(openai SDK 直连 api.deepseek.com):空串、占位文本都认;只有「上一轮(最后一条 user
 # 之前)」的 assistant 不受约束。占位只是满足协议,别让模型误以为是自己想过的东西。
 REASONING_PLACEHOLDER = "(本轮思考内容未随历史保留)"
+
+# 原生服务器由应用管理,不执行项目里的 Node 插件。未设置时默认启用,显式空值表示禁用。
+LSP_ROOTS = (
+    tuple(filter(None, os.environ["GRAPHCODE_LSP_ROOTS"].split(os.pathsep)))
+    if "GRAPHCODE_LSP_ROOTS" in os.environ else None
+)
+# 六个官方归档实测 10.2–11.7 MB。首次下载独立计时,不给正常诊断增加等待预算。
+TSGO_DOWNLOAD_BYTES = 16 * 1024 * 1024
+TSGO_DOWNLOAD_TIMEOUT = 60.0
+LSP_MAX_FILES = 12  # 控制一次打开的文档数量,超出时提示分批
+LSP_FILE_BYTES = 512 * 1024  # 大型生成文件序列化和诊断代价高
+LSP_FRAME_BYTES = 8 * 1024 * 1024  # 防止异常协议帧无限分配内存
+LSP_TIMEOUT = 12.0  # 整批共用秒数,避免多个子项目叠加拖住对话
+LSP_POLL = 0.05  # 等待语言服务器时也要及时响应暂停
+LSP_MAX_ITEMS = 8  # 每个文件优先保留错误,防止一个文件挤掉其他诊断
+LSP_MESSAGE_CHARS = 240  # 类型展开可能很长,保留位置与错误码方便复查

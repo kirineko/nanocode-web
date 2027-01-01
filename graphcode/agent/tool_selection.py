@@ -12,6 +12,7 @@ from graphcode.common.runtime import active_skill_tools, loaded_tool_groups
 
 # 用较具体的动词/名词,不拿「任务」「搜索文件」这类常用词误开 jobs/web。
 _INTENT_WORDS = {
+    "lsp": ("lsp", "类型检查", "类型错误", "语法检查", "代码诊断", "type check", "typecheck", "diagnostics"),
     "research": (
         "research_task", "调研", "深入研究", "资料核实", "外部资料", "最新文档",
         "deep research", "investigate", "研究子代理", "深入调研", "查证",

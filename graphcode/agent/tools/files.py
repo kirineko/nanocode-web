@@ -326,7 +326,7 @@ def glob(pattern: str, path: str = ".") -> str:
 
 # ---------------------------------------------------------------- 写入
 @tool
-def write(path: str, content: str) -> str:
+def write(path: str, content: str) -> str | dict[str, str]:
     """Write content to a file, creating parent directories and overwriting if it exists.
 
     Usage:
@@ -345,13 +345,13 @@ def write(path: str, content: str) -> str:
         if is_cancelled():
             return CANCELLED_TOOL_RESULT
         file.write_text(content, encoding="utf-8")
-        return f"wrote {len(content)} chars to {path}"
+        return {"content": f"wrote {len(content)} chars to {path}", "changed": path}
     except Exception as err:
         return f"error: {err}"
 
 
 @tool
-def edit(path: str, old_text: str, new_text: str, replace_all: bool = False) -> str:
+def edit(path: str, old_text: str, new_text: str, replace_all: bool = False) -> str | dict[str, str]:
     """Replace an exact string in a file. `old_text` must match the file content exactly.
 
     Usage:
@@ -393,7 +393,7 @@ def edit(path: str, old_text: str, new_text: str, replace_all: bool = False) -> 
     file.write_text(updated, encoding="utf-8")
     replaced = count if replace_all else 1
     plural = "s" if replaced > 1 else ""
-    return f"edited {path} ({replaced} replacement{plural})"
+    return {"content": f"edited {path} ({replaced} replacement{plural})", "changed": path}
 
 
 @tool
