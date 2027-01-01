@@ -24,10 +24,11 @@
  *    - API Key:留空 = 不改(只改地址/模型不会把 key 弄丢);填了就先校验再存;
  *    - 接口地址 / 模型:总是随表单一起提交(空串 = 清掉,回落到默认值);
  *    - 「清除 Key」只清本地保存的,环境变量里的都还在;
- *    - 搜索那个勾选框是立即生效的([开/关] 直接存),不用再点保存。
+ *    - 开关与下拉(备用服务、联网、辅助功能)立即生效;手打的内容要点保存或回车,
+ *      没保存就切走/关窗会先问一句。
  */
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { RefObject } from "react";
 import {
   clearProviderKey,
@@ -45,6 +46,7 @@ import type {
   SearchProviderView,
 } from "../types";
 import { formatTokens } from "./ContextBar";
+import { Modal } from "./Modal";
 
 type Props = {
   config: ConfigView | null;
@@ -126,30 +128,33 @@ export function ConfigModal(props: Props) {
         null)
       : null;
 
-  // Esc 关闭(跟审批弹窗一致);输入法组合中用 isComposing 判
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !e.isComposing) onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  // 表单里有没有改了没存的内容(切换分类会重建表单,改动随之丢掉)
+  const dirtyRef = useRef(false);
+  const discard = () => !dirtyRef.current || window.confirm("有未保存的修改，确定放弃吗？");
+  const select = (next: Section) => {
+    if (next.kind === section.kind && next.name === section.name) return;
+    if (discard()) setSection(next);
+  };
+  const close = () => {
+    if (discard()) onClose();
+  };
+  const setDirty = useCallback((dirty: boolean) => {
+    dirtyRef.current = dirty;
+  }, []);
+
+  // Key 只对「用得上」的服务标红:新会话默认那家和启用中的备用;别家没配只是灰点
+  const needed = (name: string) =>
+    name === config?.provider || (config?.fallback.enabled && name === config.fallback.provider);
 
   return (
-    <div className="config-mask" onMouseDown={onClose}>
-      <div
-        className="config-modal"
-        role="dialog"
-        aria-modal="true"
-        aria-label="配置"
-        onMouseDown={(e) => e.stopPropagation()}
-      >
+    <Modal className="config-mask" label="设置" onClose={close}>
+      <div className="config-modal">
         <div className="config-modal-header">
           <div className="config-modal-heading">
             <span className="config-modal-title">设置</span>
             <span className="config-modal-subtitle">模型、联网与工作方式</span>
           </div>
-          <button className="config-modal-close" onClick={onClose} title="关闭 (Esc)" aria-label="关闭设置">
+          <button className="config-modal-close" onClick={close} title="关闭 (Esc)" aria-label="关闭设置">
             ✕
           </button>
         </div>
@@ -160,15 +165,19 @@ export function ConfigModal(props: Props) {
             {modelProviders.map((item) => (
               <button
                 key={item.name}
-                role="tab"
-                aria-selected={section.kind === "model" && selectedModel?.name === item.name}
+                aria-current={section.kind === "model" && selectedModel?.name === item.name}
                 title={item.hint}
                 className={`config-nav-item ${
                   section.kind === "model" && selectedModel?.name === item.name ? "active" : ""
                 }`}
-                onClick={() => setSection({ kind: "model", name: item.name })}
+                onClick={() => select({ kind: "model", name: item.name })}
               >
-                <span className={`config-nav-dot ${item.api_key_source}`} />
+                <span
+                  className={`config-nav-dot ${
+                    !item.api_key_set && needed(item.name) ? "missing" : item.api_key_source
+                  }`}
+                  title={item.api_key_set ? "API Key 已就绪" : "未配置 API Key"}
+                />
                 <span className="config-nav-name">{item.label}</span>
                 {item.name === config?.provider && <span className="config-tab-badge">默认</span>}
               </button>
@@ -176,10 +185,9 @@ export function ConfigModal(props: Props) {
 
             <div className="config-nav-title">工作方式</div>
             <button
-              role="tab"
-              aria-selected={section.kind === "fallback"}
+              aria-current={section.kind === "fallback"}
               className={`config-nav-item ${section.kind === "fallback" ? "active" : ""}`}
-              onClick={() => setSection({ kind: "fallback", name: "fallback" })}
+              onClick={() => select({ kind: "fallback", name: "fallback" })}
             >
               <span className={`config-nav-dot ${config?.fallback.enabled ? "saved" : "none"}`} />
               <span className="config-nav-name">备用服务</span>
@@ -187,29 +195,28 @@ export function ConfigModal(props: Props) {
             {searchProviders.map((item) => (
               <button
                 key={item.name}
-                role="tab"
-                aria-selected={section.kind === "search" && selectedSearch?.name === item.name}
+                aria-current={section.kind === "search" && selectedSearch?.name === item.name}
                 className={`config-nav-item ${
                   section.kind === "search" && selectedSearch?.name === item.name ? "active" : ""
                 }`}
-                onClick={() => setSection({ kind: "search", name: item.name })}
+                onClick={() => select({ kind: "search", name: item.name })}
               >
                 <span className={`config-nav-dot ${dotOf(item)}`} />
                 <span className="config-nav-name">联网搜索</span>
               </button>
             ))}
             <button
-              role="tab"
-              aria-selected={section.kind === "general"}
+              aria-current={section.kind === "general"}
               className={`config-nav-item ${section.kind === "general" ? "active" : ""}`}
-              onClick={() => setSection({ kind: "general", name: "general" })}
+              onClick={() => select({ kind: "general", name: "general" })}
             >
-              <span className="config-nav-dot saved" />
+              {/* 没有「配没配」可言,占位只为对齐 */}
+              <span className="config-nav-dot blank" />
               <span className="config-nav-name">辅助功能</span>
             </button>
 
             <div className="config-nav-note">
-              <span>保存后立即生效</span>
+              <span>开关即时生效，文字项需保存</span>
               <span>会话模型在输入区切换</span>
             </div>
           </nav>
@@ -232,6 +239,7 @@ export function ConfigModal(props: Props) {
                   active={selectedModel.name === config?.provider}
                   isFallback={selectedModel.name === fallbackProvider && fallbackEnabled}
                   onChange={onChange}
+                  onDirtyChange={setDirty}
                 />
               </>
             )}
@@ -316,6 +324,7 @@ export function ConfigModal(props: Props) {
                   key={`search:${selectedSearch.name}`}
                   provider={selectedSearch}
                   onChange={onChange}
+                  onDirtyChange={setDirty}
                 />
               </>
             )}
@@ -363,8 +372,24 @@ export function ConfigModal(props: Props) {
           </div>
         </div>
       </div>
-    </div>
+    </Modal>
   );
+}
+
+/** 把表单「有没有未保存内容」报给弹窗;卸载时清掉 */
+function useReportDirty(dirty: boolean, onDirtyChange: (dirty: boolean) => void) {
+  useEffect(() => {
+    onDirtyChange(dirty);
+    return () => onDirtyChange(false);
+  }, [dirty, onDirtyChange]);
+}
+
+/** 操作栏里的状态:有未保存内容时先说这个,出错/警告则让位给提示本身 */
+function FormStatus({ dirty, notice }: { dirty: boolean; notice: Notice | null }) {
+  if (dirty && (!notice || notice.kind === "ok")) {
+    return <span className="config-dirty">有未保存的修改</span>;
+  }
+  return notice ? <ConfigNotice notice={notice} /> : null;
 }
 
 /** 搜索那一项的圆点:看联网是不是真的生效(有 Key 且没被关掉) */
@@ -429,7 +454,7 @@ function KeyField({
           className="config-eye"
           onClick={() => setShow((v) => !v)}
           title={show ? "隐藏" : "显示"}
-          tabIndex={-1}
+          aria-label={show ? "隐藏 API Key" : "显示 API Key"}
           type="button"
         >
           {show ? "🙈" : "👁"}
@@ -448,12 +473,14 @@ function ProviderForm({
   active,
   isFallback,
   onChange,
+  onDirtyChange,
 }: {
   provider: ProviderView;
   active: boolean;
   /** 这家正是启用中的备用服务:设成默认会让备用自动关掉,要告诉用户 */
   isFallback: boolean;
   onChange: (config: ConfigView) => void;
+  onDirtyChange: (dirty: boolean) => void;
 }) {
   const [keyInput, setKeyInput] = useState("");
   const [baseInput, setBaseInput] = useState(provider.base_url);
@@ -468,6 +495,19 @@ function ProviderForm({
   const [pickedWindow, setPickedWindow] = useState<number | null>(null);
   const [loadingModels, setLoadingModels] = useState(false);
   const [modelsError, setModelsError] = useState("");
+
+  const dirty =
+    keyInput.trim() !== "" ||
+    baseInput.trim() !== provider.base_url ||
+    modelInput.trim() !== provider.model;
+  useReportDirty(dirty, onDirtyChange);
+
+  const submitOnEnter = (e: React.KeyboardEvent) => {
+    if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+      e.preventDefault();
+      void save();
+    }
+  };
 
   useEffect(() => {
     keyRef.current?.focus();
@@ -625,6 +665,7 @@ function ProviderForm({
         value={baseInput}
         placeholder={provider.default_base}
         onChange={(e) => setBaseInput(e.target.value)}
+        onKeyDown={submitOnEnter}
         disabled={busy}
         spellCheck={false}
         autoComplete="off"
@@ -664,6 +705,7 @@ function ProviderForm({
             value={modelInput}
             placeholder={provider.default_model}
             onChange={(e) => setModelInput(e.target.value)}
+            onKeyDown={submitOnEnter}
             disabled={busy}
             spellCheck={false}
             autoComplete="off"
@@ -679,7 +721,13 @@ function ProviderForm({
           {loadingModels ? "…" : usingSelect ? "↻" : "获取列表"}
         </button>
       </div>
-      {modelsError && <span className="config-hint none">{modelsError}</span>}
+      {modelsError && (
+        <span className="config-hint none" title={modelsError}>
+          {modelsError.startsWith("无法连接")
+            ? "连不上这个接口地址，确认服务已启动；也可以直接手填模型名"
+            : modelsError}
+        </span>
+      )}
     </div>
 
     {/* 汇总一行:已保存生效的模型与窗口(窗口是按它算用量条与自动压缩阈值的) */}
@@ -716,8 +764,12 @@ function ProviderForm({
           )}
         </div>
         <div className="config-action-primary">
-          {notice && <ConfigNotice notice={notice} />}
-          <button className="config-btn primary config-save" onClick={() => void save()} disabled={busy}>
+          <FormStatus dirty={dirty} notice={notice} />
+          <button
+            className="config-btn primary config-save"
+            onClick={() => void save()}
+            disabled={busy || !dirty}
+          >
             {busy ? "保存中…" : "保存更改"}
           </button>
         </div>
@@ -736,14 +788,19 @@ function ProviderForm({
 function SearchForm({
   provider,
   onChange,
+  onDirtyChange,
 }: {
   provider: SearchProviderView;
   onChange: (config: ConfigView) => void;
+  onDirtyChange: (dirty: boolean) => void;
 }) {
   const [keyInput, setKeyInput] = useState("");
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<Notice | null>(null);
   const keyRef = useRef<HTMLInputElement>(null);
+
+  const dirty = keyInput.trim() !== "";
+  useReportDirty(dirty, onDirtyChange);
 
   useEffect(() => {
     keyRef.current?.focus();
@@ -864,8 +921,12 @@ function SearchForm({
           )}
         </div>
         <div className="config-action-primary">
-          {notice && <ConfigNotice notice={notice} />}
-          <button className="config-btn primary config-save" onClick={() => void save()} disabled={busy}>
+          <FormStatus dirty={dirty} notice={notice} />
+          <button
+            className="config-btn primary config-save"
+            onClick={() => void save()}
+            disabled={busy || !dirty}
+          >
             {busy ? "保存中…" : "保存更改"}
           </button>
         </div>

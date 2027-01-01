@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { listDirs } from "../api";
 import type { DirEntry } from "../api";
+import { Modal } from "./Modal";
 
 /** 选择工作区:从最近用过的里挑,或逐级浏览目录。打开着某个会话时,
  *  可以在所选目录新建会话,也可以把当前会话切过去。 */
@@ -67,13 +68,8 @@ export function WorkspacePicker({
   };
 
   return (
-    <div className="workspace-mask" onClick={onClose}>
-      <div
-        className="workspace-modal"
-        role="dialog"
-        aria-modal="true"
-        onClick={(e) => e.stopPropagation()}
-      >
+    <Modal className="workspace-mask" label="选择工作区" onClose={onClose}>
+      <div className="workspace-modal">
         <div className="workspace-header">
           <span className="workspace-title">选择工作区</span>
           <span className="workspace-hint">
@@ -195,6 +191,6 @@ export function WorkspacePicker({
           )}
         </div>
       </div>
-    </div>
+    </Modal>
   );
 }

@@ -23,6 +23,28 @@ export function JobsDrawer({ open, sessionId, onCounts, onClose }: Props) {
   const jobs = useJobs(open, sessionId, onCounts);
   const [cmd, setCmd] = useState("");
   const logRef = useRef<HTMLPreElement>(null);
+  const drawerRef = useRef<HTMLElement>(null);
+  const closeRef = useRef<HTMLButtonElement>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
+  // 打开时焦点移进抽屉,Esc 关闭,关掉后还给顶栏的「服务」按钮
+  useEffect(() => {
+    if (!open) return;
+    closeRef.current?.focus();
+    const onKey = (e: KeyboardEvent) => {
+      // 上面盖着弹窗时 Esc 归弹窗
+      if (e.key === "Escape" && !e.isComposing && !e.defaultPrevented) onCloseRef.current();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      const active = document.activeElement;
+      if (!active || active === document.body || drawerRef.current?.contains(active)) {
+        document.querySelector<HTMLButtonElement>(".jobs-btn")?.focus();
+      }
+    };
+  }, [open]);
 
   // 新日志到来时滚动到底部(用户翻上去看旧日志时不强拉)
   useEffect(() => {
@@ -48,13 +70,14 @@ export function JobsDrawer({ open, sessionId, onCounts, onClose }: Props) {
         aria-hidden={!open}
       />
       <aside
+        ref={drawerRef}
         className={`drawer ${open ? "open" : ""}`}
         aria-label="后台服务"
-        aria-hidden={!open}
+        inert={!open}
       >
         <div className="drawer-head">
           <span className="drawer-title">▶ 后台服务</span>
-          <button className="drawer-close" onClick={onClose} title="关闭">
+          <button ref={closeRef} className="drawer-close" onClick={onClose} title="关闭 (Esc)" aria-label="关闭后台服务">
             ×
           </button>
         </div>

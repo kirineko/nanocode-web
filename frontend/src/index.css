@@ -2718,6 +2718,25 @@ body {
   cursor: not-allowed;
 }
 
+/* <dialog> 铺满视口当遮罩用,清掉浏览器给它的默认尺寸与边框;卡片在里面居中 */
+.modal {
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  border: 0;
+  color: inherit;
+}
+
+.modal:not([open]) {
+  display: none;
+}
+
+.modal::backdrop {
+  background: transparent;
+}
+
 /* 工作区选择弹窗 */
 .workspace-mask {
   position: fixed;
@@ -3885,8 +3904,13 @@ body {
    层级,避免大号说明文字、分散的保存按钮和「高级设置抢占主表单」的错觉。 */
 .config-modal {
   width: min(920px, 100%);
-  max-height: min(780px, 92vh);
+  /* 固定高度而不是随内容撑开:各分类长短不一,切换时整个弹窗会跟着跳 */
+  height: min(700px, 100%);
   border-radius: 16px;
+}
+
+.config-modal-body {
+  flex: 1 1 auto;
 }
 
 .config-modal-header {
@@ -3944,6 +3968,20 @@ body {
 
 .config-nav-dot.none {
   background: var(--border);
+}
+
+/* 红色只留给「用得上却没配」,没配但用不上的保持灰色 */
+.config-nav-dot.missing {
+  background: var(--red);
+}
+
+.config-nav-dot.blank {
+  visibility: hidden;
+}
+
+.config-dirty {
+  font-size: 11px;
+  color: var(--amber, #9a6700);
 }
 
 .config-pane {
@@ -4016,7 +4054,12 @@ body {
 }
 
 .config-actions {
+  /* 表单比面板高时保存按钮仍看得见 */
+  position: sticky;
+  bottom: 0;
   min-height: 66px;
+  margin-right: -30px;
+  margin-left: -30px;
   gap: 12px;
   padding: 14px 30px;
   background: color-mix(in srgb, var(--panel) 65%, var(--bg));
@@ -4169,6 +4212,8 @@ body {
   .config-actions {
     align-items: stretch;
     flex-direction: column;
+    margin-right: -20px;
+    margin-left: -20px;
     padding: 14px 20px;
   }
 
@@ -4185,7 +4230,7 @@ body {
    滚动条,主内容全宽;服务名仍可横向浏览,不缩小到不可读。 */
 @media (max-width: 480px) {
   .config-modal {
-    max-height: calc(100dvh - 20px);
+    height: 100%;
   }
 
   .config-modal-body {
@@ -4195,6 +4240,7 @@ body {
 
   .config-nav {
     display: flex;
+    flex-direction: row;
     flex: 0 0 auto;
     gap: 4px;
     width: 100%;
@@ -4211,6 +4257,7 @@ body {
 
   .config-nav-item {
     flex: 0 0 auto;
+    width: auto;
     min-height: 34px;
     padding: 7px 10px;
     white-space: nowrap;
