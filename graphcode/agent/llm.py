@@ -13,6 +13,7 @@ from graphcode import config, storage
 from graphcode.agent.history import (
     ensure_tool_results,
     evict_old_tool_results,
+    repair_empty_assistant,
     shrink_old_tool_args,
 )
 from graphcode.agent.tools import active_tools, tools_for_groups
@@ -31,6 +32,7 @@ from graphcode.settings import (
     AUX_REASONING_EFFORT,
     BASH_TIMEOUT,
     DEFAULT_REASONING_EFFORT,
+    EMPTY_REPLY_PLACEHOLDER,
     REASONING_EFFORTS,
     SUMMARY_MAX_TOKENS,
     USER_AGENT,
@@ -322,6 +324,10 @@ def llm_call(state: dict, config: RunnableConfig | None = None):
     # 通知若曾写进 messages,修复悬空 tool_call 时也必须带上,不能一边流水有通知、
     # 一边 checkpoint 悄悄丢掉同一条系统事实。
     messages = [*ensure_tool_results(messages)]
+    # 历史里不能留空正文的 assistant 消息:Kimi 会 400「role 'assistant' must not be
+    # empty」,而这条消息会一直留在 checkpoint 里,每次请求都带着 → 会话永久卡死。
+    # 修复后要写回状态(和下面的截短/替身一样),否则每轮都重算。
+    messages, repaired = repair_empty_assistant(messages)
 
     # 用户消息到达即重置步数预算(和「本轮第一次调用模型」同一个语义)
     last = messages[-1]
@@ -384,11 +390,19 @@ def llm_call(state: dict, config: RunnableConfig | None = None):
         # 累计进会话用量:界面的「本会话缓存命中率」用它(旧消息的 usage 会被压缩删掉)
         record_usage(config, acc.usage_metadata)
 
+    # 模型只写了思考、正文和工具调用都空(实测 Kimi 把自家聊天模板的调用标记写进了
+    # reasoning_content,content 就是空串;流里一个 chunk 都没有时也走到这里):这样一条空
+    # assistant 消息写进 checkpoint 就是毒,下一次请求 Kimi 直接 400、会话永久卡死。
+    # 在落库这一步就填上占位文案:用户看得见「这轮模型什么都没说」,历史也合法。
+    if not response.tool_calls and not response.invalid_tool_calls:
+        if not message_text(response.content).strip():
+            response = response.model_copy(update={"content": EMPTY_REPLY_PLACEHOLDER})
+
     # 改动过的消息与 response 一起写回:同 id 的消息原位替换,新回复追加在末尾。
     # 插队/排队的用户消息也要写回(它们得留在历史里),同时把 user_input 清空 ——
     # 不清的话下一轮还会再并一遍,消息就重复了。
     return {
-        "messages": [*shrunk, *evicted, *queued_input, *notice_input, response],
+        "messages": [*repaired, *shrunk, *evicted, *queued_input, *notice_input, response],
         "llm_calls": llm_calls,
         "user_input": None,
         "tool_groups": list(selected_groups),

@@ -11,6 +11,7 @@ from graphcode.common.text import (
     message_text,
 )
 from graphcode.settings import (
+    EMPTY_REPLY_PLACEHOLDER,
     EVICT_ARG_MAX_CHARS,
     EVICT_PREVIEW_CHARS,
     EVICT_TOOL_ARG_KEEP_TOKENS,
@@ -98,6 +99,34 @@ def ensure_tool_results(messages: list[AnyMessage]) -> list[AnyMessage]:
         repaired.append(msg)
         i += 1
     return repaired
+
+
+def repair_empty_assistant(messages: list[AnyMessage]) -> tuple[list[AnyMessage], list[AnyMessage]]:
+    """把「空正文、又没有工具调用」的 AIMessage 换成占位文案(保留原 id)。
+
+    为什么必须修:Kimi 的 API 直接 400「the message at position N with role 'assistant' must
+    not be empty」—— 一条空 assistant 消息进了 checkpoint,整条会话就永久卡死(每次请求都带
+    着它,点「继续运行」也只是再报一次同样 400)。它是怎么来的:模型只写思考、正文和
+    tool_calls 都空(实测 Kimi 把自家聊天模板的工具调用标记写进了 reasoning_content,
+    报文里 content 是空串;DeepSeek 容忍空 content,所以只在 Kimi 上炸)。
+
+    只动「文本为空 & tool_calls 与 invalid_tool_calls 都空」的 AIMessage:带调用的消息由
+    `ensure_tool_results` 管配对,不能碰;内容非空的正常消息当然也不动。
+    返回 (新消息列表, 被改动的消息列表);改动保留原 id,写回状态时是原位替换。
+    """
+    updated: dict[int, AIMessage] = {}
+    for i, msg in enumerate(messages):
+        if not isinstance(msg, AIMessage):
+            continue
+        if msg.tool_calls or msg.invalid_tool_calls:
+            continue
+        if message_text(msg.content).strip():
+            continue
+        updated[i] = msg.model_copy(update={"content": EMPTY_REPLY_PLACEHOLDER})
+    if not updated:
+        return messages, []
+    new_messages = [updated.get(i, msg) for i, msg in enumerate(messages)]
+    return new_messages, list(updated.values())
 
 
 def _evict_stub(text: str, label: str) -> str:

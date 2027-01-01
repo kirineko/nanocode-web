@@ -21,7 +21,7 @@ from langgraph.graph.message import REMOVE_ALL_MESSAGES
 from langgraph.types import interrupt
 
 from graphcode import config
-from graphcode.agent.history import ensure_tool_results, split_history
+from graphcode.agent.history import ensure_tool_results, repair_empty_assistant, split_history
 from graphcode.agent.llm import build_system_prompt, record_usage, summary_model
 from graphcode.agent.usage import context_usage
 from graphcode.common.runtime import is_cancelled, set_loaded_tool_groups
@@ -241,7 +241,7 @@ def summarize(
         prompt = [
             SystemMessage(content=build_system_prompt(existing_summary, history_path))
         ]
-        prompt += ensure_tool_results(messages)
+        prompt += repair_empty_assistant(ensure_tool_results(messages))[0]
         prompt.append(HumanMessage(content="\n\n".join(filter(None, [
             SUMMARY_PROMPT,
             _notes(existing_summary, focus),

@@ -198,3 +198,14 @@ INTERRUPTED_TOOL_RESULT = "error: tool call was interrupted before returning a r
 # 有一条配对的 ToolMessage,否则下一轮请求会因为「assistant 的 tool_calls 后面没有 tool 消息」
 # 直接 400(_convert_message_to_dict 会把 invalid 调用混在 tool_calls 里发出去)
 MALFORMED_TOOL_RESULT = "error: tool call could not be executed — arguments were malformed or truncated"
+
+# 模型回了「空正文」时的占位文案(assistant 消息的 content)。
+# 起因:模型偶尔只写思考、正文和 tool_calls 都是空的(实测 Kimi Code k3.1-pro-highspeed:思考里
+# 混进了它自己聊天模板的工具调用标记 `<|open|>tools<|sep|><|open|>call tool="edit"…`,API 按
+# 纯文本 reasoning_content 返回,content 是空串)。这条空 assistant 消息一旦进 checkpoint 就是
+# 历史里的毒:下一次请求 Kimi 直接 400「the message at position N with role 'assistant' must
+# not be empty」,会话永久卡死(点「继续运行」只会再报一次同样的 400)。DeepSeek 容忍空 content,
+# 所以这个坑只在 Kimi 上炸。
+# 占位而不是丢弃:① 空 content 本身非法,必须给点文字;② 保留这条 turn 才看得出「模型这轮
+# 什么都没说」,也保住 user/assistant 交替;③ 发给模型时它读得出自己上一轮没有输出。
+EMPTY_REPLY_PLACEHOLDER = "(上一轮模型没有输出正文:只返回了思考内容,没有文本也没有工具调用)"
