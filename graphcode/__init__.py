@@ -10,3 +10,13 @@
   api/          HTTP 服务:路由、流式事件、worker
   cli.py        命令行交互入口
 """
+
+# 版本号只在 pyproject.toml 里维护一份(release.sh 用 uv version 改它),这里用
+# importlib.metadata 读已安装分发的元数据,避免出现第二处要同步的数字。
+# 从源码目录直接跑(没装成分发)时读不到,回落到 "dev"。
+try:
+    from importlib.metadata import version as _metadata_version
+
+    __version__ = _metadata_version("graphcode-cli")
+except Exception:  # 包没安装(比如源码目录里直接跑)时不影响导入
+    __version__ = "dev"

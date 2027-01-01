@@ -107,8 +107,8 @@ def build_parser() -> argparse.ArgumentParser:
         "command",
         nargs="?",
         default="web",
-        choices=("web", "chat"),
-        help="web = 起 Web 界面(默认);chat = 终端里交互",
+        choices=("web", "chat", "version"),
+        help="web = 起 Web 界面(默认);chat = 终端里交互;version = 打印版本号后退出",
     )
     parser.add_argument("--host", default=DEFAULT_HOST, help=f"监听地址(默认 {DEFAULT_HOST})")
     parser.add_argument(
@@ -122,9 +122,32 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def print_version() -> None:
+    """打印版本号与它的来源。
+
+    为什么连来源一起打:本机常常同时存在「uv tool 装的分发」和「仓库 .venv 里的
+    开发版」两个 graphcode(实测 PATH 里命中的是 .venv 那个,版本却比 PyPI 上的旧),
+    只报一个数字分不清自己跑的是哪份。
+    """
+    from graphcode import __version__
+
+    print(f"graphcode {__version__}")
+    try:
+        import graphcode
+
+        origin = os.path.dirname(os.path.abspath(graphcode.__file__))
+    except Exception:
+        origin = ""
+    print(f"   代码位置 {origin or '未知'}")
+    print(f"   Python   {sys.version.split()[0]}  ({sys.executable})")
+
+
 def main(argv: list[str] | None = None) -> int:
-    """`graphcode` 的总入口:默认起 Web,`chat` 走终端 REPL。"""
+    """`graphcode` 的总入口:默认起 Web,`chat` 走终端 REPL,`version` 打印版本。"""
     args = build_parser().parse_args(argv)
+    if args.command == "version":
+        print_version()
+        return 0
     if args.command == "chat":
         from graphcode.cli import main as chat_main
 
