@@ -74,7 +74,7 @@ export type AgentEvent =
   /** 队列快照:入队、撤销、交接都发同一份,前端不自行推断处理顺序 */
   | { type: "queue_updated"; items: QueuedInput[] }
   /** 运行中排队/插队的消息被消费了:前端把「排队中」占位换成正式回合 */
-  | { type: "queue_consumed"; items: { id: string; text: string }[] }
+  | { type: "queue_consumed"; items: { id: string; text: string; images?: string[] }[] }
   | { type: "done" };
 
 // ------------------------------------------------------------------ 通用请求

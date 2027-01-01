@@ -16,6 +16,14 @@ import {
   pauseRunningTurns,
 } from "../utils/turns";
 
+// 直接发送与排队交接共用同一渲染路径,纯图片消息也要在历史刷新前显示。
+function userParts(text: string, urls: string[] = []): Part[] {
+  const parts: Part[] = [];
+  if (text) parts.push({ kind: "text", text });
+  for (const url of urls) parts.push({ kind: "image", url });
+  return parts;
+}
+
 /**
  * 生成事件处理函数:同一轮的所有事件共用一个 parts 数组(即当前助手回合)。
  * token 节流:模型每秒会推几十个 token 事件(平均每个只有 2 个字符),每个都 setState
@@ -242,7 +250,7 @@ export function createEventHandler(store: ChatStore, slice: ChatSlice, parts: Pa
           ...prev,
           ...items.map((item) => ({
             role: "user" as const,
-            parts: [{ kind: "text" as const, text: item.text }],
+            parts: userParts(item.text, item.images),
           })),
           { role: "assistant" as const, parts: [] },
         ]);
@@ -312,7 +320,8 @@ export function useChatRun(
     slice.setBudgetLimit(null);
     // 会话正在跑时不动 streaming / stopping:后端会回 202(排队/插队),当前那条流
     // (或轮询)还在推事件,状态归它管 —— 这里改了就会卡在「运行中」出不来
-    const alreadyRunning = slice.streaming || slice.remoteRunning;
+    const localStream = slice.streaming;
+    const alreadyRunning = localStream || slice.remoteRunning;
     if (!alreadyRunning) {
       slice.setStopping(false);
       slice.setStreaming(true);
@@ -327,12 +336,9 @@ export function useChatRun(
     const before = slice.turnsRef.current;
     if (!alreadyRunning) {
       const cleaned = cancelRunningTurns(before);
-      const userParts: Part[] = [];
-      if (message) userParts.push({ kind: "text", text: message });
-      for (const image of attached) userParts.push({ kind: "image", url: image.url });
       slice.applyTurns([
         ...cleaned,
-        { role: "user", parts: userParts.length ? userParts : [{ kind: "text", text: "" }] },
+        { role: "user", parts: userParts(message, attached.map((image) => image.url)) },
         { role: "assistant", parts: [] },
       ]);
     }
@@ -390,7 +396,8 @@ export function useChatRun(
       if (!alreadyRunning) slice.applyTurns(before);
       // 但要在界面上看得见「我已经发了」:记进排队占位列表,由 ChatArea 画成
       // 带「排队中 / 插队中」标记的气泡;等它进了历史流水(消费掉)自动撤掉
-      slice.setQueued(ack.items);
+      // 本地流按顺序推送队列变更。迟到的 202 快照可能比已消费事件旧,不能覆盖它。
+      if (!localStream) slice.setQueued(ack.items);
       // 受理结果直接写在气泡下面:不再复用红色错误横幅(正常排队不是错误)。
       // React 提交后再滚一次,否则这里量到的 scrollHeight 还没有新气泡的高度。
       if (alreadyRunning) {

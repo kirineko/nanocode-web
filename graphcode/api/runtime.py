@@ -4,7 +4,7 @@ import queue
 import threading
 import uuid
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, override
 
 from langchain_core.runnables import RunnableConfig
 
@@ -42,22 +42,10 @@ class Session:
     queued_lock: threading.Lock = field(default_factory=threading.Lock)
     # 当前这条 NDJSON 流的事件队列(定义见 EventQueue 之后):worker 收尾时若有
     # 插队/排队消息,续跑的一轮复用这条活流推事件,前端无感衔接(见 worker.enqueue_queued)
-    run_events: "EventQueue | None" = None
+    run_events: EventQueue | None = None
     # 是否允许用模型自动起标题(前端配置面板的开关,随 /api/chat 一起带上来;
     # 不落库:每次请求都会带,没带就沿用这里的默认值)
     auto_title: bool = AUTO_TITLE
-    # 只由本次 /skill 命令设置;worker 收尾清空,不能跨普通用户消息残留。
-    active_skill_tools: tuple[str, ...] = ()
-    # 本次连续运行的可选工具组;下一条独立用户消息重新选择,避免历史无限累积。
-    loaded_tool_groups: tuple[str, ...] = ()
-
-    @property
-    def has_waiting(self) -> bool:
-        with self.queued_lock:
-            return bool(self.queued)
-
-    def is_cancelled(self) -> bool:
-        return self.stop_signal.requested()
 
 
 def queue_snapshot(session: Session) -> list[dict]:
@@ -81,9 +69,10 @@ def publish_queue(session: Session) -> None:
         # handing_off 是 worker 内部状态:queue_consumed 会把这一批换成正式消息。
         # 若把整份快照又发回去,旧前端已经删掉占位后会被这份快照重新加回来。
         items = [item for item in queue_snapshot(session) if item["status"] == "waiting"]
-    events = session.run_events
-    if events is not None:
-        events.put({"type": "queue_updated", "items": items})
+        # 快照与发送在同一临界区,否则旧快照可能晚于撤销事件到达。
+        events = session.run_events
+        if events is not None:
+            events.put({"type": "queue_updated", "items": items})
 
 
 class EventQueue(queue.Queue):
@@ -97,6 +86,7 @@ class EventQueue(queue.Queue):
 
     abandoned: bool = False
 
+    @override
     def put(self, item: Any, block: bool = True, timeout: float | None = None) -> None:
         if self.abandoned:
             return

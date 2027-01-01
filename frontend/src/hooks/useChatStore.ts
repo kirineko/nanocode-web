@@ -17,7 +17,7 @@ import { useReducer, useRef, useState } from "react";
 import type { Dispatch, SetStateAction } from "react";
 import { fetchSession, fetchSessions } from "../api";
 import { EMPTY_HISTORY, NEW_SESSION_APPROVAL, NEW_SESSION_EFFORT } from "../constants";
-import { dropLandedQueued, markAwaitingTurns, mergeIncrement } from "../utils/turns";
+import { markAwaitingTurns, mergeIncrement } from "../utils/turns";
 import type {
   ApprovalRequest,
   BudgetLimit,
@@ -395,12 +395,6 @@ export function useChatStore(): ChatStore {
       applyIncrement: (increment) => {
         const next = mergeIncrement(read(k()).turns, increment);
         if (next !== null) applyTurns(next);
-        // 排队消息落地(进了历史流水)就把占位气泡撤掉
-        const queued = read(k()).queued;
-        if (queued.length > 0) {
-          const rest = dropLandedQueued(queued, read(k()).turns);
-          if (rest !== queued) write(k(), { queued: rest });
-        }
       },
       markAwaiting: (toolCallId) => {
         const cur = read(k()).turns;
@@ -455,8 +449,6 @@ export function useChatStore(): ChatStore {
             canResume: detail.can_resume,
             approval: detail.pending_approval ?? null,
             remoteRunning: detail.status === "running",
-            // 排队时留的占位气泡:这条消息已经进了流水(或者这一轮早结束了)就撤掉
-            queued: dropLandedQueued(read(id).queued, detail.turns),
           });
           slice.applyDetail(detail);
         } catch {

@@ -7,6 +7,7 @@ import time
 from graphcode.storage import history, usage
 from graphcode.storage.db import (
     DEFAULT_APPROVAL,
+    DEFAULT_REASONING_EFFORT,
     STATUS_IDLE,
     TITLE_MAX,
     _conn,
@@ -34,48 +35,38 @@ def touch_session(
     status: str | None = None,
     approval_required: bool | None = None,
     provider: str | None = None,
+    reasoning_effort: str | None = None,
+    workspace: str | None = None,
 ) -> None:
-    """创建会话记录或刷新其 updated_at。
-
-    message 只在标题为空时用来生成标题(即首条消息);status 为 None 时保持不变。
-    approval_required / provider 只在新建时生效(None 用默认值),之后由
-    set_approval_required / set_provider 改。
-    """
-    now = time.time()
+    """一条语句提交状态和设置,防止启动失败时只写入一半。None 表示保留已有设置。"""
     with _lock, _conn:
-        row = _conn.execute(
-            "SELECT title FROM sessions WHERE session_id = ?", (session_id,)
-        ).fetchone()
-        if row is None:
-            title = derive_title(message) if message else ""
-            _conn.execute(
-                "INSERT INTO sessions "
-                "(session_id, title, created_at, updated_at, status, approval_required, "
-                "provider) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (
-                    session_id,
-                    title,
-                    now,
-                    now,
-                    status or STATUS_IDLE,
-                    int(DEFAULT_APPROVAL if approval_required is None else approval_required),
-                    provider or "",
-                ),
+        _conn.execute(
+            """
+            INSERT INTO sessions (
+                session_id, title, created_at, updated_at, status, approval_required,
+                provider, reasoning_effort, workspace
+            ) VALUES (
+                :id, :title, :now, :now, COALESCE(:status, :idle),
+                COALESCE(:approval, :default_approval), COALESCE(:provider, ''),
+                COALESCE(:effort, :default_effort), COALESCE(:workspace, '')
             )
-            return
-        title = row["title"] or (derive_title(message) if message else "")
-        if status is None:
-            _conn.execute(
-                "UPDATE sessions SET title = ?, updated_at = ? WHERE session_id = ?",
-                (title, now, session_id),
-            )
-        else:
-            _conn.execute(
-                "UPDATE sessions SET title = ?, updated_at = ?, status = ? "
-                "WHERE session_id = ?",
-                (title, now, status, session_id),
-            )
+            ON CONFLICT(session_id) DO UPDATE SET
+                title = CASE WHEN title = '' THEN :title ELSE title END,
+                updated_at = :now,
+                status = COALESCE(:status, status),
+                approval_required = COALESCE(:approval, approval_required),
+                provider = COALESCE(:provider, provider),
+                reasoning_effort = COALESCE(:effort, reasoning_effort),
+                workspace = COALESCE(:workspace, workspace)
+            """,
+            {
+                "id": session_id, "title": derive_title(message or ""), "now": time.time(),
+                "status": status, "idle": STATUS_IDLE, "approval": approval_required,
+                "default_approval": DEFAULT_APPROVAL, "provider": provider,
+                "effort": reasoning_effort, "default_effort": DEFAULT_REASONING_EFFORT,
+                "workspace": workspace,
+            },
+        )
 
 
 def set_approval_required(session_id: str, enabled: bool) -> None:

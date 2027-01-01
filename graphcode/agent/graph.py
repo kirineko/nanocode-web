@@ -22,7 +22,7 @@ from graphcode.agent.history import pending_tool_call
 from graphcode.agent.llm import llm_call
 from graphcode.agent.permissions import approval_request
 from graphcode.agent.tools import tools, tools_by_name
-from graphcode.common.runtime import is_cancelled, loaded_tool_groups, should_abandon
+from graphcode.common.runtime import is_cancelled, publish_runtime, should_abandon
 from graphcode.settings import (
     CANCELLED_TOOL_RESULT,
     MAX_LLM_CALLS,
@@ -173,15 +173,8 @@ def tool_node(state: dict, config: RunnableConfig | None = None):
         update["tool_groups"] = discovered_groups
     if task_update is not None:
         update["task_list"] = task_update
-        if config is not None:
-            session_id = str((config.get("configurable") or {}).get("thread_id") or "")
-            # 清单只在工具节点写回时发事件;模型流无法伪造界面进度。
-            from graphcode.api.runtime import SESSIONS, SESSIONS_LOCK
-
-            with SESSIONS_LOCK:
-                session = SESSIONS.get(session_id)
-            if session is not None and session.run_events is not None:
-                session.run_events.put({"type": "task_list", "task_list": task_update})
+        # 沿用 worker 绑定的流,避免图反向导入 API 并再次查询会话表。
+        publish_runtime({"type": "task_list", "task_list": task_update})
     return update
 
 

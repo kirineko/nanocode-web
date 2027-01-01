@@ -7,6 +7,7 @@ CLI 不设置就走默认值。这样同一个进程能同时跑多个会话而�
 import contextvars
 import queue
 import threading
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -35,10 +36,6 @@ _events: contextvars.ContextVar[queue.Queue | None] = contextvars.ContextVar("gr
 
 def set_event_queue(events: queue.Queue | None):
     return _events.set(events)
-
-
-def reset_event_queue(token) -> None:
-    _events.reset(token)
 
 
 def publish_runtime(event: dict) -> None:
@@ -96,10 +93,6 @@ def set_stop_event(event: threading.Event | None):
     return _stop_event.set(event)
 
 
-def reset_stop_event(token) -> None:
-    _stop_event.reset(token)
-
-
 @dataclass
 class StopSignal:
     """手动停止与插队加速共用一个取消通道,但分别记录请求来源。
@@ -130,27 +123,22 @@ class StopSignal:
             if not self.manual:
                 self.event.clear()
 
-    def clear_queue_interrupt(self) -> None:
-        """消费整批消息时撤销它的加速请求,手动停止信号保持不动。"""
-        self.cancel_queue_interrupt()
-
-    def requested(self) -> bool:
+    def clear(self) -> bool:
+        """原子地取走手动停止标记并重置本轮信号,避免查询与清理之间丢失请求。"""
         with self.lock:
-            return self.manual or self.queue_interrupt
-
-    def manual_requested(self) -> bool:
-        with self.lock:
-            return self.manual
-
-    def queue_requested(self) -> bool:
-        with self.lock:
-            return self.queue_interrupt
-
-    def clear(self) -> None:
-        with self.lock:
-            self.manual = False
-            self.queue_interrupt = False
+            stopped = self.manual
+            self.manual = self.queue_interrupt = False
             self.event.clear()
+            return stopped
+
+
+def wait_for_cancel(seconds: float) -> bool:
+    """退避期间直接等停止信号,避免轮询开销和短延时超时。"""
+    event = _stop_event.get()
+    if event is not None:
+        return event.wait(seconds)
+    time.sleep(seconds)
+    return False
 
 
 def is_cancelled() -> bool:
@@ -171,10 +159,6 @@ def set_abandon_box(box: list[bool] | None):
     return _abandon_box.set(box)
 
 
-def reset_abandon_box(token) -> None:
-    _abandon_box.reset(token)
-
-
 def should_abandon() -> bool:
     """这次续跑要不要把挂起的节点当作「作废」处理?只返回一次 True。
 
@@ -193,10 +177,6 @@ def should_abandon() -> bool:
 # ------------------------------------------------------------- 审批开关
 def set_approval_switch(switch: ApprovalSwitch | None):
     return _approval_switch.set(switch)
-
-
-def reset_approval_switch(token) -> None:
-    _approval_switch.reset(token)
 
 
 def is_approval_required() -> bool:
@@ -227,10 +207,6 @@ def set_forced_approval(request: dict | None):
     return _forced_approval.set(request)
 
 
-def reset_forced_approval(token) -> None:
-    _forced_approval.reset(token)
-
-
 def forced_approval(tool_call_id: str) -> dict | None:
     """这个 tool_call_id 是不是那条正在等审批的调用;是 → 返回它当初的审批请求。"""
     request = _forced_approval.get()
@@ -240,13 +216,9 @@ def forced_approval(tool_call_id: str) -> dict | None:
 
 
 # ------------------------------------------------------------- 模型服务
-def set_provider(name: str | None):
+def set_provider(name: str | None) -> contextvars.Token[str]:
     """绑定本次运行的模型服务(worker 线程按会话设置);空值 = 回落到全局默认。"""
     return _provider.set(name or "")
-
-
-def reset_provider(token) -> None:
-    _provider.reset(token)
 
 
 def current_provider() -> str:
@@ -264,10 +236,6 @@ def set_skill_tools(groups: list[str] | tuple[str, ...] | None):
     return _skill_tools.set(tuple(groups or ()))
 
 
-def reset_skill_tools(token) -> None:
-    _skill_tools.reset(token)
-
-
 def active_skill_tools() -> tuple[str, ...]:
     return _skill_tools.get()
 
@@ -282,10 +250,6 @@ def set_loaded_tool_groups(groups: list[str] | tuple[str, ...] | None):
     return _loaded_tool_groups.set(tuple(groups or ()))
 
 
-def reset_loaded_tool_groups(token) -> None:
-    _loaded_tool_groups.reset(token)
-
-
 def loaded_tool_groups() -> tuple[str, ...]:
     return _loaded_tool_groups.get()
 
@@ -297,10 +261,6 @@ def set_reasoning_effort(effort: str | None):
     return _reasoning_effort.set(value)
 
 
-def reset_reasoning_effort(token) -> None:
-    _reasoning_effort.reset(token)
-
-
 def current_reasoning_effort() -> str:
     return _reasoning_effort.get()
 
@@ -309,10 +269,6 @@ def current_reasoning_effort() -> str:
 def set_workspace(path: str | None):
     """设置本次运行的工作区(绝对路径);空值表示用默认工作区。"""
     return _workspace.set(path or "")
-
-
-def reset_workspace(token) -> None:
-    _workspace.reset(token)
 
 
 def workspace() -> str:
