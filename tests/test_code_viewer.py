@@ -21,8 +21,8 @@ def root(isolated):
     root = isolated["workspace"].resolve()
     (root / "pkg").mkdir()
     (root / "pkg" / "__init__.py").write_text("")
-    (root / "pkg" / "util.py").write_text(UTIL, encoding="utf-8")
-    (root / "main.py").write_text(MAIN, encoding="utf-8")
+    (root / "pkg" / "util.py").write_text(UTIL, encoding="utf-8", newline="")
+    (root / "main.py").write_text(MAIN, encoding="utf-8", newline="")
     (root / "node_modules").mkdir()
     return root
 
