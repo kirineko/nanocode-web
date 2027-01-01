@@ -500,7 +500,11 @@ function ProviderForm({
   const dirty =
     keyInput.trim() !== "" ||
     baseInput.trim() !== provider.base_url ||
-    modelInput.trim() !== provider.model;
+    modelInput.trim() !== provider.model ||
+    // 模型名没变、只改了窗口值也要算改动,否则保存按钮一直灰着
+    (modelInput.trim() === provider.model &&
+      pickedWindow !== null &&
+      pickedWindow !== provider.context_window);
   useReportDirty(dirty, onDirtyChange);
 
   const submitOnEnter = (e: React.KeyboardEvent) => {
@@ -573,6 +577,9 @@ function ProviderForm({
       if (model !== provider.model) {
         patch.model = model;
         if (pickedWindow !== null) patch.context_window = pickedWindow;
+      } else if (pickedWindow !== null && pickedWindow !== provider.context_window) {
+        // 后端对「没传 model 只传 context_window」也是认的,会落盘
+        patch.context_window = pickedWindow;
       }
       const text = keyInput.trim();
       if (text) patch.api_key = text;

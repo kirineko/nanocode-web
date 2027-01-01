@@ -530,11 +530,17 @@ def fetch_models(
             window = int(raw_window)
         except (TypeError, ValueError):
             window = 0
-        models.append(
-            {
-                "id": model_id,
-                "context_window": window if window > 0 else 0,
-                "type": str(item.get("model_type") or ""),
-            }
-        )
+        # 按 id 去重:实测本地 omlx 同一模型报两次、窗口不同(128K / 256K),
+        # 前端下拉同名只能选中第一项、选了也保存不了;窗口不一致时取大的
+        existing = next((m for m in models if m["id"] == model_id), None)
+        if existing is None:
+            models.append(
+                {
+                    "id": model_id,
+                    "context_window": window if window > 0 else 0,
+                    "type": str(item.get("model_type") or ""),
+                }
+            )
+        elif window > existing["context_window"]:
+            existing["context_window"] = window
     return models, ""
