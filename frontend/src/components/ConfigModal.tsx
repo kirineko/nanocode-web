@@ -63,7 +63,7 @@ type Notice = { kind: "ok" | "warn" | "err"; text: string };
 type KeyHint = { className: string; text: string; title?: string };
 
 /** 左栏选中的是哪一项(模型服务 / 搜索服务,按名字) */
-type Section = { kind: "model" | "search"; name: string };
+type Section = { kind: "model" | "search" | "fallback" | "general"; name: string };
 
 export function ConfigModal(props: Props) {
   const {
@@ -120,7 +120,7 @@ export function ConfigModal(props: Props) {
         <div className="config-modal-header">
           <div className="config-modal-heading">
             <span className="config-modal-title">设置</span>
-            <span className="config-modal-subtitle">模型服务、搜索与辅助功能</span>
+            <span className="config-modal-subtitle">模型、联网与工作方式</span>
           </div>
           <button className="config-modal-close" onClick={onClose} title="关闭 (Esc)" aria-label="关闭设置">
             ✕
@@ -128,124 +128,65 @@ export function ConfigModal(props: Props) {
         </div>
 
         <div className="config-modal-body">
-          <nav className="config-nav">
-            <div className="config-nav-title">模型</div>
+          <nav className="config-nav" aria-label="设置分类">
+            <div className="config-nav-title">模型服务</div>
             {modelProviders.map((item) => (
               <button
                 key={item.name}
                 role="tab"
-                aria-selected={selectedModel?.name === item.name}
+                aria-selected={section.kind === "model" && selectedModel?.name === item.name}
                 title={item.hint}
                 className={`config-nav-item ${
-                  selectedModel?.name === item.name ? "active" : ""
+                  section.kind === "model" && selectedModel?.name === item.name ? "active" : ""
                 }`}
                 onClick={() => setSection({ kind: "model", name: item.name })}
               >
                 <span className={`config-nav-dot ${item.api_key_source}`} />
                 <span className="config-nav-name">{item.label}</span>
-                {item.name === config?.provider && (
-                  <span className="config-tab-badge">默认</span>
-                )}
+                {item.name === config?.provider && <span className="config-tab-badge">默认</span>}
               </button>
             ))}
 
-            <div className="config-nav-title">搜索</div>
+            <div className="config-nav-title">工作方式</div>
+            <button
+              role="tab"
+              aria-selected={section.kind === "fallback"}
+              className={`config-nav-item ${section.kind === "fallback" ? "active" : ""}`}
+              onClick={() => setSection({ kind: "fallback", name: "fallback" })}
+            >
+              <span className={`config-nav-dot ${config?.fallback.enabled ? "saved" : "none"}`} />
+              <span className="config-nav-name">备用服务</span>
+            </button>
             {searchProviders.map((item) => (
               <button
                 key={item.name}
                 role="tab"
-                aria-selected={selectedSearch?.name === item.name}
+                aria-selected={section.kind === "search" && selectedSearch?.name === item.name}
                 className={`config-nav-item ${
-                  selectedSearch?.name === item.name ? "active" : ""
+                  section.kind === "search" && selectedSearch?.name === item.name ? "active" : ""
                 }`}
                 onClick={() => setSection({ kind: "search", name: item.name })}
               >
                 <span className={`config-nav-dot ${dotOf(item)}`} />
-                <span className="config-nav-name">{item.label}</span>
+                <span className="config-nav-name">联网搜索</span>
               </button>
             ))}
+            <button
+              role="tab"
+              aria-selected={section.kind === "general"}
+              className={`config-nav-item ${section.kind === "general" ? "active" : ""}`}
+              onClick={() => setSection({ kind: "general", name: "general" })}
+            >
+              <span className="config-nav-dot saved" />
+              <span className="config-nav-name">辅助功能</span>
+            </button>
 
-            {/* 两个全局开关(输入框补全 / 自动命名标题):不挂在某家服务下面,常驻左栏底部 */}
-            <div className="config-assist">
-              <div className="config-nav-title">辅助功能</div>
-              <label
-                className="config-check"
-                title="打字停顿后，用模型续写你接下来的话（灰字）。Tab / → 接受，Esc 忽略。"
-              >
-                <input
-                  type="checkbox"
-                  checked={suggestEnabled}
-                  onChange={(e) => onToggleSuggest(e.target.checked)}
-                />
-                <span>输入框补全</span>
-              </label>
-              <label
-                className="config-check"
-                title="第一轮对话开始时让模型给会话起个短标题。"
-              >
-                <input
-                  type="checkbox"
-                  checked={autoTitleEnabled}
-                  onChange={(e) => onToggleAutoTitle(e.target.checked)}
-                />
-                <span>自动命名会话标题</span>
-              </label>
-            </div>
+            <div className="config-nav-note">配置保存后立即生效<br />当前会话模型在输入区切换</div>
           </nav>
 
           <div className="config-pane">
-            <section className="fallback-settings" aria-label="备用模型服务">
-              <label className="config-check">
-                <input
-                  type="checkbox"
-                  checked={fallbackEnabled}
-                  onChange={(e) => {
-                    setFallbackEnabled(e.target.checked);
-                    setFallbackNotice(null);
-                  }}
-                />
-                <span>临时故障时切换到备用服务</span>
-              </label>
-              <select
-                aria-label="备用模型服务"
-                value={fallbackProvider}
-                disabled={!fallbackEnabled}
-                onChange={(e) => {
-                  setFallbackProvider(e.target.value);
-                  setFallbackNotice(null);
-                }}
-              >
-                <option value="">请选择备用服务</option>
-                {modelProviders.map((item) => (
-                  <option key={item.name} value={item.name}>
-                    {item.label} · {item.model}
-                  </option>
-                ))}
-              </select>
-              <button
-                className="btn"
-                disabled={fallbackEnabled && !fallbackProvider}
-                onClick={async () => {
-                  try {
-                    const result = await saveFallback(fallbackProvider, fallbackEnabled);
-                    if (result.config) onChange(result.config);
-                    setFallbackNotice({
-                      kind: "ok",
-                      text: fallbackEnabled ? "备用服务已保存；切换时会明确提示" : "备用服务已关闭",
-                    });
-                  } catch (err) {
-                    setFallbackNotice({ kind: "err", text: (err as Error).message });
-                  }
-                }}
-              >
-                保存备用服务
-              </button>
-              <span className="field-note">仅在重试耗尽且尚未输出时生效，不修改会话默认模型。</span>
-              {fallbackNotice && <ConfigNotice notice={fallbackNotice} />}
-            </section>
-            {selectedModel && (
+            {section.kind === "model" && selectedModel && (
               <>
-                {/* 右栏抬头:哪一家 + 一句话说明(左栏只有名字,放不下这句) */}
                 <div className="config-pane-head">
                   <div className="config-pane-title-row">
                     <span className="config-pane-title">{selectedModel.label}</span>
@@ -255,7 +196,6 @@ export function ConfigModal(props: Props) {
                   </div>
                   <div className="config-pane-hint">{selectedModel.hint}</div>
                 </div>
-                {/* key:换一家就重置输入框(不然上一家的草稿会留在框里) */}
                 <ProviderForm
                   key={`model:${selectedModel.name}`}
                   provider={selectedModel}
@@ -264,11 +204,83 @@ export function ConfigModal(props: Props) {
                 />
               </>
             )}
-            {selectedSearch && (
+            {section.kind === "fallback" && (
               <>
                 <div className="config-pane-head">
                   <div className="config-pane-title-row">
-                    <span className="config-pane-title">{selectedSearch.label}</span>
+                    <span className="config-pane-title">备用服务</span>
+                    {config?.fallback.enabled && <span className="config-pane-badge">已启用</span>}
+                  </div>
+                  <div className="config-pane-hint">主服务临时不可用时，明确切换并保留提示</div>
+                </div>
+                <section className="fallback-settings" aria-label="备用模型服务">
+                  <div className="fallback-setting-row">
+                    <div>
+                      <strong>临时故障时切换</strong>
+                      <p>重试耗尽且尚未输出时才尝试，不修改会话默认模型。</p>
+                    </div>
+                    <label className="config-check">
+                      <input
+                        type="checkbox"
+                        aria-label="临时故障时切换到备用服务"
+                        checked={fallbackEnabled}
+                        onChange={(e) => {
+                          setFallbackEnabled(e.target.checked);
+                          setFallbackNotice(null);
+                        }}
+                      />
+                      <span>启用</span>
+                    </label>
+                  </div>
+                  <label className="config-field">
+                    <span>备用模型服务</span>
+                    <select
+                      aria-label="备用模型服务"
+                      value={fallbackProvider}
+                      disabled={!fallbackEnabled}
+                      onChange={(e) => {
+                        setFallbackProvider(e.target.value);
+                        setFallbackNotice(null);
+                      }}
+                    >
+                      <option value="">请选择备用服务</option>
+                      {modelProviders.map((item) => (
+                        <option key={item.name} value={item.name}>
+                          {item.label} · {item.model}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <div className="fallback-actions">
+                    <span className="field-note">切换会在对话中显示来源与目标模型</span>
+                    <button
+                      className="config-btn primary"
+                      disabled={fallbackEnabled && !fallbackProvider}
+                      onClick={async () => {
+                        try {
+                          const result = await saveFallback(fallbackProvider, fallbackEnabled);
+                          if (result.config) onChange(result.config);
+                          setFallbackNotice({
+                            kind: "ok",
+                            text: fallbackEnabled ? "备用服务已保存；切换时会明确提示" : "备用服务已关闭",
+                          });
+                        } catch (err) {
+                          setFallbackNotice({ kind: "err", text: (err as Error).message });
+                        }
+                      }}
+                    >
+                      保存备用服务
+                    </button>
+                  </div>
+                  {fallbackNotice && <ConfigNotice notice={fallbackNotice} />}
+                </section>
+              </>
+            )}
+            {section.kind === "search" && selectedSearch && (
+              <>
+                <div className="config-pane-head">
+                  <div className="config-pane-title-row">
+                    <span className="config-pane-title">联网搜索</span>
                   </div>
                   <div className="config-pane-hint">联网搜索与网页读取，独立于聊天模型配置</div>
                 </div>
@@ -277,6 +289,40 @@ export function ConfigModal(props: Props) {
                   provider={selectedSearch}
                   onChange={onChange}
                 />
+              </>
+            )}
+            {section.kind === "general" && (
+              <>
+                <div className="config-pane-head">
+                  <div className="config-pane-title-row">
+                    <span className="config-pane-title">辅助功能</span>
+                  </div>
+                  <div className="config-pane-hint">减少重复输入，让会话更容易管理</div>
+                </div>
+                <div className="general-settings">
+                  <label className="general-setting">
+                    <span>
+                      <strong>输入框补全</strong>
+                      <small>根据上下文显示可接受的续写建议</small>
+                    </span>
+                    <input
+                      type="checkbox"
+                      checked={suggestEnabled}
+                      onChange={(e) => onToggleSuggest(e.target.checked)}
+                    />
+                  </label>
+                  <label className="general-setting">
+                    <span>
+                      <strong>自动命名会话标题</strong>
+                      <small>首轮对话后自动生成简短标题</small>
+                    </span>
+                    <input
+                      type="checkbox"
+                      checked={autoTitleEnabled}
+                      onChange={(e) => onToggleAutoTitle(e.target.checked)}
+                    />
+                  </label>
+                </div>
               </>
             )}
           </div>
@@ -584,10 +630,10 @@ function ProviderForm({
         <div className="config-action-secondary">
           {!active && (
             <button
-              className="config-link"
+              className="config-btn"
               onClick={() => void activate()}
               disabled={busy || switching}
-              title="设为新会话的默认模型服务（已有会话仍用各自绑定的那家；在会话里切换用输入区工具条的「模型」）"
+              title="已有会话仍用各自绑定的服务；这里只设置新会话默认"
             >
               设为新会话默认
             </button>
@@ -597,16 +643,18 @@ function ProviderForm({
               className="config-link danger"
               onClick={() => void clear()}
               disabled={busy}
-              title="清除本地保存的 Key（环境变量里的不受影响）"
+              title="只清除本地保存的 Key，环境变量不受影响"
             >
-              清除 Key
+              清除已保存 Key
             </button>
           )}
         </div>
-        {notice && <ConfigNotice notice={notice} />}
-        <button className="config-btn primary config-save" onClick={() => void save()} disabled={busy}>
-          {busy ? "保存中…" : "保存更改"}
-        </button>
+        <div className="config-action-primary">
+          {notice && <ConfigNotice notice={notice} />}
+          <button className="config-btn primary config-save" onClick={() => void save()} disabled={busy}>
+            {busy ? "保存中…" : "保存更改"}
+          </button>
+        </div>
       </div>
     </div>
   );
@@ -742,10 +790,12 @@ function SearchForm({
             </button>
           )}
         </div>
-        {notice && <ConfigNotice notice={notice} />}
-        <button className="config-btn primary config-save" onClick={() => void save()} disabled={busy}>
-          {busy ? "保存中…" : "保存更改"}
-        </button>
+        <div className="config-action-primary">
+          {notice && <ConfigNotice notice={notice} />}
+          <button className="config-btn primary config-save" onClick={() => void save()} disabled={busy}>
+            {busy ? "保存中…" : "保存更改"}
+          </button>
+        </div>
       </div>
     </div>
   );
