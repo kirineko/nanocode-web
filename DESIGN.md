@@ -92,6 +92,8 @@ graphcode/storage/ (SQLite)
 | `tool_start` | 工具调用开始(name + args) |
 | `tool_end` | 工具返回(result;脚本另带 `calls`) |
 | `script_call` | 脚本里的一次工具调用开始或结束(挂在脚本卡片下,按序号覆盖) |
+| `task_progress` / `segment_continue` | 长任务进度(段号、调用数、Token);后者表示已进入下一段 |
+| `budget_limit` | 阶段预算用尽且不会自动续跑,等用户决定(`calls`、`budget`) |
 | `images` | 本轮新产生的图片引用(`images`)和超限未展示的张数(`skipped`) |
 | `context` | 上下文占用(tokens / 百分比 / 消息条数),每次模型调用与压缩后推送 |
 | `compacting` | 开始压缩历史(`manual` 表示是主动压缩) |
@@ -283,7 +285,7 @@ LangGraph 的节点跑在工作线程里、ContextVar 是按值拷贝的,盒子�
 ### 阶段预算暂停与无损续跑
 
 `settings.MAX_LLM_CALLS=200` 是**每段模型调用预算**,不是工具次数,也不是 LangGraph 的
-`recursion_limit`。`state.llm_calls` 在收到新的 `HumanMessage` 时重置;摘要调用不计入。
+`recursion_limit`。`state.llm_calls` 由新任务入口和续期节点显式归零。插队、审批和压缩沿用当前计数,摘要调用不计入。
 `recursion_limit` 仍按预算推导,只做路由死循环保险,不承担正常收尾。
 
 达到阶段预算时,`should_continue` 在下一批工具**执行前**把流程交给 `limit_node`。
@@ -291,7 +293,7 @@ LangGraph 的节点跑在工作线程里、ContextVar 是按值拷贝的,盒子�
 伪造「跳过」结果再 `END`:checkpoint 里的 `AIMessage(tool_calls)` 和已完成的
 `ToolMessage` 保持原样,等待执行的那一批工具仍悬而未决。这样恢复后才能无损地执行它。
 
-恢复协议复用 `/api/resume`,请求体 `ResumeRequest{action}` 只接受 `continue|stop`:
+恢复协议复用 `/api/resume`,请求体 `ResumeRequest.action` 只接受 `continue|stop`,仅在预算挂起时可用 `additional_segments` 指定继续段数:
 
 - `continue`:把 `llm_calls` 归零后用 `Command(update=..., goto="tool_node")` 继续,
   重新执行挂起的工具调用;已完成的工具不重复。
@@ -305,12 +307,26 @@ LangGraph 的节点跑在工作线程里、ContextVar 是按值拷贝的,盒子�
 挂起时跳过自动交接,等待队列留在 `Session.queued`;新消息发送仍可按既有确认流程开启新任务。
 会话详情/轮询返回 `pending_budget_limit`(调用数与预算),刷新或切会话后前端仍显示
 「✅ 本段 N 次模型调用已完成」以及「▶ 继续下一段 / 停止任务」。CLI 也在同一挂起处
-询问 `[y/N]`,不再只处理人工审批中断。
+按授权自动续期,额度用尽后询问继续、追加或停止。
 
 回归(临时 SQLite + 假模型/假工具,临时预算=2):继续后第二个工具只执行一次且计数归零;
 停止后未执行工具补取消结果、不执行;清空进程内 Session 后可从 SQLite checkpoint 恢复;
 审批挂起时 `/api/resume` 被拒;预算暂停时排队消息仍在队列;预算暂停后发送新消息可正常
-开启新任务。长任务模式(多段自动续跑及总段数上限)尚未加入,当前保持人工确认。
+开启新任务。
+
+### 长任务的分段授权
+
+网页发送时可带 `max_segments`,默认 1,选项由 `settings.TASK_SEGMENT_OPTIONS` 提供。每次授权包含首段,最多 10 段。CLI 的 `--max-segments` 应用于每条新任务。任务结束后自然接手的排队批次回到一段,插队补充沿用当前预算,避免一条消息无意中追加 200 次调用。
+
+`MessagesState.task_budget` 随 checkpoint 保存当前段号、授权截止段号、累计主模型调用和已报告 Token。只在 `llm_call` 返回更新时累计,重放历史和压缩都不重复计数。旧检查点没有授权时只允许人工续期。用户明确追加时从当前段号起再授权,例如第 3 段暂停后追加 3 段,下一段显示 4/6。累计数保留,无需改动 SQLite 表。
+
+Worker 每段单独运行图,沿用同一会话锁与事件流,每段都能独立清理旧检查点并使用原来的递归上限。只有最新检查点恰好有一个预算中断时才考虑续跑。在队列锁内先处理停止、关闭服务、删除会话和待处理消息,再检查剩余额度。自动恢复使用内部值 `auto`,由 `limit_node` 再校验授权并一次性提交段号和计数归零,再进入原工具节点。审批仍在原节点等待,外部接口不接受 `auto`。
+
+用户在预算暂停处选择继续或追加时,`take_queued_on_resume` 先处理仍在队列里的消息。含「优先处理」时整批并入当前任务,沿用预算、不取消挂起的工具。只有「稍后处理」时继续排队并标记为已确认,之后的段末不再因它们暂停;重新授权之后新发的消息照旧在段末暂停。踩过的坑:以前只要队列非空就不续跑,而队列要等任务自然结束才消费,追加 5 段实际只跑 1 段。
+
+界面是否按长任务展示看 `task_budget.long_task`(一次授权过多段才置位),不看 `max_segments`:手动继续也会让段号递增,默认任务续一段后是 2/2。
+
+`task_progress` 更新调用量,`segment_continue` 表示已进入下一段。只有确实暂停时才发 `budget_limit`,整条流最后只发一次 `done`。浏览器断开只丢弃事件,已授权的任务继续运行。详情与轮询读取同一检查点进度,服务启动时不会自行开启新执行线程。
 
 ## 人工审计(工具审批)
 
@@ -944,7 +960,7 @@ DeepSeek 的缓存按前缀匹配(见「DeepSeek 前缀缓存」),这样连打�
 ### 顶栏与输入区工具条(谁是状态,谁是操作)
 
 顶栏只放「看一眼就知道状态」的东西:`graphcode` 品牌、缺 Key 警告、上下文占用条 + 缓存灯、
-「服务」、界面模式(`精简 / 详细`)。**会话级设置搬到输入区工具条**了(输入框下方那一行,
+「服务」、界面模式(`精简 / 详细`)。**会话级设置搬到输入区工具条**了(同一行的「长任务」是例外,只对本次发送有效。工具条在输入框下方,
 `frontend/src/components/SessionTools.tsx`):人工审批开关、**模型服务下拉**(这条会话用
 哪家,见「会话绑定的模型服务」)、思考强度下拉、「摘要」、「压缩上下文」。
 
@@ -1769,6 +1785,7 @@ Python 在 Ubuntu 和 Windows 上分别运行,前端在 Ubuntu 上独立构建�
 | `test_runtime_retry_notices.py` | `StopSignal` manual 与 queue_interrupt 分开撤销、`should_abandon` 只 True 一次、审批开关活对象、`resolve_workspace`、可重试错误分类、**吐过 chunk 后不重试**、通知去重/有界/归还顺序 |
 | `test_skills_and_instructions.py` | frontmatter 冒号兜底、缺 description 跳过、同名来源优先级、斜杠命令展开/放行、渐进披露(正文不进提示词)、AGENTS.md 剥注释但保留代码围栏 |
 | `test_tool_selection_and_usage.py` | 意图选组不误开、已加载组粘住、code_mode 替换直接工具但保留 delete、web 组受 key 开关控制;`context_usage` 优先用真实 usage 锚点、压缩边界后的旧锚点作废 |
+| `test_long_task.py` | 假模型跑真实 worker 与 SQLite,覆盖续期上限、追加授权、断流、审批和队列竞争 |
 | `test_graph_flow.py` | 用假模型跑真图:工具调用往返、审批中断→批准/拒绝、批量调用逐个弹窗、路径守卫关着也拦、停止中断、`user_input` 插队并清空、历史悬空工具调用先修复、空回复占位、步数预算暂停→继续/停止 |
 | `test_compact.py` | `needs_compaction` 手动/自动阈值、`split_history` 完整组切分、压缩后 `RemoveMessage` + 保留段 + 摘要 + 历史落盘 + task_list 保留、摘要空内容报错 |
 | `test_codemode.py` | Monty 沙箱真跑短脚本(读目录/读文件)、脚本里的写入单独一步并弹审批、拒绝后脚本停住且打印不出现、调用预算上限、host 函数与 stub 一一对应 |
