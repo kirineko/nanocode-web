@@ -67,7 +67,8 @@ build),推 `main` 或开 PR 时自动触发;**本地跑过再推**,别指望 CI 
   (见 `agent/permissions.py`),写文件不会弹审批;
 - 涉及数据库的脚本,第一行就设 `GRAPHCODE_DB` 指向临时文件
   (`os.environ["GRAPHCODE_DB"] = tempfile.mktemp(suffix=".db")`),**绝不能碰真实的
-  `~/.graphcode/graphcode.db`**(里面是用户的会话历史);
+  `~/.graphcode/graphcode.db`**(里面是用户的会话历史);**例外**:排查问题和演示用的
+  probe 脚本可以访问真实库——有些现象只有真实会话里的数据能说明;
 - 工具落盘会往 `~/.graphcode/artifacts/<session>/` 写东西(见 `common/artifacts.py`),
   测试里的临时会话 id 也要清掉;
 - 想验证模型行为就伪造 ChatModel(`stream()` 里 yield `AIMessageChunk`)并替掉
