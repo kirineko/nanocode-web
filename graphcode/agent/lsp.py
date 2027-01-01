@@ -76,7 +76,7 @@ class Client:
                     raise ValueError(msg["error"]["message"])
                 return msg["result"]
 
-    async def check(self, root: Path, files: dict[Path, str]):
+    async def check(self, root: Path, files: dict[Path, str], options: dict | None = None):
         init = await self.request(
             "initialize",
             {
@@ -84,6 +84,7 @@ class Client:
                 "rootUri": root.as_uri(),
                 "workspaceFolders": [{"uri": root.as_uri(), "name": root.name}],
                 "capabilities": {"textDocument": {"diagnostic": {}}},
+                **({"initializationOptions": options} if options else {}),
             },
         )
         await self.send(method="initialized", params={})
@@ -121,6 +122,18 @@ class Client:
         return results
 
 
+def server_env() -> dict[str, str]:
+    """语言服务器只拿白名单环境变量,API Key 之类不传给子进程。"""
+    env = {
+        key: os.environ[key]
+        for key in ("PATH", "HOME", "TMPDIR", "LANG", "SystemRoot", "USERPROFILE", "TEMP", "TMP")
+        if key in os.environ
+    }
+    # 检查不应触发 uv 联网安装脚本依赖。
+    env["UV_OFFLINE"] = "1"
+    return env
+
+
 def log_tail(log) -> str:
     log.seek(max(0, log.seek(0, os.SEEK_END) - 2000))
     return " ".join(log.read().decode("utf-8", errors="replace").split())[-160:]
@@ -131,17 +144,10 @@ async def diagnose(
     root: Path,
     files: dict[Path, str],
     timeout: float,
-    extra_env: dict[str, str] | None = None,
+    options: dict | None = None,
 ):
     """读写都受截止时间约束,服务端卡在读入大文件时仍能取消。"""
-    env = {
-        key: os.environ[key]
-        for key in ("PATH", "HOME", "TMPDIR", "LANG", "SystemRoot", "USERPROFILE", "TEMP", "TMP")
-        if key in os.environ
-    }
-    # 检查不应触发 uv 联网安装脚本依赖。
-    env["UV_OFFLINE"] = "1"
-    env.update(extra_env or {})
+    env = server_env()
     # stderr 落到临时文件:不用另开协程排空管道,崩溃时还能读到原因。
     with tempfile.TemporaryFile() as log:
         proc = await asyncio.create_subprocess_exec(
@@ -157,7 +163,7 @@ async def diagnose(
         client = Client(proc.stdout, proc.stdin)
 
         async def run():
-            results = await client.check(root, files)
+            results = await client.check(root, files, options)
             await proc.wait()
             return results
 

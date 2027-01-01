@@ -6,6 +6,7 @@ import subprocess
 import sys
 import time
 
+from graphcode.envs import process_env
 from graphcode.jobs.windows import WindowsProcess
 from graphcode.settings import STOP_TIMEOUT
 
@@ -13,9 +14,12 @@ type Process = subprocess.Popen[str] | WindowsProcess
 
 
 def start_process(cmd: str, cwd: str, *, background: bool = False) -> Process:
-    """后台合并两路日志,前台保持原来的分流读取方式。"""
+    """后台合并两路日志,前台保持原来的分流读取方式。命令跑在工作区选中的 Python 环境里。"""
+    env = process_env(cwd)
     if sys.platform == "win32":
-        return WindowsProcess(cmd, cwd, background)
+        return WindowsProcess(cmd, cwd, background, env)
+    if background:
+        env = dict(os.environ if env is None else env, PYTHONUNBUFFERED="1")
     return subprocess.Popen(
         cmd,
         shell=True,
@@ -26,7 +30,7 @@ def start_process(cmd: str, cwd: str, *, background: bool = False) -> Process:
         bufsize=1 if background else -1,
         cwd=cwd,
         start_new_session=True,
-        env=dict(os.environ, PYTHONUNBUFFERED="1") if background else None,
+        env=env,
     )
 
 

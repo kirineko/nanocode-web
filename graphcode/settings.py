@@ -287,6 +287,18 @@ LSP_POLL = 0.05  # 等待语言服务器时也要及时响应暂停
 LSP_MAX_ITEMS = 8  # 每个文件优先保留错误,防止一个文件挤掉其他诊断
 LSP_MESSAGE_CHARS = 240  # 类型展开可能很长,保留位置与错误码方便复查
 
+# ---- Python 环境发现(见 graphcode/envs)
+# 六个平台的 ms-python.python VSIX 实测 8.6~10.8 MiB,pet 解出来 4.8~16 MB。
+PET_DOWNLOAD_BYTES = 16 * 1024 * 1024
+PET_DOWNLOAD_TIMEOUT = 60.0
+PET_CONNECT_TIMEOUT = 10.0
+PET_RETRY_COOLDOWN = 300.0  # 下载失败后这段时间内不再重试,免得每条命令都卡一次
+PET_TIMEOUT = 15.0  # 实测本机 15 个环境 100~130ms;留给冷缓存时逐个起解释器问版本
+# 按名字找 conda 环境要用 pet 的清单,bash 和查看器每秒都可能问一次,不能每次重扫。
+ENV_LIST_TTL = 30.0
+# 问全局解释器的 sys.prefix;正常几十毫秒,超时只为挡住挂住的占位脚本。
+ENV_PROBE_TIMEOUT = 5.0
+
 # Monty 仅处理一份已落盘的文本。实测 188 KB 日志去重约 2 ms,给复杂分组留余量,
 # 同时限制错误脚本让暂停等待的时长。宿主收集的打印和结果不计入沙箱堆,分别限长。
 MONTY_INPUT_BYTES = 2 * 1024 * 1024

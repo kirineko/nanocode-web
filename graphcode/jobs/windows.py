@@ -32,7 +32,7 @@ def _pipe(readers: ExitStack, writers: ExitStack) -> tuple[TextIO, int]:
 class WindowsProcess:
     """命令在挂起状态加入 Job Object,避免 cmd 已经派生子进程才被接管。"""
 
-    def __init__(self, cmd: str, cwd: str, background: bool):
+    def __init__(self, cmd: str, cwd: str, background: bool, variables: dict[str, str] | None = None):
         self.returncode: int | None = None
         self._lock = threading.Lock()
         self._done = threading.Event()
@@ -44,15 +44,17 @@ class WindowsProcess:
             limits["BasicLimitInformation"]["LimitFlags"] |= win32job.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
             win32job.SetInformationJobObject(self._job, win32job.JobObjectExtendedLimitInformation, limits)
             with ExitStack() as readers:
-                self._start(cmd, cwd, background, readers)
+                self._start(cmd, cwd, background, readers, variables)
                 readers.pop_all()
         except BaseException:
             win32api.CloseHandle(self._job)
             raise
 
-    def _start(self, cmd: str, cwd: str, background: bool, readers: ExitStack) -> None:
+    def _start(
+        self, cmd: str, cwd: str, background: bool, readers: ExitStack, variables: dict[str, str] | None
+    ) -> None:
         shell = os.path.join(win32api.GetSystemDirectory(), "cmd.exe")
-        env = dict(os.environ, PYTHONUTF8="1")
+        env = dict(os.environ if variables is None else variables, PYTHONUTF8="1")
         if background:
             env["PYTHONUNBUFFERED"] = "1"
         with _spawn_lock, ExitStack() as writers:

@@ -24,6 +24,7 @@ from graphcode import config  # noqa: E402
 from graphcode.agent import llm  # noqa: E402
 from graphcode.common import artifacts, logging_setup, notices, runtime  # noqa: E402
 from graphcode.common.runtime import ApprovalSwitch  # noqa: E402
+from graphcode.envs import pet  # noqa: E402
 
 
 def pytest_sessionfinish(session, exitstatus):
@@ -73,6 +74,10 @@ def tool_chunks(name: str, args: dict, call_id: str = "call_1"):
     ]
 
 
+def _offline(key):
+    raise OSError("测试里不联网")
+
+
 @pytest.fixture(autouse=True)
 def isolated(tmp_path, monkeypatch):
     """每个测试:HOME/数据目录/配置/运行时上下文全部指到临时目录。"""
@@ -92,6 +97,9 @@ def isolated(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "DATA_DIR", str(data))
     monkeypatch.setattr(config, "CONFIG_PATH", str(tmp_path / "config.json"))
     monkeypatch.setattr(artifacts, "ARTIFACT_DIR", str(data / "artifacts"))
+    # 环境发现组件首次使用会联网下载:测试里一律当下载失败,要测发现结果就替换 pet.find
+    monkeypatch.setattr(pet, "_download", _offline)
+    monkeypatch.setattr(pet, "_last_failure", None)
     ws = tmp_path / "ws"
     ws.mkdir()
     runtime.set_workspace(str(ws))
