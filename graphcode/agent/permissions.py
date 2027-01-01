@@ -22,8 +22,9 @@ pattern 和 `..` 都会无视工作区 —— 实测 `glob("/etc/*")` 直接列�
 """
 
 import tempfile
+from collections.abc import Mapping
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any
 
 from graphcode import config
 from graphcode.common import artifacts

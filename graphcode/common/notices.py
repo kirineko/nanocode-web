@@ -5,7 +5,7 @@ jobs 不直接 import api.runtime,避免「工具管理器 ↔ Web 会话」循�
 """
 
 import threading
-from typing import Callable
+from collections.abc import Callable
 
 from graphcode.settings import MAX_NOTICES_PER_SESSION
 

@@ -11,8 +11,6 @@
 会话删除时整个目录一并清掉。写失败(磁盘满/权限)不能让工具/压缩因此报错,调用方自行兜底。
 """
 
-from __future__ import annotations
-
 import hashlib
 import os
 import re

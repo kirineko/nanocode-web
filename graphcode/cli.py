@@ -3,7 +3,8 @@
 支持 /q 退出、/c 清空会话、/compact [重点] 主动压缩;需要人工审批时在终端里询问。
 """
 
-from typing import Any, Mapping
+from collections.abc import Mapping
+from typing import Any
 
 from langchain.messages import HumanMessage
 from langchain_core.runnables import RunnableConfig

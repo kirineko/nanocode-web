@@ -19,7 +19,7 @@ checkpoint 行,历史越长、步数越多占用是平方级增长(实测一个 
 import os
 import sqlite3
 import threading
-from typing import Any
+from typing import Any, override
 
 from langgraph.checkpoint.sqlite import SqliteSaver
 
@@ -131,6 +131,7 @@ class ReasoningFreeSqliteSaver(SqliteSaver):
     要写进 SQLite 的那一刻才是合适的时机,这里正好是唯一的出口。
     """
 
+    @override
     def put(self, config, checkpoint, metadata, new_versions):  # noqa: ANN001
         return super().put(config, strip_checkpoint(checkpoint), metadata, new_versions)
 

@@ -20,8 +20,6 @@
 冷一次(跟摘要段、工作区路径一样)。所以没有文件时**一个字都不加**(不然白改前缀)。
 """
 
-from __future__ import annotations
-
 import os
 import threading
 

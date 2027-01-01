@@ -34,8 +34,6 @@ SKILL.md 的正文展开进这一条消息(前端输入框里有 `/` 菜单,见 
 是用户明说要用的,就别再让模型多花一次 read 调用。
 """
 
-from __future__ import annotations
-
 import logging
 import os
 import re
