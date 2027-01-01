@@ -13,7 +13,7 @@ from langgraph.types import Command
 from graphcode import config as app_config
 from graphcode.agent import RECURSION_LIMIT, agent
 from graphcode.agent.tool_selection import select_tool_groups
-from graphcode.common.runtime import set_loaded_tool_groups, set_skill_tools, workspace
+from graphcode.common.runtime import set_loaded_tool_groups, set_session_id, set_skill_tools, workspace
 from graphcode.common.skills import expand_command
 
 
@@ -49,6 +49,8 @@ def describe_approval(request: dict) -> str:
     path = args.get("path", "")
     if name == "bash":
         body = f"命令: {args.get('cmd', '')}"
+        if args.get("result_code"):
+            body += f"\nMonty 输出处理脚本:\n{args['result_code']}"
     elif name == "write":
         content = str(args.get("content", ""))
         preview = (
@@ -119,6 +121,8 @@ def main() -> None:
             config = cli_config(thread_no)
             print("⏺ 已清空会话")
             continue
+        # CLI 每次 /c 都会切换 checkpoint,产物的授权范围也必须一同切换。
+        set_session_id(f"cli-{thread_no}")
         if user_input == "/compact" or user_input.startswith("/compact "):
             run_compact(config, user_input[len("/compact") :].strip())
             continue

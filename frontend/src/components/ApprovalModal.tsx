@@ -146,7 +146,15 @@ export function ApprovalModal({
           )}
 
           {request.name === "bash" ? (
-            <Value className="approval-cmd" value={argText(args, "cmd")} />
+            <>
+              <Value className="approval-cmd" value={argText(args, "cmd")} />
+              {argText(args, "result_code").trim() && (
+                <>
+                  <div className="approval-note">命令输出将保存到本会话，交给 Monty 脚本分析</div>
+                  <Value className="approval-content" value={argText(args, "result_code")} />
+                </>
+              )}
+            </>
           ) : request.name === "write" ? (
             <>
               <div className="approval-path">{path || "（未指定路径）"}</div>

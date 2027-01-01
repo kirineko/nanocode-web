@@ -184,6 +184,17 @@ _conn.execute(
     )
     """
 )
+# 只登记工具真正写出的产物。目录里还可能有压缩历史和手工放入的文件,不能按文件名授权。
+_conn.execute(
+    """
+    CREATE TABLE IF NOT EXISTS tool_artifacts (
+        session_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        digest TEXT NOT NULL,
+        PRIMARY KEY (session_id, name)
+    )
+    """
+)
 # 会话级模型用量累计(见 storage/usage.py):每次模型调用往上加,
 # 给界面显示「本会话的缓存命中率」。单独一张表是因为 checkpoint 里的 AIMessage
 # 带着 usage,但上下文压缩会把旧消息删掉,那些调用的用量就查不到了。
@@ -209,6 +220,22 @@ _conn.commit()
 
 
 _lock = threading.Lock()
+
+
+def register_artifact(session_id: str, name: str, digest: str) -> None:
+    with _lock, _conn:
+        _conn.execute(
+            "INSERT OR REPLACE INTO tool_artifacts VALUES (?, ?, ?)", (session_id, name, digest)
+        )
+
+
+def artifact_digest(session_id: str, name: str) -> str | None:
+    with _lock:
+        row = _conn.execute(
+            "SELECT digest FROM tool_artifacts WHERE session_id = ? AND name = ?",
+            (session_id, name),
+        ).fetchone()
+    return row[0] if row else None
 
 
 def prune_checkpoints(session_id: str | None = None, keep: int = KEEP_CHECKPOINTS) -> int:

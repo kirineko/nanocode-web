@@ -277,7 +277,7 @@ def run_stream(
                         # 压缩只改模型上下文(把旧消息换成摘要),不改界面历史流水
                         emit_compaction(events, update)
                         emit_context(events, session.session_id)
-                    elif node_name in ("tool_node", "limit_node"):
+                    elif node_name in ("tool_node", "analysis_node", "limit_node"):
                         log_messages(session.session_id, new_messages)
                         emit_tool_ends(events, new_messages)
     finally:

@@ -133,6 +133,7 @@ def delete_session(session_id: str) -> bool:
     """删除会话元数据,同时清掉它在 checkpoint 里的状态与界面历史流水。"""
     existed = get_session(session_id) is not None
     with _lock, _conn:
+        _conn.execute("DELETE FROM tool_artifacts WHERE session_id = ?", (session_id,))
         _conn.execute("DELETE FROM sessions WHERE session_id = ?", (session_id,))
     try:
         checkpointer.delete_thread(session_id)

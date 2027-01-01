@@ -14,6 +14,7 @@ from typing import Annotated, Literal, TypedDict
 
 from langchain.messages import AIMessage, AnyMessage, ToolMessage
 from langchain_core.runnables import RunnableConfig
+from langchain_core.runnables.config import patch_config
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
 from langgraph.types import Command, interrupt
@@ -25,6 +26,7 @@ from graphcode.agent.lsp import LANGUAGES
 from graphcode.agent.permissions import approval_request
 from graphcode.agent.tools import tools, tools_by_name
 from graphcode.agent.tools.diagnostics import check_paths, lsp_enabled
+from graphcode.agent.tools.shell import finish_analysis
 from graphcode.common.paths import target_path
 from graphcode.common.runtime import is_cancelled, publish_runtime, should_abandon, workspace
 from graphcode.settings import (
@@ -35,7 +37,7 @@ from graphcode.settings import (
 from graphcode.storage import checkpointer
 
 # 与 api.runtime.RECURSION_LIMIT 同源的兜底上限:主控制是 MAX_LLM_CALLS,这里只是保险
-RECURSION_LIMIT = MAX_LLM_CALLS * (len(tools) + 3) + 100
+RECURSION_LIMIT = MAX_LLM_CALLS * (2 * len(tools) + 3) + 100
 
 
 # ---------------------------------------------------------------- 状态
@@ -54,6 +56,8 @@ class MessagesState(TypedDict):
     tool_groups: list[str] | None
     # 当前用户请求的轻量清单:状态快照随 checkpoint 恢复,不进只追加消息流水。
     task_list: dict | None
+    # 命令和脚本之间的持久化边界,只存原文引用、退出信息及脚本。
+    pending_analysis: dict | None
 
 
 SKIPPED_TOOL_RESULT = CANCELLED_TOOL_RESULT
@@ -146,7 +150,11 @@ def tool_node(state: dict, config: RunnableConfig | None = None):
     else:
         try:
             # 传运行配置:research_task 据此隔离子图 thread_id 并累计本会话用量。
+            if name == "bash" and tool_call["args"].get("result_code"):
+                config = patch_config(config, configurable={"defer_bash_analysis": True})
             observation = tool.invoke(tool_call["args"], config=config)
+            if name == "bash" and isinstance(observation, dict):
+                return {"pending_analysis": {**observation, "tool_call_id": tool_call["id"]}}
             if name in {"write", "edit"} and isinstance(observation, dict):
                 changed = observation["changed"]
                 observation = observation["content"]
@@ -190,6 +198,29 @@ def tool_node(state: dict, config: RunnableConfig | None = None):
         # 沿用 worker 绑定的流,避免图反向导入 API 并再次查询会话表。
         publish_runtime({"type": "task_list", "task_list": task_update})
     return update
+
+
+def analysis_node(state: MessagesState):
+    """命令已完成。继续只重试脚本,插队也要给已执行的命令补齐真实回执。"""
+    receipt = state["pending_analysis"]
+    assert receipt is not None
+    if should_abandon() or is_cancelled():
+        decision = interrupt({"reason": "stopped by user", "node": "analysis_node"})
+    else:
+        decision = None
+    content = receipt["header"] + "\n命令已执行，输出分析已取消。"
+    if decision != "interrupt":
+        result = finish_analysis(receipt)
+        if result == CANCELLED_TOOL_RESULT:
+            interrupt({"reason": "stopped by user", "node": "analysis_node"})
+        else:
+            content = result
+    return {
+        "pending_analysis": None,
+        # 已显式请求处理命令输出,后续可以直接换脚本重试,无需额外一轮发现工具。
+        "tool_groups": list(dict.fromkeys([*(state.get("tool_groups") or []), "artifacts"])),
+        "messages": [ToolMessage(content=content, tool_call_id=receipt["tool_call_id"], name="bash")],
+    }
 
 
 def limit_node(state: dict):
@@ -296,8 +327,10 @@ def lsp_node(state: MessagesState):
 
 def after_tool_node(
     state: MessagesState,
-) -> Literal["tool_node", "lsp_node", "compact_node", "llm_call"]:
+) -> Literal["tool_node", "analysis_node", "lsp_node", "compact_node", "llm_call"]:
     """还有未执行的 tool_call 就继续下一个;否则视上下文用量决定压缩或回到模型"""
+    if state.get("pending_analysis"):
+        return "analysis_node"
     if pending_tool_call(state["messages"]) is not None:
         return "tool_node"
     if changed_files(state) and lsp_enabled():
@@ -313,6 +346,7 @@ def build_graph():
 
     builder.add_node("llm_call", llm_call)
     builder.add_node("tool_node", tool_node)
+    builder.add_node("analysis_node", analysis_node)
     builder.add_node("lsp_node", lsp_node)
     builder.add_node("limit_node", limit_node)
     builder.add_node("compact_node", compact_node)
@@ -322,9 +356,12 @@ def build_graph():
     builder.add_conditional_edges(
         "llm_call", should_continue, ["tool_node", "limit_node", END]
     )
-    builder.add_conditional_edges(
-        "tool_node", after_tool_node, ["tool_node", "lsp_node", "compact_node", "llm_call"]
-    )
+    for source in ("tool_node", "analysis_node"):
+        builder.add_conditional_edges(
+            source,
+            after_tool_node,
+            ["tool_node", "analysis_node", "lsp_node", "compact_node", "llm_call"],
+        )
     builder.add_conditional_edges("lsp_node", route_entry, ["compact_node", "llm_call"])
     builder.add_edge("limit_node", END)
     return builder

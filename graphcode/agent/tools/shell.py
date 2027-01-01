@@ -5,42 +5,31 @@ import threading
 import time
 
 from langchain.tools import tool
+from langchain_core.runnables import RunnableConfig
 
-from graphcode.common.runtime import is_cancelled, workspace
-from graphcode.common.text import truncate_output
+from graphcode.agent.tools.analysis import analyze
+from graphcode.common import artifacts
+from graphcode.common.runtime import current_session_id, is_cancelled, workspace
+from graphcode.common.text import middle_truncate, truncate_output
 from graphcode.jobs import terminate_process
 from graphcode.settings import (
     BASH_TIMEOUT,
     BASH_TIMEOUT_MAX,
     CANCELLED_TOOL_RESULT,
+    MONTY_ERROR_CHARS,
 )
 
 
-@tool
-def bash(cmd: str, timeout: int = BASH_TIMEOUT) -> str:
-    """Run a shell command and return its combined stdout/stderr with the exit code.
-
-    Usage:
-    - The parameter name is `cmd` (a single shell command string).
-    - The working directory is already the workspace; avoid `cd` (chain with
-      `&&` instead) so the directory stays stable.
-    - `timeout` defaults to 30s (max 600s). For anything long-running — dev
-      servers, watchers, `tail -f` — use `job_start` instead: bash waits for the
-      command to finish and kills it at the timeout.
-    - Output over ~30K chars is truncated in the middle; the full output is
-      saved to a file and its path is given in the result (read it or grep it).
-
-    Args:
-        cmd: The shell command to execute
-        timeout: Seconds before the command is killed (default 30, max 600)
-    """
+def finish_analysis(receipt: dict) -> str:
+    """退出码属于原命令,不能让处理脚本覆盖或伪造。"""
+    result = analyze(receipt["artifact_id"], receipt["code"])
     if is_cancelled():
         return CANCELLED_TOOL_RESULT
-    try:
-        limit = int(timeout)
-    except (TypeError, ValueError):
-        limit = BASH_TIMEOUT
-    limit = max(1, min(limit, BASH_TIMEOUT_MAX))
+    return f"{receipt['header']}\nMonty 输出（仅供分析）:\n{result}"
+
+
+def run_command(cmd: str, limit: int) -> tuple[int, str] | None:
+    """在工作区跑一条命令,返回(退出码, 合并输出);被用户停止返回 None,超时抛 TimeoutError。"""
     try:
         # start_new_session:让命令及子进程处于独立进程组,停止时可以整组杀掉
         proc = subprocess.Popen(
@@ -54,7 +43,7 @@ def bash(cmd: str, timeout: int = BASH_TIMEOUT) -> str:
             start_new_session=True,
         )
     except Exception as err:
-        return f"error: {err}"
+        raise OSError(str(err)) from err
 
     out_chunks: list[str] = []
     err_chunks: list[str] = []
@@ -67,8 +56,12 @@ def bash(cmd: str, timeout: int = BASH_TIMEOUT) -> str:
         except Exception:
             pass
 
-    out_thread = threading.Thread(target=drain, args=(proc.stdout, out_chunks), daemon=True)
-    err_thread = threading.Thread(target=drain, args=(proc.stderr, err_chunks), daemon=True)
+    out_thread = threading.Thread(
+        target=drain, args=(proc.stdout, out_chunks), daemon=True
+    )
+    err_thread = threading.Thread(
+        target=drain, args=(proc.stderr, err_chunks), daemon=True
+    )
     out_thread.start()
     err_thread.start()
 
@@ -101,14 +94,60 @@ def bash(cmd: str, timeout: int = BASH_TIMEOUT) -> str:
                 pass
 
     if cancelled:
-        return CANCELLED_TOOL_RESULT
+        return None
     if timed_out:
-        return (
-            f"error: command timed out after {limit}s"
+        raise TimeoutError(
+            f"command timed out after {limit}s"
             f" (use a larger timeout, or job_start for long-running commands)"
         )
+    return proc.returncode, "".join(out_chunks) + "".join(err_chunks)
 
-    output = "".join(out_chunks) + "".join(err_chunks)
-    if proc.returncode != 0:
-        output = f"[exit code {proc.returncode}]\n{output}"
+
+@tool
+def bash(
+    cmd: str, config: RunnableConfig, timeout: int = BASH_TIMEOUT, result_code: str = ""
+) -> str | dict:
+    """在工作区执行一次 Shell 命令，合并 stdout 和 stderr，保留退出码。常驻进程请用 job_start。
+
+    Args:
+        cmd: 要执行的命令
+        timeout: 超时秒数，默认 30，最多 600
+        result_code: 可选 Monty Python 脚本。data 是已保存的完整输出字符串，最后一个表达式为结果。
+            适合过滤长日志或汇总 JSON，不可访问文件或网络。留空则按原样返回，超长时保留头尾。
+    """
+    if is_cancelled():
+        return CANCELLED_TOOL_RESULT
+    try:
+        limit = int(timeout)
+    except TypeError, ValueError:
+        limit = BASH_TIMEOUT
+    limit = max(1, min(limit, BASH_TIMEOUT_MAX))
+    try:
+        finished = run_command(cmd, limit)
+    except OSError as err:  # TimeoutError 也是 OSError
+        return f"error: {err}"
+    if finished is None:
+        return CANCELLED_TOOL_RESULT
+    returncode, output = finished
+
+    if result_code.strip():
+        header = f"[exit code {returncode}]"
+        try:
+            artifact_id = artifacts.save_ref(output, "bash", current_session_id())
+        except Exception as exc:
+            return (
+                f"{header} 命令已执行，原文保存失败，未运行 Monty: {exc}\n"
+                + middle_truncate(output, MONTY_ERROR_CHARS)
+            )
+        receipt = {
+            "header": f"{header} artifact_id={artifact_id}",
+            "artifact_id": artifact_id,
+            "code": result_code,
+        }
+        # 图里必须先写 checkpoint。直接调用工具时没有图节点,在这里完成处理。
+        if config.get("configurable", {}).get("defer_bash_analysis"):
+            return receipt
+        return finish_analysis(receipt)
+    if returncode != 0:
+        output = f"[exit code {returncode}]\n{output}"
     return truncate_output(output.strip() or "(empty)", "bash")

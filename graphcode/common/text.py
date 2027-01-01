@@ -41,7 +41,7 @@ def truncate_output(text: str, label: str = "output", *, limit: int = MAX_OUTPUT
     try:
         from graphcode.common import artifacts
 
-        path = artifacts.save(text, label, current_session_id())
+        path = artifacts.save_ref(text, label, current_session_id())
     except Exception:
         return middle_truncate(text, limit)
     head_len = limit // 2
@@ -50,8 +50,8 @@ def truncate_output(text: str, label: str = "output", *, limit: int = MAX_OUTPUT
     return (
         f"{text[:head_len]}\n"
         f"... [output truncated: {len(text)} chars total, {omitted} chars omitted; "
-        f"full output saved to {path} — use read('{path}', offset, limit) "
-        f"or grep to inspect the rest] ...\n"
+        f"artifact_id={path} — use analyze_artifact, read or "
+        f"grep to inspect the rest] ...\n"
         f"{text[-tail_len:]}"
     )
 

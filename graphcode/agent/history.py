@@ -135,10 +135,10 @@ def _evict_stub(text: str, label: str) -> str:
     try:
         from graphcode.common import artifacts
 
-        path = artifacts.save(text, label, current_session_id())
+        path = artifacts.save_ref(text, label, current_session_id())
         where = (
-            f"full output saved to {path} — "
-            f"use read(path, offset, limit) or grep to inspect it"
+            f"artifact_id={path} — "
+            f"use analyze_artifact, read or grep to inspect it"
         )
     except Exception:
         where = "the full output is no longer available"

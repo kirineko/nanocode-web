@@ -245,3 +245,15 @@ LSP_TIMEOUT = 12.0  # 整批共用秒数,避免多个子项目叠加拖住对话
 LSP_POLL = 0.05  # 等待语言服务器时也要及时响应暂停
 LSP_MAX_ITEMS = 8  # 每个文件优先保留错误,防止一个文件挤掉其他诊断
 LSP_MESSAGE_CHARS = 240  # 类型展开可能很长,保留位置与错误码方便复查
+
+# Monty 仅处理一份已落盘的文本。实测 188 KB 日志去重约 2 ms,给复杂分组留余量,
+# 同时限制错误脚本让暂停等待的时长。宿主收集的打印和结果不计入沙箱堆,分别限长。
+MONTY_INPUT_BYTES = 2 * 1024 * 1024
+MONTY_CODE_CHARS = 8_000
+MONTY_MEMORY_BYTES = 64 * 1024 * 1024
+MONTY_SECONDS = 1.0
+MONTY_MAX_WORKERS = 2  # 会话共享进程池,限制同时运行的沙箱总内存
+MONTY_QUEUE_SECONDS = 2.0  # 繁忙时尽快让模型拿到原文引用
+MONTY_REQUEST_SECONDS = 3.0  # 宿主兜底,覆盖沙箱超时和进程间传输
+MONTY_OUTPUT_CHARS = 4_000  # 聚合结果应显著短于普通工具的 30,000 字符预览
+MONTY_ERROR_CHARS = 600  # 失败时仅显示简短错误和原文头尾,可用同一产物重试
