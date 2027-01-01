@@ -1737,7 +1737,7 @@ API Key(就是 DeepSeek 那一份,状态行写着 `已保存 sk-…d250 · 与�
 
 以前验证全靠 `/tmp/verify_*.py` 一次性脚本,跑完就删 —— 问题不是没法测,是**测过的
 不变量没沉淀**:删某个 `if` 之前没人能跑一遍「这个分支以前踩过坑」。现在把这些
-不变量钉成 330 个 pytest 用例(不联网、不碰 `~/.graphcode/`)。
+不变量钉成 343 个 pytest 用例(不联网、不碰 `~/.graphcode/`)。
 
 **隔离(`tests/conftest.py`)**:
 
@@ -1773,12 +1773,42 @@ API Key(就是 DeepSeek 那一份,状态行写着 `已保存 sk-…d250 · 与�
 | `test_codemode.py` | Monty 沙箱真跑短脚本(读目录/读文件)、脚本里的写入单独一步并弹审批、拒绝后脚本停住且打印不出现、调用预算上限、host 函数与 stub 一一对应 |
 | `test_snapshot.py` | `approval_payload` 白名单(不漏多余字段)、挂起识别、`records_to_turns` 的取消/暂停/运行中标记、worker 事件翻译去重 |
 | `test_smoke.py` | 隔离本身:数据库/配置都在临时目录 |
+| `test_db_migrations.py` | schema 版本号(新库直接标 v1)、老库自动迁移并保留数据、迁移幂等、迁移失败整步回滚(DDL 也回滚)、来自未来的版本拒绝打开、迁移不产生 backups 目录 |
 | `test_security.py` | Host/Origin 校验(伪造 Host、跨站 POST、非本机 Host 无 Origin 均 403)、token 放行(头或 query)、vite dev 放行、静态资源和图片分开校验、`GRAPHCODE_INSECURE_API=1` 逃生门、启动 URL 带 token 且 token 不进日志 |
 | `test_observability.py` | 日志落到 `<DATA_DIR>/logs/graphcode.log` 并带 `[会话/run]` 前缀、幂等 setup、默认只收 INFO/终端只收 WARNING、`GRAPHCODE_LOG_LEVEL=debug` 放开、模型/工具/审批/压缩/HTTP 请求都在日志里留痕、**密钥与用户消息原文不进日志** |
 
 **取舍**:不追求行覆盖率,只钉「改错就会坏、手动复现很贵」的边界(路径守卫、工具配对、
 审批闸门、压缩切点、重试语义)。依赖真实模型/网络的路径(真接口、tsgo 下载)不在
 单测里,仍用假模型图测 + 一次性脚本兜底。
+
+
+## 数据安全(schema 版本与迁移)
+
+`graphcode/storage/db.py` 用 `PRAGMA user_version` 标记已提交的业务表版本。
+`_open_database()` 先打开业务连接,只设置连接级选项,再调用 `migrate_database()`。
+如果库版本高于 `SCHEMA_VERSION`,直接拒绝启动。迁移成功后才切换 WAL、调用
+`SqliteSaver.setup()`、恢复会话状态,最后清理 checkpoint 和回收空间。顺序很重要:
+过去在检查版本前就建表并提交了状态恢复,即使最终报错,旧程序也把新库里的 running 改成了 stopped。
+
+**新库和旧库共用 v1 基线**。未版本化且没有业务表的库直接创建四张业务表和会话索引,
+与版本号一起提交。旧库的 v1 迁移会先补齐缺失的表和索引,再按需补 sessions 的 provider 和
+code_mode。今后保留 v1 定义,新增版本只递增 `SCHEMA_VERSION` 并在 `MIGRATIONS` 注册
+对应步骤。新库从 v1 继续执行相同的增量迁移,避免维护两份不同的最新结构。
+
+**每步事务独立**。每次先 `BEGIN IMMEDIATE` 取得写锁,再读版本判断下一步。另一个进程
+可能在两步之间完成升级,沿用锁外读取的旧版本会导致重复执行甚至写低版本号。调用方已有
+事务时拒绝迁移,由调用方自行决定提交或回滚。迁移函数使用单条 `execute` 执行 DDL,
+不能自行提交或使用可能隐式提交的 `executescript`。迁移、写版本号和 COMMIT 都在异常
+处理范围内,即使延迟约束到提交时才失败,也会回滚仍然打开的事务并中止启动。
+
+**恢复与备份**。升级失败只回滚当前步骤,之前成功提交的步骤保留,重启从最后提交的版本
+继续。事务不能代替备份,但用户的库可能达到 5GB,自动复制会占用额外时间和磁盘空间。
+需要时先停掉共用该库的进程,按 README 用 SQLite 的 `.backup` 备份并检查完整性。
+迁移锁只协调升级步骤,不保证不同版本的应用可以长期同时读写同一个库。
+
+**验证**。`tests/test_db_migrations.py` 用子进程验证导入时的真实启动顺序,用两个连接
+验证首次和后续步骤抢锁时的版本检查,并覆盖新库建表、旧数据保留、幂等、拒绝接管外部事务、
+提交失败回滚及跨版本续迁。
 
 ## 可观测性(日志)
 

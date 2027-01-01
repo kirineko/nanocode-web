@@ -35,6 +35,11 @@ build),推 `main` 或开 PR 时自动触发;**本地跑过再推**,别指望 CI 
 - 改系统提示词只改 `agent/llm.py: build_system_prompt` 一处:`llm_call`、分叉摘要
   (`compact.summarize`)、用量估算(`usage.context_usage`)都调它,三处自动一致。
 - 上下文压缩会动 checkpoint 里的消息,**界面历史流水(`messages` 表)只追加、不要删**。
+- 改数据库表结构:别在 `CREATE TABLE` 后面补「探一圈缺列就 ALTER」,而是把
+  `storage/db.py: SCHEMA_VERSION` 加 1、在 `MIGRATIONS` 里登记同名函数(幂等、可重入,
+  一步一个事务,由框架统一加锁和提交,迁移函数禁止自行提交或使用 `executescript`);`migrate_database`
+  在启动时自动跑,**不做整库备份**(真实库可到 5GB)。迁移测试写进
+  `tests/test_db_migrations.py`。
 - 日志走 `logging.getLogger(__name__)`,**不要 `print`**;handler 只在入口配
   (`common/logging_setup.py: setup_logging`,已被 `launch.serve` / `cli.main` / app 的
   lifespan 调用)。**不把 API Key、用户消息正文、提示词、工具参数/结果原文写进日志**

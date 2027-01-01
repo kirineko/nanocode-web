@@ -267,6 +267,17 @@ tools: [research, jobs]
 
 数据在用户目录里，跟项目目录无关：换工作区、重装、重新 clone 都不会丢。删除会话会连带清掉它的落盘文件和后台服务。
 
+首次启动新版本时，graphcode 会自动升级数据库。每一步单独提交。某一步失败时，程序会回滚这一步并停止启动，已完成的步骤会保留。修复问题后重新启动即可继续。遇到比当前程序更新的数据库时，请先升级 graphcode。
+
+升级前请先停止共用该数据库的 Web 服务和 CLI。程序不会自动复制整库。如需备份默认数据库，可在安装了 `sqlite3` 的终端运行以下命令。如果设置了 `GRAPHCODE_DB`，请把第一个路径换成实际数据库路径。
+
+```bash
+sqlite3 "$HOME/.graphcode/graphcode.db" ".backup '$HOME/graphcode-backup.db'"
+sqlite3 "$HOME/graphcode-backup.db" "PRAGMA integrity_check;"
+```
+
+检查结果应为 `ok`。如果已有同名备份，请先换一个目标文件名。不要只复制 `graphcode.db`，WAL 模式下部分已提交的数据可能还在 `-wal` 文件里。
+
 ### 出问题时看日志
 
 用 `graphcode` 启动 Web 服务时，终端会打印日志文件路径（默认 `~/.graphcode/logs/graphcode.log`）。如果无法创建日志文件，程序会提示原因并继续向终端输出日志。日志里每个条目都带 `[会话 id/run id]` 前缀，同一轮的模型调用、工具执行、上下文压缩、人工审批能用它串起来：
