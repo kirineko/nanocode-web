@@ -106,6 +106,7 @@ export default function App() {
           onCancelQueued={(id) => void cancelQueued(store, id)}
           streaming={store.streaming}
           canResume={store.canResume}
+          budgetLimit={store.budgetLimit}
           remoteRunning={store.remoteRunning}
           approvalPending={store.approval !== null}
           banner={store.banner}
@@ -116,7 +117,7 @@ export default function App() {
           skillNames={slash.names}
           chatRef={shell.chatRef}
           onScroll={shell.onChatScroll}
-          onResume={() => void control.resume()}
+          onResume={(action) => void control.resume(action)}
           onLoadMore={() => void sessions.loadOlder()}
         />
 

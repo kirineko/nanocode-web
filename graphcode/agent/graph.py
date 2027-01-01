@@ -2,7 +2,7 @@
 
     START → route_entry ─┬─ compact_node ─(手动→END / 自动→llm_call)
                          └─ llm_call ─┬─ tool_node ⇄ (工具/压缩/模型)
-                                      ├─ limit_node → END
+                                      ├─ limit_node ─ 暂停 → 续期 / 停止
                                       └─ END
 
 运行期间用户插队/排队的消息放在状态字段 `user_input` 里,由 llm_call 在调模型前
@@ -15,7 +15,7 @@ from langchain.messages import AIMessage, AnyMessage, ToolMessage
 from langchain_core.runnables import RunnableConfig
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
-from langgraph.types import interrupt
+from langgraph.types import Command, interrupt
 
 from graphcode.agent.compact import compact_node, needs_compaction
 from graphcode.agent.history import pending_tool_call
@@ -52,11 +52,7 @@ class MessagesState(TypedDict):
     task_list: dict | None
 
 
-SKIPPED_TOOL_RESULT = "error: tool call skipped (step limit reached)"
-STEP_LIMIT_NOTICE = (
-    f"已达到工具调用步数上限({MAX_LLM_CALLS} 次),本轮自动执行已停止。"
-    "请把任务拆小一些,或发送新消息继续处理。"
-)
+SKIPPED_TOOL_RESULT = CANCELLED_TOOL_RESULT
 
 
 # ---------------------------------------------------------------- 节点
@@ -190,11 +186,23 @@ def tool_node(state: dict, config: RunnableConfig | None = None):
 
 
 def limit_node(state: dict):
-    """步数预算用尽时收尾:为未执行的工具调用补上结果,再追加一条说明。
+    """阶段预算用尽时暂停;续期先重置计数,再执行原来的工具,不能把调用标记为跳过。
 
-    补 ToolMessage 是为了保持历史合法(AIMessage 的每个 tool_call 都必须有配对结果),
-    否则下一轮请求模型 API 会返回 400。
+    interrupt 前的 AIMessage(tool_calls) 已写入 checkpoint。若此时先补「预算耗尽未执行」
+    的 ToolMessage 再 END,就永久失去无损续跑的机会;恢复时也不能让 llm_call 消费普通
+    用户消息,否则旧工具调用和排队输入会交错。只有用户明确停止时才补齐未执行结果。
     """
+    decision = interrupt(
+        {
+            "reason": "budget_limit",
+            "node": "limit_node",
+            "calls": int(state.get("llm_calls", 0)),
+            "budget": MAX_LLM_CALLS,
+        }
+    )
+    if decision == "continue":
+        # llm_call 会在下一次模型调用时把它加为 1;这里必须先归零,否则路由又回 limit。
+        return Command(update={"llm_calls": 0}, goto="tool_node")
     last_message = state["messages"][-1]
     results = [
         ToolMessage(
@@ -202,7 +210,7 @@ def limit_node(state: dict):
         )
         for call in last_message.tool_calls
     ]
-    return {"messages": [*results, AIMessage(content=STEP_LIMIT_NOTICE)]}
+    return Command(update={"messages": results}, goto=END)
 
 
 # ---------------------------------------------------------------- 路由

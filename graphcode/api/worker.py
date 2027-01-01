@@ -25,6 +25,7 @@ from graphcode.api.snapshot import (
     load_context,
     load_messages,
     pending_approval,
+    pending_budget_limit,
 )
 from graphcode.common.runtime import (
     reset_approval_switch,
@@ -151,13 +152,27 @@ def emit_chunk(events: queue.Queue, msg: Any, replay_ai_ids: set[str | None]) ->
         events.put({"type": "reasoning", "content": reasoning})
 
 
-def emit_interrupt(events: queue.Queue, update: Any) -> bool:
-    """__interrupt__ 更新:人工审批挂起时把待批准的工具调用广播给前端弹窗。"""
+def emit_interrupt(events: queue.Queue, update: Any) -> str | None:
+    """翻译挂起类型;预算暂停不是错误,也不是等待审批的工具弹窗。"""
+    interrupted_reason: str | None = None
     for intr in update or ():
         value = getattr(intr, "value", None)
-        if isinstance(value, dict) and value.get("reason") == "approval":
+        if not isinstance(value, dict):
+            interrupted_reason = interrupted_reason or "stopped"
+            continue
+        reason = str(value.get("reason") or "stopped")
+        if reason == "approval":
             events.put({"type": "approval_request", **approval_payload(value)})
-    return True
+        elif reason == "budget_limit":
+            events.put(
+                {
+                    "type": "budget_limit",
+                    "calls": int(value.get("calls") or 0),
+                    "budget": int(value.get("budget") or 0),
+                }
+            )
+        interrupted_reason = reason
+    return interrupted_reason
 
 
 # ---------------------------------------------------------------- 界面历史流水
@@ -179,11 +194,11 @@ def run_stream(
     events: queue.Queue,
     user_message: str | None,
     compact_request: dict | None,
-    approval: str | None,
+    resume_value: str | None,
     images: list[str] | None,
     queued: list[Any] | None = None,
-) -> bool:
-    """跑一遍图并把事件翻译进队列;返回是否被 interrupt 打断。
+) -> str | None:
+    """跑一遍图并把事件翻译进队列;返回挂起原因(budget_limit/stopped/approval)。
 
     queued 非 None = 这一轮是来消费运行期间攒下的插队/排队消息的(见 enqueue_queued):
     把它当本轮输入写进状态的 user_input,由 llm_call 在调模型前并进历史。
@@ -214,10 +229,10 @@ def run_stream(
         # 而插队消息要的是「并进当前这轮,模型下一句话就回答它」。
         # messages 给个空列表是图输入 schema 的要求(add_messages 收到空列表 = 不改动)
         input_state: Any = {"messages": [], "user_input": list(queued)}
-    elif approval is not None:
-        # approval == "interrupt" 是插队专用 resume 值:让挂起的 interrupt() 返回它,
-        # 由 tool_node 把被打断的工具调用作废(见 agent/graph.py)
-        input_state = Command(resume=approval)
+    elif resume_value is not None:
+        # 同一个 Command 承载审批(approve/reject)、插队(interrupt)、停止/预算恢复
+        # (continue/stop)。预算暂停必须传 continue 重置计数;传 None 会再次立刻暂停。
+        input_state = Command(resume=resume_value)
     elif compact_request is not None:
         input_state = {"compact_request": compact_request}
     elif user_message is not None:
@@ -248,7 +263,7 @@ def run_stream(
     else:
         input_state = None
 
-    interrupted = False
+    interrupted_reason: str | None = None
     compacting_notified = False
     stream = agent_graph.stream(
         input_state, stream_mode=["messages", "updates"], config=config_for(session.session_id)
@@ -274,7 +289,7 @@ def run_stream(
             else:
                 for node_name, update in cast("dict[str, Any]", payload).items():
                     if node_name == "__interrupt__":
-                        interrupted = emit_interrupt(events, update)
+                        interrupted_reason = emit_interrupt(events, update)
                         continue
                     if node_name.startswith("__") or not isinstance(update, dict):
                         continue
@@ -294,7 +309,7 @@ def run_stream(
         close = getattr(stream, "close", None)
         if close:
             close()
-    return interrupted
+    return interrupted_reason
 
 
 # ---------------------------------------------------------------- 自动命名标题
@@ -351,7 +366,7 @@ def agent_worker(
     events: queue.Queue,
     user_message: str | None,
     compact_request: dict | None = None,
-    approval: str | None = None,
+    resume_value: str | None = None,
     images: list[str] | None = None,
     queued: list[Any] | None = None,
 ):
@@ -361,8 +376,9 @@ def agent_worker(
     cancelled 的 ToolMessage 并自然收尾;本循环不再中途 break/close stream,这样取消结果、
     完整 token 输出都会写入 checkpoint 且不会丢失。
     user_message 为 None 时是"恢复"运行;compact_request 非 None 时是主动压缩;
-    approval 为 "approve"/"reject" 时是回应人工审批挂起,"interrupt" 是插队续跑
-    (见 enqueue_queued);queued 非 None 时是消费运行期间攒下的插队/排队消息。
+    resume_value 为 "approve"/"reject" 时回应人工审批,"interrupt" 是插队续跑;
+    "continue"/"stop" 用于普通停止或阶段预算恢复(见 enqueue_queued)。
+    queued 非 None 时是消费运行期间攒下的插队/排队消息。
     人工审批开关来自 session.approval_switch(运行中途翻转本轮即生效);若 checkpoint 里
     已有待审批的挂起,则本次运行强制开启闸门——否则那个 resume 值没有 interrupt() 去
     消费,用户的「拒绝」会被悄悄丢弃。
@@ -385,7 +401,7 @@ def agent_worker(
     workspace_token = set_workspace(session.workspace)
     provider_token = set_provider(session.provider)
     jobs_token = jobs.set_session(session.session_id)
-    interrupted = False
+    interrupted_reason: str | None = None
     # 第一轮就顺带起个线程让模型命名会话(和本轮生成并行,不占首屏时间)。
     # 这里在 try 之前,所以自己兜住异常:要是抛出去,finally 里的解锁就不会执行,
     # 这个会话会永远卡在「正在运行」。
@@ -395,11 +411,11 @@ def agent_worker(
     except Exception:
         pass
     try:
-        interrupted = run_stream(
-            session, events, user_message, compact_request, approval, images, queued
+        interrupted_reason = run_stream(
+            session, events, user_message, compact_request, resume_value, images, queued
         )
     except GraphRecursionError:
-        # 正常不会走到:步数由 settings.MAX_LLM_CALLS 在 limit_node 处优雅收尾
+        # 正常不会走到:阶段预算在 limit_node 暂停,recursion_limit 只防路由死循环
         events.put(
             {
                 "type": "error",
@@ -460,7 +476,10 @@ def agent_worker(
             pending_msgs = take_queued_batch(session)
         seamless = False
         live = session.run_events
-        if pending_msgs and not session.deleted and live is not None:
+        # 预算等待必须先让用户决定续期/停止;否则排队消息会立刻恢复图,200 次后再次
+        # 暂停,用户根本看不到预算提示,队列也无法撤销。审批暂停维持原有排队交接行为。
+        budget_paused = interrupted_reason == "budget_limit"
+        if pending_msgs and not session.deleted and live is not None and not budget_paused:
             seamless = enqueue_queued(session, live)
         elif pending_msgs:
             # 没有活着的流时不烧模型调用,原批次退回等待队列,仍可撤销。
@@ -471,7 +490,7 @@ def agent_worker(
             # 不续跑会让它永远停在前端队列里。
             late = take_queued_batch(session)
             live_after = session.run_events
-            if late and not session.deleted and live_after is not None:
+            if late and not session.deleted and live_after is not None and not budget_paused:
                 seamless = enqueue_queued(session, live_after)
             elif late:
                 restore_queued_batch(session)
@@ -479,7 +498,7 @@ def agent_worker(
             # 接上了续跑的话,这条流的 done/None 由续跑那一轮收尾时发:现在发的话
             # 前端收到 None 就把流关了(stream_response 的 finally 还会把队列标成
             # abandoned),续跑的结果一个都送不出去。
-            if stopped or interrupted:
+            if stopped or interrupted_reason:
                 events.put({"type": "stopped", "resumable": pending})
             events.put({"type": "done"})
             events.put(None)
@@ -585,7 +604,7 @@ def enqueue_queued(session: Session, events: queue.Queue) -> bool:
                 session,
                 events,
                 None,
-                approval="interrupt" if interrupted else None,
+                resume_value="interrupt" if interrupted else None,
                 queued=None if interrupted else messages,
             )
         finally:

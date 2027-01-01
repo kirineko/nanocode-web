@@ -146,6 +146,7 @@ def session_detail(
         # 实际工作区:库里存的为空时回落到默认工作区
         "workspace": workspace_or_default(str(meta.get("workspace") or "")),
         "pending_approval": approval,
+        "pending_budget_limit": state["pending_budget_limit"],
         "queued_messages": _queued_messages(session_id),
         "turns": page["turns"],
         "history": page["history"],
@@ -201,6 +202,7 @@ def session_status(session_id: str, after_seq: int = 0):
         "status": meta["status"],
         "can_resume": state["can_resume"],
         "pending_approval": approval,
+        "pending_budget_limit": state["pending_budget_limit"],
         "queued_messages": _queued_messages(session_id),
         "context": state["context"],
         "summary": state["summary"],

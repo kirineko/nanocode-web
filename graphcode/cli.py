@@ -32,6 +32,15 @@ def pending_approval_of(result: Mapping[str, Any]) -> dict | None:
     return None
 
 
+def pending_budget_of(result: Mapping[str, Any]) -> dict | None:
+    """从 invoke 的返回结果里取出阶段预算暂停(没有则返回 None)。"""
+    for intr in result.get("__interrupt__") or ():
+        value = getattr(intr, "value", None)
+        if isinstance(value, dict) and value.get("reason") == "budget_limit":
+            return value
+    return None
+
+
 def describe_approval(request: dict) -> str:
     """把待审批的工具调用渲染成终端可读的形式。"""
     name = str(request.get("name") or "")
@@ -124,9 +133,28 @@ def main() -> None:
             },
             config=config,
         )
-        # 人工审批:bash/write/edit 被 interrupt 挂起时,在终端逐个询问,批准后继续跑
-        while (request := pending_approval_of(result)) is not None:
-            result = agent.invoke(Command(resume=ask_approval(request)), config=config)
+        # 中断可能是人工审批或阶段预算暂停;前者由终端批准,后者由用户决定续期/停止。
+        while True:
+            request = pending_approval_of(result)
+            if request is not None:
+                result = agent.invoke(Command(resume=ask_approval(request)), config=config)
+                continue
+            budget = pending_budget_of(result)
+            if budget is None:
+                break
+            calls = int(budget.get("calls") or 0)
+            budget_max = int(budget.get("budget") or 0)
+            try:
+                answer = input(
+                    f"\n本段 {calls} 次模型调用已完成（上限 {budget_max}）。"
+                    "继续下一段? [y/N] "
+                ).strip().lower()
+            except EOFError:
+                answer = "n"
+            result = agent.invoke(
+                Command(resume="continue" if answer in ("y", "yes") else "stop"),
+                config=config,
+            )
         messages = result["messages"]
 
         # 只回显最终回复(无 tool_calls 的最后一条 AI 消息)

@@ -22,10 +22,11 @@ from graphcode.api.schemas import (
     ChatRequest,
     CompactRequest,
     QueuedMessageRequest,
+    ResumeRequest,
     SessionRequest,
     validate_images,
 )
-from graphcode.api.snapshot import has_pending_work, pending_approval
+from graphcode.api.snapshot import has_pending_work, pending_approval, pending_budget_limit
 from graphcode.api.stream import conflict_response, error_stream, stream_response
 from graphcode.api.worker import agent_worker
 from graphcode.common.notices import subscribe, unsubscribe
@@ -44,7 +45,7 @@ def spawn_worker_locked(
     user_message: str | None,
     message: str | None = None,
     compact_request: dict | None = None,
-    approval: str | None = None,
+    resume_value: str | None = None,
     images: list[str] | None = None,
 ) -> None:
     """在已持有 session.lock 的前提下启动 worker。
@@ -62,7 +63,7 @@ def spawn_worker_locked(
     )
     thread = threading.Thread(
         target=agent_worker,
-        args=(session, events, user_message, compact_request, approval, images),
+        args=(session, events, user_message, compact_request, resume_value, images),
         daemon=True,
     )
     try:
@@ -79,7 +80,7 @@ def start_run(
     *,
     user_message: str | None = None,
     compact_request: dict | None = None,
-    approval: str | None = None,
+    resume_value: str | None = None,
     images: list[str] | None = None,
     message: str | None = None,
     precondition=None,
@@ -106,7 +107,7 @@ def start_run(
             user_message,
             message=message,
             compact_request=compact_request,
-            approval=approval,
+            resume_value=resume_value,
             images=images,
         )
         handed_off = True
@@ -279,8 +280,8 @@ def stop(req: SessionRequest):
 
 
 @router.post("/api/resume")
-def resume(req: SessionRequest):
-    """从最后一个 checkpoint 继续被停止的运行(进程重启后仍可用)"""
+def resume(req: ResumeRequest):
+    """恢复停止/预算暂停;action=stop 时合法收尾未执行工具,不丢失消息配对。"""
     session_id = req.session_id.strip()
     if not session_id or not storage.has_thread(session_id):
         return error_stream("会话不存在")
@@ -288,8 +289,15 @@ def resume(req: SessionRequest):
     return start_run(
         session,
         session_id,
+        resume_value=req.action,
         precondition=lambda: (
-            None if has_pending_work(session_id) else "没有可恢复的中断点"
+            "没有可恢复的中断点"
+            if not has_pending_work(session_id)
+            else "有工具调用等待人工审批，请先批准或拒绝"
+            if pending_approval(session_id) is not None
+            else "当前挂起不能按阶段预算停止，请刷新后重试"
+            if req.action == "stop" and pending_budget_limit(session_id) is None
+            else None
         ),
     )
 
@@ -334,6 +342,6 @@ def approve(req: ApproveRequest):
     return start_run(
         session,
         session_id,
-        approval="approve" if req.decision == "approve" else "reject",
+        resume_value="approve" if req.decision == "approve" else "reject",
         precondition=check,
     )

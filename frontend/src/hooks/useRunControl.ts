@@ -15,8 +15,8 @@ import { resumePausedTurns } from "../utils/turns";
 export type RunControl = {
   /** 批准或拒绝待审批的工具调用(bash / write / edit) */
   decide: (approved: boolean) => Promise<void>;
-  /** 从 checkpoint 恢复被停止的运行 */
-  resume: () => Promise<void>;
+  /** 恢复被停止的运行;预算暂停可 continue 续期或 stop 合法收尾 */
+  resume: (action?: "continue" | "stop") => Promise<void>;
   /** 停止当前运行 */
   stop: () => Promise<void>;
   /** 主动压缩上下文(可填压缩重点,留空则整体压缩) */
@@ -68,8 +68,8 @@ export function useRunControl(store: ChatStore, scrollToBottom: () => void): Run
     }
   };
 
-  /** 从 checkpoint 恢复被停止的运行 */
-  const resume = async () => {
+  /** 从 checkpoint 恢复;预算暂停可显式停止,其他挂起只能 continue。 */
+  const resume = async (action: "continue" | "stop" = "continue") => {
     const slice = store.slice();
     if (slice.streaming || slice.remoteRunning || !slice.canResume || slice.approval) return;
     const id = slice.sessionId;
@@ -114,7 +114,7 @@ export function useRunControl(store: ChatStore, scrollToBottom: () => void): Run
     slice.abortRef.current = abort;
 
     try {
-      await resumeStream(id, createEventHandler(store, slice, parts), abort.signal);
+      await resumeStream(id, action, createEventHandler(store, slice, parts), abort.signal);
     } catch (err) {
       if ((err as Error).name !== "AbortError") {
         slice.setBanner(`恢复失败: ${(err as Error).message}`);

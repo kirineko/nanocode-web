@@ -6,7 +6,7 @@ import remarkGfm from "remark-gfm";
 import ReactMarkdown from "react-markdown";
 import "highlight.js/styles/github.css";
 import { FALLBACK_TOOL_ICON, TOOL_ICONS } from "../constants";
-import type { QueuedInput, ToolPart, Turn } from "../types";
+import type { BudgetLimit, QueuedInput, ToolPart, Turn } from "../types";
 import { splitCommand } from "../utils/slashCommands";
 import {
   type Exchange,
@@ -26,6 +26,7 @@ type Props = {
   onCancelQueued: (id: string) => void;
   streaming: boolean;
   canResume: boolean;
+  budgetLimit: BudgetLimit | null;
   remoteRunning: boolean;
   approvalPending: boolean;
   banner: string | null;
@@ -40,7 +41,7 @@ type Props = {
   skillNames: Set<string>;
   chatRef: { current: HTMLElement | null };
   onScroll: () => void;
-  onResume: () => void;
+  onResume: (action?: "continue" | "stop") => void;
   onLoadMore: () => void;
 };
 
@@ -120,11 +121,22 @@ export function ChatArea(props: Props) {
         </div>
       ))}
       {props.canResume && !streaming && !props.remoteRunning && !props.approvalPending && (
-        <div className="resume-hint">
-          检测到上次运行有未完成的步骤,可从检查点继续。
-          <button className="resume-btn" onClick={props.onResume}>
-            ▶ 继续运行
-          </button>
+        <div className={`resume-hint${props.budgetLimit ? " budget" : ""}`}>
+          <span>
+            {props.budgetLimit
+              ? `本段 ${props.budgetLimit.calls} 次模型调用已完成，进度已保存。`
+              : "检测到上次运行有未完成的步骤，可从检查点继续。"}
+          </span>
+          <div className="resume-actions">
+            {props.budgetLimit && (
+              <button className="resume-stop" onClick={() => props.onResume("stop")}>
+                停止任务
+              </button>
+            )}
+            <button className="resume-btn" onClick={() => props.onResume("continue")}>
+              {props.budgetLimit ? "▶ 继续下一段" : "▶ 继续运行"}
+            </button>
+          </div>
         </div>
       )}
       {props.banner && <div className="banner">{props.banner}</div>}

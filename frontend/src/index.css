@@ -1955,6 +1955,35 @@ body {
   font-size: 13px;
 }
 
+.resume-actions {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 8px;
+}
+
+.resume-stop {
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 6px;
+  color: var(--muted);
+  background: transparent;
+  cursor: pointer;
+  font-size: 12px;
+}
+
+.resume-stop:hover {
+  color: var(--red);
+  background: var(--bg);
+}
+
+.resume-hint.budget {
+  flex-wrap: wrap;
+  justify-content: center;
+  max-width: min(100%, 560px);
+  text-align: center;
+}
+
 .resume-btn:hover {
   filter: brightness(1.1);
 }

@@ -56,6 +56,7 @@ export type AgentEvent =
       /** rule === "path" 时的解析后绝对路径 */
       target?: string;
     }
+  | { type: "budget_limit"; calls: number; budget: number }
   | { type: "stopped"; resumable?: boolean }
   | {
       type: "job_notice";
@@ -260,13 +261,14 @@ export async function fetchSuggestion(
   return data.suggestion ?? "";
 }
 
-/** 从 checkpoint 恢复被停止的运行 */
+/** 恢复停止/预算暂停;stop 只用于明确放弃预算挂起,未执行工具会合法收尾。 */
 export async function resumeStream(
   sessionId: string,
+  action: "continue" | "stop",
   onEvent: (event: AgentEvent) => void,
   signal?: AbortSignal,
 ): Promise<void> {
-  return streamNdjson("/api/resume", { session_id: sessionId }, onEvent, signal);
+  return streamNdjson("/api/resume", { session_id: sessionId, action }, onEvent, signal);
 }
 
 /** 人工审批:批准或拒绝一个 bash/write/edit 工具调用,批准后后端继续执行 */

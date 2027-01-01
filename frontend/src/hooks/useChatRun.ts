@@ -172,6 +172,12 @@ export function createEventHandler(store: ChatStore, slice: ChatSlice, parts: Pa
         slice.setBanner(text);
         break;
       }
+      case "budget_limit":
+        slice.setBudgetLimit({ calls: event.calls, budget: event.budget });
+        slice.setCanResume(true);
+        pauseRunningParts(parts);
+        commit();
+        break;
       case "stopped": {
         const resumable = Boolean(event.resumable);
         if (resumable) pauseRunningParts(parts);
@@ -303,6 +309,7 @@ export function useChatRun(
     setImages(() => []);
     slice.setBanner(null);
     slice.setCanResume(false);
+    slice.setBudgetLimit(null);
     // 会话正在跑时不动 streaming / stopping:后端会回 202(排队/插队),当前那条流
     // (或轮询)还在推事件,状态归它管 —— 这里改了就会卡在「运行中」出不来
     const alreadyRunning = slice.streaming || slice.remoteRunning;

@@ -60,6 +60,12 @@ class SessionRequest(BaseModel):
     session_id: str = Field(default="", max_length=100)
 
 
+class ResumeRequest(SessionRequest):
+    # 普通停止恢复 = continue;预算暂停也用它续期,stop 则补齐未执行工具并结束。
+    # 不用布尔值:以后增加长任务模式时仍能沿用同一条 checkpoint 恢复协议。
+    action: str = Field(default="continue", pattern="^(continue|stop)$")
+
+
 class QueuedMessageRequest(SessionRequest):
     # 用服务端生成的 id 撤销,不能用文本匹配:相同内容可以连续排多次。
     queued_id: str = Field(min_length=1, max_length=100)

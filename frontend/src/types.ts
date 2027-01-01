@@ -25,6 +25,12 @@ export type ToolPart = {
 /** 哪条规则触发了这次审批:"tool" = 会话的人工审批开关;"path" = 路径级守卫(目标在工作区外) */
 export type ApprovalRule = "tool" | "path";
 
+/** 阶段预算暂停:待执行工具仍在 checkpoint 里,不是已完成或被跳过。 */
+export type BudgetLimit = {
+  calls: number;
+  budget: number;
+};
+
 /** 待人工审批的工具调用(bash / write / edit / delete / job_start) */
 export type ApprovalRequest = {
   /** tool_call_id */
@@ -105,6 +111,7 @@ export type SessionStatus = {
   can_resume: boolean;
   queued_messages: QueuedInput[];
   pending_approval?: ApprovalRequest | null;
+  pending_budget_limit?: BudgetLimit | null;
   context: ContextUsage;
   summary: string;
   compaction: CompactionInfo | null;
@@ -237,6 +244,7 @@ export type SessionDetail = SessionMeta & {
   can_resume: boolean;
   /** 待人工审批的工具调用(没有则为 null) */
   pending_approval?: ApprovalRequest | null;
+  pending_budget_limit?: BudgetLimit | null;
   context: ContextUsage;
   /** 压缩后的历史摘要(空串 = 还没压缩过) */
   summary: string;

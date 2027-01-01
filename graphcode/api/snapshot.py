@@ -33,6 +33,24 @@ def pending_approval(session_id: str) -> dict | None:
     return _pending_approval(get_snapshot(session_id))
 
 
+def pending_budget_limit(session_id: str) -> dict | None:
+    """当前挂起的阶段预算暂停;恢复必须显式传 continue/stop,不能空跑。"""
+    return _pending_budget_limit(get_snapshot(session_id))
+
+
+def _pending_budget_limit(snapshot) -> dict | None:
+    if snapshot is None:
+        return None
+    for intr in getattr(snapshot, "interrupts", ()) or ():
+        value = getattr(intr, "value", None)
+        if isinstance(value, dict) and value.get("reason") == "budget_limit":
+            return {
+                "calls": int(value.get("calls") or 0),
+                "budget": int(value.get("budget") or 0),
+            }
+    return None
+
+
 def _pending_work(snapshot) -> bool:
     """(已读出的快照)是否还有未完成的挂起任务。"""
     if snapshot is None:
@@ -92,6 +110,7 @@ def session_state(session_id: str, running: bool = False) -> dict:
     return {
         "can_resume": not running and _pending_work(snapshot),
         "pending_approval": _pending_approval(snapshot),
+        "pending_budget_limit": _pending_budget_limit(snapshot),
         "context": context,
         "summary": str(values.get("summary") or ""),
         "compaction": compaction if isinstance(compaction, dict) else None,

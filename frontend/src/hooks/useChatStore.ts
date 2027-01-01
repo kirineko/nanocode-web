@@ -20,6 +20,7 @@ import { EMPTY_HISTORY, NEW_SESSION_APPROVAL, NEW_SESSION_EFFORT } from "../cons
 import { dropLandedQueued, markAwaitingTurns, mergeIncrement } from "../utils/turns";
 import type {
   ApprovalRequest,
+  BudgetLimit,
   CompactionInfo,
   ContextUsage,
   HistoryWindow,
@@ -58,6 +59,7 @@ export type SessionState = {
   streaming: boolean;
   stopping: boolean;
   canResume: boolean;
+  budgetLimit: BudgetLimit | null;
   remoteRunning: boolean;
   approval: ApprovalRequest | null;
   banner: string | null;
@@ -89,6 +91,7 @@ const emptyState = (): SessionState => ({
   streaming: false,
   stopping: false,
   canResume: false,
+  budgetLimit: null,
   remoteRunning: false,
   approval: null,
   banner: null,
@@ -125,6 +128,8 @@ export type ChatSlice = {
   setStopping: Dispatch<SetStateAction<boolean>>;
   canResume: boolean;
   setCanResume: Dispatch<SetStateAction<boolean>>;
+  budgetLimit: BudgetLimit | null;
+  setBudgetLimit: Dispatch<SetStateAction<BudgetLimit | null>>;
   remoteRunning: boolean;
   setRemoteRunning: Dispatch<SetStateAction<boolean>>;
   approval: ApprovalRequest | null;
@@ -182,6 +187,7 @@ export type ChatSlice = {
     compaction: CompactionInfo | null;
     task_list: TaskList;
     usage?: SessionUsage;
+    pending_budget_limit?: BudgetLimit | null;
   }) => void;
   /** 流结束后用后端流水对齐本桶已加载的窗口(从窗口第一条开始取,不重传没加载的部分) */
   syncFromServer: () => Promise<void>;
@@ -300,6 +306,10 @@ export function useChatStore(): ChatStore {
         return read(k()).canResume;
       },
       setCanResume: field(k, "canResume"),
+      get budgetLimit() {
+        return read(k()).budgetLimit;
+      },
+      setBudgetLimit: field(k, "budgetLimit"),
       get remoteRunning() {
         return read(k()).remoteRunning;
       },
@@ -400,6 +410,7 @@ export function useChatStore(): ChatStore {
       applyDetail: (detail) => {
         write(k(), {
           queued: detail.queued_messages,
+          budgetLimit: detail.pending_budget_limit ?? null,
           context: detail.context ?? null,
           usage: detail.usage ?? null,
           summary: detail.summary ?? "",
@@ -417,6 +428,7 @@ export function useChatStore(): ChatStore {
       applyStatus: (status) => {
         write(k(), {
           queued: status.queued_messages,
+          budgetLimit: status.pending_budget_limit ?? null,
           context: status.context ?? null,
           summary: status.summary ?? "",
           compaction: status.compaction ?? null,
@@ -554,6 +566,9 @@ export function useChatStore(): ChatStore {
     get canResume() {
       return active.canResume;
     },
+    get budgetLimit() {
+      return active.budgetLimit;
+    },
     get remoteRunning() {
       return active.remoteRunning;
     },
@@ -607,6 +622,7 @@ export function useChatStore(): ChatStore {
     setStreaming: active.setStreaming,
     setStopping: active.setStopping,
     setCanResume: active.setCanResume,
+    setBudgetLimit: active.setBudgetLimit,
     setRemoteRunning: active.setRemoteRunning,
     setApproval: active.setApproval,
     setBanner: active.setBanner,
