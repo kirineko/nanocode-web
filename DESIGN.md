@@ -1088,6 +1088,21 @@ OpenAI 兼容客户端」,模型名随手填,它发的 `reasoning_effort` 两家
 所以三家共用同一个适配器,区别只在 base_url / 模型名(联网工具是搜索服务那边的事,跟
 选哪家模型无关)。
 
+**三家缓存灯统一靠 `stream_usage=True`**(2027-01-01 用现有 `~/.graphcode` 凭据真实请求
+验证):Kimi / 本地模型非流式响应本来就带 `cached_tokens`,但生产用的流式请求不显式
+要 usage 时,末片没有 usage,缓存灯自然没有数据。客户端构造时设
+`stream_usage=True` 即可,适配器会生成 `stream_options.include_usage=true`;只
+`bind(stream_options=...)` 不够,抓包时 payload 里仍是 `stream_options: None`。
+
+- Kimi `k3.1-pro-highspeed`:相同 4898-token 前缀,第二次回 `cached_tokens=4898`,
+  映射 `cache_read=4898`;真实 `llm_call` 带完整工具集两次为 `5376/6818 → 6818/6818`,
+  `session_usage` 同步累计。
+- 本地 `Qwen4-35B-A3B-UD-Q4_K_XL`(omlx):相同 4897-token 前缀,第二次回
+  `cached_tokens=4864`,映射 `cache_read=4864`;真实 `llm_call` 冷/热两次为
+  `0/7712 → 7680/7712`,缓存单元为 32 tokens。
+- 缓存灯仍显示**会话累计命中率**,冷启动 0 是正常状态,不是“本地不支持缓存”。本地
+  其他 OpenAI 兼容服务是否回报 `cached_tokens` 仍取决于服务端实现,不能靠客户端伪造。
+
 **Kimi Code(会员订阅制的编程套餐,不是按量付费的开放平台)实测要点**:
 
 - **地址带 `/coding`**:OpenAI 兼容端是 `https://api.kimi.com/coding/v1`(海外
