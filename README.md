@@ -133,8 +133,8 @@ Kimi Code 的 key 在 [Kimi Code 控制台](https://www.kimi.com/code/console) �
 安装 graphcode 后默认启用，无需另外安装语言服务器、Node.js 或 npm。
 
 - Python 使用随 graphcode 安装的 `ty`。
-- TypeScript 和 TSX 使用微软原生 TypeScript 7.1.2。首次检查时会从 `registry.npmjs.org` 下载对应平台的程序和标准库（约 10–12 MB），校验后缓存到 `~/.graphcode/tsgo/`。后续检查可离线运行。下载只请求固定安装包，不上传源码。
-- 原生 TS 包覆盖 macOS、Linux、Windows 的 x64 和 ARM64。项目自己的依赖与类型声明仍需安装。诊断版本固定，与项目构建使用的 TypeScript 版本可能不同。
+- TypeScript 和 TSX 使用微软原生 TypeScript 7.1.2。首次检查时会从 `registry.npmjs.org` 下载对应平台的程序和标准库（约 10–12 MB），校验后缓存到 `~/.graphcode/tsgo/`。后续检查可离线运行。下载只请求固定安装包，不上传源码。下载时界面顶部会提示；下载失败后 5 分钟内不再重试，修好网络后重启即可立刻重试。
+- 原生 TS 包覆盖 macOS、Linux、Windows 的 x64 和 ARM64。项目自己的依赖与类型声明仍需安装。Python 依赖优先从项目（向上直到工作区根）的 `.venv` 解析，没有时使用启动前激活的虚拟环境或 conda 环境。诊断版本固定，与项目构建使用的 TypeScript 版本可能不同。
 
 只在可信项目上使用。要关闭检查，启动时设置 `GRAPHCODE_LSP_ROOTS=""`。要限定到某个工作区，在其根目录运行 `GRAPHCODE_LSP_ROOTS="$PWD" graphcode`。
 
