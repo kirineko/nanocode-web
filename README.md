@@ -20,7 +20,7 @@
 
 ## 安装
 
-需要 [uv](https://docs.astral.sh/uv/)（Python ≥ 3.11）和一个模型服务的 API Key（DeepSeek，或 Kimi Code，或本地跑的模型服务）。
+需要 [uv](https://docs.astral.sh/uv/)（Python ≥ 3.14）和一个模型服务的 API Key（DeepSeek，或 Kimi Code，或本地跑的模型服务）。
 
 ```bash
 uv tool install graphcode-cli   # 从 PyPI 安装
@@ -99,7 +99,8 @@ Kimi Code 的 key 在 [Kimi Code 控制台](https://www.kimi.com/code/console) �
   **发送顺序**处理，插队只让等待批次提前开始，不会越过更早的排队消息；连续插队也
   不会反复中断。等待中的每条消息显示处理顺序，并可单独点「撤销」；开始交接后不能
   撤回。撤销插队只取消加速请求，不会取消你另外点的「停止」。轮到消息时，占位原位
-  换成正式消息。发送后平滑跟随到新气泡；正在向上阅读历史时不打断当前滚动位置。
+  换成正式消息。手动停止或等待审批时，普通排队消息会保留，继续运行或处理审批后再消费。
+  等待队列只保存在当前服务进程中，重启服务前请先处理等待消息。发送后平滑跟随到新气泡；正在向上阅读历史时不打断当前滚动位置。
 - 打 `/` 弹出**技能菜单**（见下面「技能（Skills）」）：`↑` `↓` 选、`Enter` / `Tab` 确认、`Esc` 关闭；选中后输入框变成 `/技能名 `，接着写要问的话即可。
 - 打字停顿后会冒出**灰色补全**：`Tab` 或光标在末尾时按 `→` 接受，`Esc` 忽略。
 - 一轮回答结束后焦点自动回到输入框，可以直接打下一句。
@@ -111,7 +112,7 @@ Kimi Code 的 key 在 [Kimi Code 控制台](https://www.kimi.com/code/console) �
 
 | 工具 | 作用 |
 |---|---|
-| `research_task` | 把独立调研交给只读子代理，返回紧凑报告与代码/网页证据，不继承大量搜索原文 |
+| `research_task` | 把独立调研交给只读子代理，返回紧凑报告与代码/网页证据，每次调研最多调用模型 12 次。长报告保留首尾共 12,000 字符并附完整文件路径 |
 | `bash` | 执行 shell 命令（默认 30s 超时，可传更长，上限 600s） |
 | `ls` / `glob` / `grep` | 列目录 / 按名字找文件 / 用正则搜内容 |
 | `read` | 读文本文件（分页，第一行给出当前行范围与下一页的 offset） |
@@ -210,7 +211,7 @@ tools: [research, jobs]
 ```bash
 git clone git@github.com:kirineko/nanocode-web.git
 cd nanocode
-uv sync             # 装 Python 依赖
+uv sync             # 按 .python-version 使用 Python 3.14 并安装依赖
 uv run graphcode    # 直接跑起来(随机端口 + 开浏览器)
 ```
 
