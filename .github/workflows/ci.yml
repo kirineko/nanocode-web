@@ -27,14 +27,8 @@ jobs:
       - run: uv sync --locked
       - run: uv run ruff check
       - run: uv run ty check graphcode
-      - name: pytest
-        # tests/ 还在补(另一条工作线);目录还没落地时跳过,别让 CI 假红
-        run: |
-          if [ -d tests ]; then
-            uv run pytest
-          else
-            echo "tests/ 不存在,跳过 pytest"
-          fi
+      # tests/ 已经落地(见 DESIGN.md「测试层」);用临时库/临时工作区,不碰真实 ~/.graphcode
+      - run: uv run pytest
 
   frontend:
     name: 前端(tsgo 类型检查 + vite 构建)
