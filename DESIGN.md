@@ -1990,23 +1990,38 @@ run id;TestClient 打两个请求验证中间件(404 走 INFO、200 GET 只在 D
   `npm install foo` 被判成 arduino、JSON 被判成 CSS、一行中文被判成 SCSS,颜色全是错的,
   比不高亮更干扰阅读。
 - **工具卡里的脚本源码**(`code_mode` 的 Python 脚本,见「Code Mode(脚本模式)」)是纯文本,
-  直接调 `highlight.js/lib/common` 的 `highlight(code, { language, ignoreIllegals: true })`
-  拿 HTML(它已经把源码里的 `<` `&` 转义过),塞进 `<code class="hljs">` 的 innerHTML;
-  用 `common` 子包而不是全量包,是为了不把上百个用不到的语言打进来。highlight 抛异常时
-  退回转义后的原文,不让一张卡片把整页搞崩。样式上把 `code.hljs` 的 1em 内边距和白底也盖掉,
-  沿用 `.tool-card pre` 自己的 10px/12px 间距与白底(实测关键字色 #d73a49 来自主题)。
+  走 `utils/highlight.ts: highlight`(`highlight.js/lib/common` 加 dockerfile / dos /
+  powershell,同一份语言表也交给 rehype-highlight)。返回的 HTML 已把源码里的 `<` `&` 转义过,
+  直接塞进 innerHTML;用 `common` 子包而不是全量包,是为了不把上百个用不到的语言打进来。
+  highlight 抛异常时退回转义后的原文,不让一张卡片把整页搞崩。
+- **工具结果与参数的代码视图**(`components/ToolOutput.tsx`):以前 `read` 的输出是带 `N: `
+  前缀的纯文本,看代码没有任何高亮。现在 `utils/toolOutput.ts` 把状态头和行号拆掉,按扩展名
+  选语言(认不出就不上色,仍给行号);`grep` 的 content 模式按文件分组;`write` 显示写入内容,
+  `edit` 掐掉 old/new 相同的头尾后显示删增行。审批弹窗用同一套高亮。
+  - 任何一行对不上约定格式(报错、中段截断、其他输出模式)就退回原文,不能为了好看丢内容;
+    `files.py` 改了输出格式时这里要跟着改。
+  - `read` 整段高亮后再按行切开(跨行的 span 逐行重开),逐行单独高亮会让多行字符串丢颜色。
+    从文件中段读时 highlight.js 看不到前文,起始处若在字符串或注释里颜色可能不对。
+    `grep` 的命中行不连续,只能逐行高亮。
+  - 行号放在 `::before`,选中和复制都不带行号。github.css 给 `code.hljs` 设的
+    `overflow-x: auto` 必须盖掉,否则行号在横向滚动时会跟着滚走。
+  - 折叠块展开时才渲染内容,超过 10 万字符不上色:打开会话不该为没展开的卡片付高亮开销。
 - **复制**:`components/CopyButton.tsx` + `hooks/useCopy.ts`,写剪贴板在
   `utils/clipboard.ts`(先用 `navigator.clipboard.writeText`,失败退回隐藏 textarea +
   `execCommand`,从摘要面板里提出来给三处共用)。
-  - **用户提问**:气泡左侧的「复制」,复制 `parts` 里各段文本拼起来的原文(含开头的
+  - **用户提问**:气泡左侧的图标按钮,复制 `parts` 里各段文本拼起来的原文(含开头的
     `/skill` 命令);按钮在气泡外、底部对齐,气泡不会被挤走。
-  - **助手回复**:`Markdown` 底部一行「复制」,复制的是 **Markdown 原文**(不是渲染后的
-    纯文本),粘回编辑器还能保住代码块、列表和行内代码;流式输出中不渲染这个按钮,
-    否则会复制到半截答案。精简模式(最终答案)和详细模式(每段正文)走的是同一个组件。
+  - **助手回复**:`Markdown` 底部一行图标加文字的「复制」,图标和正文左缘对齐,复制的是 **Markdown 原文**(不是渲染后的
+    纯文本),粘回编辑器还能保住代码块、列表和行内代码。只有每次提问的**最终回复**带这个按钮
+    (`utils/exchanges.ts: answerPart`,最后一次工具调用之后的那段正文),精简和详细模式一致:
+    过程中穿插的说明没有复制的必要,一段一个按钮还会在工具卡之间撑出空行;这一轮还在
+    运行时整轮都不带,免得复制到半截答案。
   - **代码块**:工具条右侧的「复制」,只要代码。
   - 按钮位置常占(`.msg-copy` 平时 `opacity: 0`),鼠标移进这条消息(`:hover`)或键盘
     聚焦(`:focus-visible`)才显形,`@media (hover: none)` 的触屏常显;点完显示「已复制」
     1.4 秒(`COPIED_MS`)。位置常占是为了不让按钮出现时把消息顶得跳一下。
+    例外是最新一条回复(`:has` 判断后面没有别的助手回合):它的按钮常显,这是最常复制的
+    一条,全藏起来看不出有这个功能。
 
 ## 输入区与焦点
 
