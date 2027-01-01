@@ -15,6 +15,7 @@ import type {
   SessionUsage,
   SlashCommand,
   TaskList,
+  TranscriptImage,
 } from "./types";
 
 /** 后端流式事件(NDJSON,每行一个);与 graphcode/api/__init__.py 的协议对应 */
@@ -36,6 +37,8 @@ export type AgentEvent =
   | { type: "tool_end"; id: string; result: string; cancelled?: boolean; calls?: ScriptCall[] }
   /** code_mode 脚本里的一次调用(开始或结束) */
   | { type: "script_call"; id: string; call: ScriptCall }
+  /** 本轮新产生的图片(或 show_image 指定的) */
+  | { type: "images"; images: TranscriptImage[]; skipped: number }
   | { type: "context"; context: Partial<ContextUsage>; usage?: SessionUsage }
   | { type: "task_list"; task_list: TaskList }
   /** 语言服务的慢操作提示;text 为空串表示结束 */

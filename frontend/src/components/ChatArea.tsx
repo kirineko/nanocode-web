@@ -8,6 +8,7 @@ import "highlight.js/styles/github.css";
 import { FALLBACK_TOOL_ICON, TOOL_ICONS } from "../constants";
 import type { BudgetLimit, QueuedInput, ScriptCall, ToolPart, Turn } from "../types";
 import { splitCommand } from "../utils/slashCommands";
+import { ImageGallery, LightboxProvider, UserImage } from "./ImageLightbox";
 import {
   type Exchange,
   groupExchanges,
@@ -46,6 +47,14 @@ type Props = {
 };
 
 export function ChatArea(props: Props) {
+  return (
+    <LightboxProvider>
+      <Transcript {...props} />
+    </LightboxProvider>
+  );
+}
+
+function Transcript(props: Props) {
   const { turns, streaming } = props;
   const live = streaming || props.remoteRunning;
   // 精简模式的分组:一次提问 = 用户回合 + 它后面的全部 assistant 回合。
@@ -164,12 +173,15 @@ const ExchangeView = memo(function ExchangeView({
         </div>
       )}
       {showProcess && <ProcessFold exchange={exchange} />}
-      {answer !== null && (
+      {(answer !== null || exchange.images.length > 0 || exchange.skipped > 0) && (
         <div className="turn assistant">
           <div className="assistant-parts">
-            <div className="assistant-text">
-              <Markdown text={answer} />
-            </div>
+            {answer !== null && (
+              <div className="assistant-text">
+                <Markdown text={answer} />
+              </div>
+            )}
+            <ImageGallery images={exchange.images} skipped={exchange.skipped} />
           </div>
         </div>
       )}
@@ -269,6 +281,7 @@ const ProcessFold = memo(function ProcessFold({ exchange }: { exchange: Exchange
               key={turn.seq ?? i}
               turn={turn}
               liveTurn={running && i === process.length - 1}
+              hideImages
             />
           ))}
         </div>
@@ -333,7 +346,7 @@ const UserTurn = memo(function UserTurn({
     <div className="user-bubble">
       {turn.parts.map((part, j) => {
         if (part.kind === "image") {
-          return <img key={j} className="user-image" src={part.url} alt="附图" />;
+          return <UserImage key={j} url={part.url} />;
         }
         if (part.kind !== "text" || !part.text) return null;
         const command = splitCommand(part.text);
@@ -358,7 +371,12 @@ const UserTurn = memo(function UserTurn({
 });
 
 /** 助手回合:思维链折叠块 + Markdown 正文 + 工具卡片 */
-const AssistantTurn = memo(function AssistantTurn(props: { turn: Turn; liveTurn: boolean }) {
+const AssistantTurn = memo(function AssistantTurn(props: {
+  turn: Turn;
+  liveTurn: boolean;
+  /** 精简模式的过程块里不重复显示图片,它们在框外 */
+  hideImages?: boolean;
+}) {
   const { turn, liveTurn } = props;
   return (
     <div className="assistant-parts">
@@ -375,7 +393,12 @@ const AssistantTurn = memo(function AssistantTurn(props: { turn: Turn; liveTurn:
             </div>
           ) : null;
         }
-        // 图片在用户回合、notice 在系统回合,助手只渲染正文/思考/工具卡片。
+        if (part.kind === "images") {
+          return props.hideImages ? null : (
+            <ImageGallery key={j} images={part.images} skipped={part.skipped} />
+          );
+        }
+        // 用户附图在用户回合、notice 在系统回合
         if (part.kind === "image" || part.kind === "notice") return null;
         return <ToolCard key={part.id || j} part={part} />;
       })}
@@ -405,7 +428,7 @@ function ReasoningBlock(props: { text: string; live: boolean }) {
   const [open, setOpen] = useState(false);
   return (
     <details className="reasoning" open={open} onToggle={(e) => setOpen(e.currentTarget.open)}>
-      <summary>
+      <summary className="disclosure-summary">
         思考过程
         {live ? (
           <span className="reasoning-live">思考中…</span>
@@ -476,7 +499,7 @@ function ScriptDetails({ part }: { part: ToolPart }) {
         </ul>
       )}
       <details>
-        <summary>脚本</summary>
+        <summary className="disclosure-summary">脚本</summary>
         <pre>{String(part.args.code ?? "")}</pre>
       </details>
     </>
@@ -511,7 +534,7 @@ function ToolCard({ part }: { part: ToolPart }) {
       {part.name === "code_mode" && <ScriptDetails part={part} />}
       {part.result !== undefined && (
         <details>
-          <summary>输出</summary>
+          <summary className="disclosure-summary">输出</summary>
           <pre>{part.result}</pre>
         </details>
       )}

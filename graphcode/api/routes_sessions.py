@@ -3,6 +3,7 @@
 from pathlib import Path
 
 from fastapi import APIRouter
+from fastapi.responses import FileResponse, JSONResponse
 
 from graphcode import config, jobs, storage
 from graphcode.api.runtime import SESSIONS, SESSIONS_LOCK, get_session, queue_snapshot
@@ -20,6 +21,7 @@ from graphcode.api.snapshot import (
     session_state,
 )
 from graphcode.api.stream import workspace_or_default
+from graphcode.common.images import resolve_image
 from graphcode.common.runtime import resolve_workspace
 from graphcode.providers import MODEL_PROVIDERS
 from graphcode.settings import (
@@ -161,6 +163,16 @@ def session_detail(
         "usage": state["usage"],
         "task_list": state["task_list"],
     }
+
+
+@router.get("/api/sessions/{session_id}/images/{filename}")
+def session_image(session_id: str, filename: str):
+    """历史图片按登记引用读取,不接受任意路径;图片字节从不进模型消息。"""
+    try:
+        path, mime = resolve_image(session_id, filename)
+    except (ValueError, FileNotFoundError, OSError):
+        return JSONResponse(status_code=404, content={"error": "图片不存在"})
+    return FileResponse(path, media_type=mime, headers={"Cache-Control": "private, max-age=31536000, immutable"})
 
 
 @router.get("/api/sessions/{session_id}/history")

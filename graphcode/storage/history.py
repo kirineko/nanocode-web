@@ -9,6 +9,7 @@ checkpoint 里存的是「模型的上下文」——压缩会把旧消息换成
   ai     {"text": "...", "reasoning": "...", "tool_calls": [{"id","name","args"}, ...]}
   tool   {"tool_call_id": "...", "name": "...", "result": "..."}
   notice {"id": "...", "text": "...", "notice": {...}}  # 后台事实,不是用户/助手发言
+  images {"id": "...", "images": [{引用元数据}], "skipped": 0}  # 本轮产生的图片,只给界面看
 
 payload 进库前先 zlib 压缩(存成 BLOB):文本类内容能压到原来的 1/3 左右(中文/代码重复度高),
 图片 data URL 只能压掉 base64 带来的膨胀(约 1/4)。
@@ -35,6 +36,7 @@ HUMAN = "human"
 AI = "ai"
 TOOL = "tool"
 NOTICE = "notice"
+IMAGES = "images"
 
 # zlib 档位:6 与 1 的体积几乎一样(实测真实数据 48% vs 51%),6 更省空间、速度也够
 ZLEVEL = 6
@@ -67,6 +69,8 @@ def _dedup_key(record: dict) -> str:
         return f"h:{record.get('id') or ''}"
     if kind == TOOL:
         return f"t:{record.get('tool_call_id') or ''}"
+    if kind == IMAGES:
+        return f"i:{record.get('id') or ''}"
     if kind == NOTICE:
         return f"n:{record.get('id') or ''}"
     if record.get("id"):
@@ -219,8 +223,8 @@ def page(
     params: tuple[Any, ...] = (before_seq,) if before_seq > 0 else ()
     rows = _fetch(session_id, where, params, order="DESC", limit=max(1, limit))
     # 往回补全被截断的那一组:最早的记录若是工具结果(只有 AI 消息能拥有它),
-    # 就一直往前把它的 AI 消息查出来,否则这一页会缺调用方
-    while rows and rows[-1]["kind"] == TOOL:
+    # 就一直往前把它的 AI 消息查出来(图片记录跟在工具结果后面,同样要带上),否则这一页会缺调用方
+    while rows and rows[-1]["kind"] in (TOOL, IMAGES):
         previous = _fetch(session_id, "seq < ?", (rows[-1]["seq"],), order="DESC", limit=1)
         if not previous:
             break

@@ -14,6 +14,7 @@
 import hashlib
 import os
 import re
+import shutil
 import stat
 import tempfile
 from pathlib import Path
@@ -117,12 +118,5 @@ def clear_session(session_id: str) -> None:
     directory = session_dir(session_id)
     if Path(directory).is_symlink() or Path(directory).parent.is_symlink() or not os.path.isdir(directory):
         return
-    for name in os.listdir(directory):
-        try:
-            os.remove(os.path.join(directory, name))
-        except OSError:
-            pass
-    try:
-        os.rmdir(directory)
-    except OSError:
-        pass
+    # 含 images/ 子目录;rmtree 不跟随内部的符号链接。
+    shutil.rmtree(directory, ignore_errors=True)

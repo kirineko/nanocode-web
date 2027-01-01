@@ -34,6 +34,27 @@ GREP_MAX_MATCHES_LIMIT = 1000  # grep 的 max_count 参数上限
 GLOB_MAX_RESULTS = 2000  # glob 最多返回多少个路径
 IGNORE_DIRS = {".git", "__pycache__", "node_modules", ".venv", "venv", "dist", "build"}
 
+# ------------------------------------------------------------- 对话里的图片
+# 收集本轮产生的图片给界面看(common/capture.py),不进模型上下文,也不进 checkpoint。
+# 单张上限:浏览器全页截图通常远小于它,超过的多半不是给人看的图,计入「未显示」。
+IMAGE_MAX_BYTES = 10 * 1024 * 1024
+# 一个工具边界最多展示几张(超出保留最新的);失败的视觉回归测试能一次写出几百张差异图。
+IMAGE_MAX_PER_SWEEP = 20
+# 能间接产生图片的工具。只有本轮用过它们才扫描,纯问答不会收进别的程序写的图。
+IMAGE_CAPTURE_TOOLS = {"bash", "code_mode", "job_start", "job_list", "job_logs", "job_stop"}
+# 扫描范围:工作区、/tmp、$TMPDIR,外加下面这些固定输出位置(agent-browser 默认截图目录)。
+IMAGE_EXTRA_ROOTS = ("~/.agent-browser/tmp/screenshots",)
+# 实测本机仓库工作区和 /tmp(549 个条目)不到 2ms,$TMPDIR(1807 个条目)5~30ms,一次边界
+# 收集约 5ms。条目上限防止把工作区开在家目录之类的大目录时,每个工具边界都全量遍历。
+IMAGE_SCAN_ENTRY_LIMIT = 20_000
+IMAGE_SCAN_DEPTH = 6
+# 隐藏目录默认跳过(缓存里的图很多),这些是工具的截图输出目录。
+IMAGE_SCAN_HIDDEN_DIRS = {".playwright-cli"}
+# 依赖包自带的图,以及 macOS 截屏的中转目录;IGNORE_DIRS 和 com.apple.* 同样跳过。
+IMAGE_SKIP_DIRS = {"site-packages", "TemporaryItems"}
+# 文件时间戳用的是内核粗粒度时钟,可能比 time.time_ns() 稍早(Linux 约 10ms)。
+IMAGE_MTIME_SLACK_SECONDS = 0.05
+
 # 历史里旧工具结果的「替身」:整段摘要代价大(要调模型 + 换掉整个前缀),
 # 先用廉价办法把较早的超大工具结果换成头尾预览(完整内容落盘,给路径)。
 # 预算带滞后:总工具结果超过 EVICT_TOOL_RESULT_TOKENS 才动手,一动就把总量砍到

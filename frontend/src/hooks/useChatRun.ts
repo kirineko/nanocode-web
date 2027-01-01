@@ -158,6 +158,10 @@ export function createEventHandler(store: ChatStore, slice: ChatSlice, parts: Pa
         }
         break;
       }
+      case "images":
+        parts.push({ kind: "images", images: event.images, skipped: event.skipped });
+        commit();
+        break;
       case "script_call": {
         const update = (part: ToolPart) => ({ ...part, calls: upsertCall(part.calls, event.call) });
         const index = parts.findIndex((p) => p.kind === "tool" && p.id === event.id);

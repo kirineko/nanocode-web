@@ -1,0 +1,234 @@
+/* 本轮产生的图片:缩略图网格放在回合里,不和工具卡混排。auto-fill 让单张图也保持缩略尺寸。 */
+.image-gallery {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(240px, 100%), 1fr));
+  gap: 10px;
+}
+
+.image-item {
+  min-width: 0;
+  margin: 0;
+}
+
+.image-preview {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  aspect-ratio: 16 / 10;
+  min-height: 80px;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--muted);
+  cursor: zoom-in;
+}
+
+.image-preview:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+
+.image-preview:disabled {
+  cursor: not-allowed;
+}
+
+.image-preview img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.image-item figcaption {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 2px 0;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.image-item figcaption > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.image-item figcaption small {
+  flex: 0 0 auto;
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+.image-skipped {
+  grid-column: 1 / -1;
+  margin: 0;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.user-image-button {
+  display: block;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: zoom-in;
+}
+
+/* 灯箱用原生 dialog 锁焦点;缩放只改 transform,不反复触发历史布局。
+   选择器带 .modal:workspace.css 的 `.modal { color: inherit }` 排在后面,单类会被它盖掉文字颜色。 */
+.modal.image-lightbox {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  overflow: hidden;
+  background: rgb(17 24 39 / 96%);
+  color: #e5e7eb;
+}
+
+.image-lightbox-header,
+.image-lightbox-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+  padding: 12px 18px;
+  background: #111827;
+}
+
+.image-lightbox-header {
+  justify-content: space-between;
+  border-bottom: 1px solid #374151;
+}
+
+.image-lightbox-title {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.image-lightbox-title strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+}
+
+.image-lightbox-title span,
+.image-lightbox-footer {
+  color: #9ca3af;
+  font-size: 11px;
+}
+
+.image-lightbox-close {
+  flex: 0 0 auto;
+  width: 32px;
+  height: 32px;
+  border: 0;
+  background: transparent;
+  color: #e5e7eb;
+  font-size: 26px;
+  cursor: pointer;
+}
+
+.image-lightbox-toolbar {
+  flex-wrap: wrap;
+  border-bottom: 1px solid #374151;
+}
+
+.image-lightbox-toolbar button {
+  min-height: 32px;
+  padding: 5px 10px;
+  border: 1px solid #4b5563;
+  border-radius: 6px;
+  background: #1f2937;
+  color: #e5e7eb;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.image-lightbox-toolbar button:hover:not(:disabled) {
+  background: #374151;
+}
+
+.image-lightbox-toolbar button:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.image-lightbox-zoom {
+  min-width: 48px;
+  text-align: center;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.image-lightbox-toolbar-spacer {
+  flex: 1;
+}
+
+.image-lightbox-viewport {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 24px;
+  overflow: hidden;
+  touch-action: none;
+}
+
+.image-lightbox-viewport.zoomed {
+  cursor: grab;
+}
+
+.image-lightbox-viewport.zoomed:active {
+  cursor: grabbing;
+}
+
+.image-lightbox-viewport img {
+  display: block;
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  user-select: none;
+  transform-origin: center;
+}
+
+.image-lightbox-error {
+  padding: 20px;
+  color: #fca5a5;
+  font-size: 13px;
+}
+
+.image-lightbox-footer {
+  flex: 0 0 auto;
+  padding: 10px 18px;
+  text-align: center;
+}
+
+@media (max-width: 480px) {
+  .image-gallery {
+    grid-template-columns: 1fr;
+  }
+
+  .image-lightbox-header,
+  .image-lightbox-toolbar {
+    padding: 10px 12px;
+  }
+
+  .image-lightbox-viewport {
+    padding: 12px;
+  }
+
+  .image-lightbox-footer {
+    line-height: 1.5;
+  }
+}

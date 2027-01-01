@@ -170,7 +170,7 @@ def records_to_turns(
     """界面历史流水(记录)→ 前端 turns。
 
     human 记录 → 用户回合(文本 + 图片);ai 记录 → 助手回合(思考 + 文本 + 工具卡片);
-    notice 记录 → 独立系统提示,不计入提问分页;tool 记录 → 回填对应 tool 卡片。
+    images 记录 → 助手回合里的图片块;notice 记录 → 独立系统提示,不计入提问分页;tool 记录 → 回填对应 tool 卡片。
 
     返回 (turns, tool_results):tool_results 是这一批里找不到调用方的工具结果
     (增量拉取时调用在更早的页里,前端按 id 回填已有卡片)。
@@ -202,6 +202,17 @@ def records_to_turns(
                     "seq": record.get("seq", 0),
                 }
             )
+        elif kind == storage.history.IMAGES:
+            part = {
+                "kind": "images",
+                "images": record.get("images") or [],
+                "skipped": int(record.get("skipped") or 0),
+            }
+            # 和实时事件一致:挂在当前助手回合末尾;增量里没有对应回合时单独成一个。
+            if turns and turns[-1]["role"] == "assistant":
+                turns[-1]["parts"].append(part)
+            else:
+                turns.append({"role": "assistant", "parts": [part], "seq": record.get("seq", 0)})
         elif kind == storage.history.HUMAN:
             user_parts: list[dict] = []
             text = str(record.get("text") or "")

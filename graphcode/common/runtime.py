@@ -10,8 +10,12 @@ import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from graphcode.settings import DEFAULT_CWD, DEFAULT_REASONING_EFFORT, REASONING_EFFORTS
+
+if TYPE_CHECKING:
+    from graphcode.common.capture import ImageCapture
 
 # 当前会话 id:工具需要把子任务用量记到同一个会话,同时给子图一个隔离的 thread 前缀。
 # 用 ContextVar 而不是工具参数,避免模型伪造 thread_id,也不需要把内部 id 暴露进 schema。
@@ -43,6 +47,21 @@ def publish_runtime(event: dict) -> None:
     events = _events.get()
     if events is not None:
         events.put(event)
+
+
+# 本轮的图片收集器(common/capture.py);CLI 不设置。对象按引用共享,工具线程里
+# 的 show_image 和 worker 看到的是同一个。
+_image_capture: contextvars.ContextVar[ImageCapture | None] = contextvars.ContextVar(
+    "graphcode_image_capture", default=None
+)
+
+
+def set_image_capture(capture: ImageCapture | None):
+    return _image_capture.set(capture)
+
+
+def image_capture() -> ImageCapture | None:
+    return _image_capture.get()
 
 
 # 停止信号:工具执行期间轮询它,从而实现真正的取消;CLI 不设置(始终为 None)

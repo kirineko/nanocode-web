@@ -6,7 +6,7 @@
  *  所以运行结束前所有正文都留在过程里,避免台词先出现在框外、又缩回框内。
  */
 
-import type { Part, TextPart, ToolPart, Turn } from "../types";
+import type { Part, TextPart, ToolPart, TranscriptImage, Turn } from "../types";
 import { PHASE_LABELS, PREVIEW_CHARS, PREVIEW_ROWS, PROCESS_LABEL_DONE } from "../constants";
 
 export type ExchangeStatus = "running" | "awaiting" | "paused" | "cancelled" | "done";
@@ -23,6 +23,9 @@ export type Exchange = {
   process: Turn[];
   /** 最终答案正文;运行中或没有产出时为 null */
   answer: string | null;
+  /** 本轮产生的图片:放在折叠块外面,看结果不用先展开过程 */
+  images: TranscriptImage[];
+  skipped: number;
   /** 工具调用次数(步数指示器) */
   steps: number;
   /** 正在执行的工具名;没有在跑的工具时为 null */
@@ -77,6 +80,15 @@ function buildExchange(
   const answerSlot = !isLive && lastText > lastTool ? slots[lastText] : null;
   const answer = answerSlot ? (answerSlot.part as TextPart).text : null;
 
+  // 续跑可能再次展示同一内容,按 id 去重
+  const images = new Map<string, TranscriptImage>();
+  let skipped = 0;
+  for (const { part } of slots) {
+    if (part.kind !== "images") continue;
+    for (const image of part.images) images.set(image.id, image);
+    skipped += part.skipped;
+  }
+
   const tools: ToolPart[] = [];
   const process: Turn[] = [];
   turns.forEach((turn, turnIndex) => {
@@ -89,8 +101,8 @@ function buildExchange(
         answerSlot.partIndex === partIndex
       );
     });
-    // 只有最终答案、没有过程的回合不进过程块
-    if (parts.length > 0) {
+    // 只有最终答案、没有过程的回合不进过程块(图片在框外另外显示,不算过程)
+    if (parts.some((part) => part.kind !== "images")) {
       // 没裁过 part 就复用原 turn 对象:reuseExchanges 靠引用判断「这组没变」,memo 才生效
       process.push(parts.length === turn.parts.length ? turn : { ...turn, parts });
     }
@@ -117,6 +129,8 @@ function buildExchange(
     user,
     process,
     answer,
+    images: [...images.values()],
+    skipped,
     steps: tools.length,
     runningTool:
       runningTools.length > 1
@@ -168,6 +182,9 @@ function sameExchange(a: Exchange, b: Exchange): boolean {
   if (
     a.user !== b.user ||
     a.answer !== b.answer ||
+    a.skipped !== b.skipped ||
+    a.images.length !== b.images.length ||
+    a.images.some((image, i) => image.id !== b.images[i].id) ||
     a.steps !== b.steps ||
     a.status !== b.status ||
     a.runningTool !== b.runningTool ||
@@ -215,7 +232,7 @@ export function livePreview(process: Turn[]): Preview | null {
   let last: Part | undefined;
   for (let i = parts.length - 1; i >= 0; i--) {
     const part = parts[i];
-    if (part.kind === "image") continue;
+    if (part.kind === "image" || part.kind === "images") continue;
     if (part.kind === "tool" || part.text.trim()) {
       last = part;
       break;

@@ -16,6 +16,7 @@ from langchain.tools import tool
 from langchain_core.tools import BaseTool
 
 from graphcode.agent.tools import files
+from graphcode.agent.tools.images import display_image
 from graphcode.agent.tools.shell import run_command
 from graphcode.agent.tools.web import tool_api_post
 from graphcode.common import artifacts
@@ -94,6 +95,12 @@ def grep(
 
 def read_artifact(artifact_id: str) -> str:
     return artifacts.load_output(artifact_id, current_session_id())
+
+
+def show_image(path: str, caption: str = "") -> str:
+    """按内容去重,脚本从快照重放时不会重复出图,所以归在只读函数里。"""
+    _check_cancel()
+    return display_image(path, caption)
 
 
 def _capped(text: str, label: str) -> tuple[str, str]:
@@ -180,6 +187,7 @@ FUNCTIONS: dict[str, Callable] = {
     "glob": glob,
     "grep": grep,
     "read_artifact": read_artifact,
+    "show_image": show_image,
     "web_search": web_search,
     "web_fetch": web_fetch,
     **EFFECT_FUNCTIONS,
@@ -205,6 +213,7 @@ async def ls(path: str = ".") -> list[str]: ...
 async def glob(pattern: str, path: str = ".") -> list[str]: ...
 async def grep(pattern: str, path: str = ".", include: str = "*", ignore_case: bool = False, max_count: int | None = None) -> list[Match]: ...
 async def read_artifact(artifact_id: str) -> str: ...
+async def show_image(path: str, caption: str = "") -> str: ...
 async def bash(cmd: str, timeout: int = 30) -> BashResult: ...
 async def write(path: str, content: str) -> str: ...
 async def edit(path: str, old_text: str, new_text: str, replace_all: bool = False) -> str: ...
@@ -255,6 +264,8 @@ def _description(web: bool) -> str:
         "- read returns raw text without line numbers. grep returns dicts; use m['path'], "
         "m['line'], m['text']. bash returns a dict: r['exit_code'], r['output']; a non-zero exit "
         "does not raise.\n"
+        "- show_image(path, caption='') shows an image file to the user; you cannot see it. Images "
+        "created or changed by this turn's commands are shown automatically.\n"
         "- bash, write and edit run one at a time and may ask the user for approval; if the user "
         "rejects one, the script stops.\n\n"
         f"Functions:\n```python\n{signatures}```"

@@ -270,35 +270,13 @@
   user-select: all;
 }
 
-/* 思考过程(思维链)折叠块 */
+/* 思考与工具卡使用同一套边框,不再额外画左侧竖线。 */
 .reasoning {
   border: 1px solid var(--border);
-  border-left: 3px solid var(--muted);
-  border-radius: 6px;
-  background: var(--panel);
+  border-radius: 8px;
+  background: var(--tool-bg);
   font-size: 13px;
-}
-
-.reasoning > summary {
-  cursor: pointer;
-  padding: 6px 10px;
-  color: var(--muted);
-  user-select: none;
-  list-style: none;
-}
-
-.reasoning > summary::-webkit-details-marker {
-  display: none;
-}
-
-.reasoning > summary::before {
-  content: "▸ ";
-  display: inline-block;
-  transition: transform 0.15s ease;
-}
-
-.reasoning[open] > summary::before {
-  content: "▾ ";
+  overflow: hidden;
 }
 
 .reasoning-live {
@@ -309,15 +287,18 @@
 
 /* 折叠状态下给个字数,知道这段思考有多长 */
 .reasoning-size {
-  margin-left: 8px;
+  margin-left: 4px;
   font-size: 11px;
+  font-variant-numeric: tabular-nums;
   color: var(--muted);
   opacity: 0.8;
 }
 
 .reasoning-body {
   margin: 0;
-  padding: 0 10px 10px;
+  padding: 10px 12px;
+  border-top: 1px solid var(--border);
+  background: var(--bg);
   white-space: pre-wrap;
   word-break: break-word;
   font: inherit;

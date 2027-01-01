@@ -4,6 +4,7 @@
   agent_worker 是线程入口(设置 ContextVar、兜异常、收尾释放会话锁)。
 """
 
+import logging
 import queue
 import threading
 import uuid
@@ -30,13 +31,16 @@ from graphcode.api.snapshot import (
     load_messages,
     pending_approval,
 )
+from graphcode.common.capture import ImageCapture
 from graphcode.common.notices import subscribe, unsubscribe
 from graphcode.common.runtime import (
     set_abandon_box,
     set_approval_switch,
     set_code_mode,
     set_forced_approval,
+    image_capture,
     set_event_queue,
+    set_image_capture,
     set_provider,
     set_reasoning_effort,
     set_loaded_tool_groups,
@@ -44,10 +48,14 @@ from graphcode.common.runtime import (
     set_skill_tools,
     set_stop_event,
     set_workspace,
+    workspace,
 )
 from graphcode.common.skills import expand_command, strip_command
 from graphcode.common.text import image_urls, message_text, user_content
 from graphcode.settings import AUTO_TITLE_JOIN_TIMEOUT, CANCELLED_TOOL_RESULT
+
+
+logger = logging.getLogger(__name__)
 
 
 # ---------------------------------------------------------------- 事件翻译
@@ -183,6 +191,34 @@ def log_messages(session_id: str, messages: list[Any]) -> None:
         pass
 
 
+def publish_images(events: queue.Queue, session: Session, capture: ImageCapture | None) -> None:
+    """把新产生的图片记进流水并推给前端。只是展示功能,出错不能打断对话。"""
+    if capture is None or session.deleted:
+        return
+    try:
+        images, skipped = capture.collect()
+        if not images and not skipped:
+            return
+        record = {"images": images, "skipped": skipped}
+        storage.history.append_records(
+            session.session_id,
+            [{"kind": storage.history.IMAGES, "id": uuid.uuid4().hex, **record}],
+        )
+        events.put({"type": "images", **record})
+    except Exception:
+        logger.warning("发布图片失败", exc_info=True)
+
+
+def observe_results(capture: ImageCapture | None, messages: list[Any]) -> None:
+    """工具输出和脚本内调用摘要里常带图片路径(「已保存到 /tmp/x.png」)。"""
+    if capture is None:
+        return
+    for msg in messages:
+        if isinstance(msg, ToolMessage):
+            calls = msg.artifact.get("calls") if isinstance(msg.artifact, dict) else None
+            capture.note(msg.name or "", [str(msg.content), calls or []])
+
+
 def abandoned_script(session_id: str) -> list[ToolMessage]:
     """脚本停在半路时用户发了新消息:补一条回执,说清哪些写入和命令已经生效。
 
@@ -262,6 +298,7 @@ def run_stream(
             [HumanMessage(content=user_content(user_message, images), id=message_id)],
         )
 
+    capture = image_capture()
     interrupted_reason: str | None = None
     compacting_notified = False
     stream = agent_graph.stream(
@@ -294,6 +331,11 @@ def run_stream(
                         continue
                     new_messages = update.get("messages", [])
                     if node_name == "llm_call":
+                        if capture is not None:
+                            # 改写过的旧消息也在这批里,只认本轮新发起的调用
+                            for msg in new_messages:
+                                if isinstance(msg, AIMessage) and msg.id not in announced_ai_ids:
+                                    capture.note_calls(msg.tool_calls)
                         emit_tool_starts(events, new_messages, announced_ai_ids)
                         log_messages(session.session_id, new_messages)
                         emit_context(events, session.session_id)
@@ -304,10 +346,15 @@ def run_stream(
                     elif node_name in ("tool_node", "code_node", "analysis_node", "limit_node"):
                         log_messages(session.session_id, new_messages)
                         emit_tool_ends(events, new_messages)
+                        if new_messages:
+                            observe_results(capture, new_messages)
+                            publish_images(events, session, capture)
     finally:
         close = getattr(stream, "close", None)
         if close:
             close()
+        # 超时、停止、审批挂起或出错的工具没有结果消息,已经写出的图在这里补收。
+        publish_images(events, session, capture)
     return interrupted_reason
 
 
@@ -380,6 +427,12 @@ def _run_round(
     set_workspace(session.workspace)
     set_provider(session.provider)
     set_code_mode(session.code_mode)
+    if compact_request is None:
+        if user_message is not None or session.capture is None:
+            session.capture = ImageCapture(session.session_id, workspace())
+        else:
+            session.capture.resume()
+        set_image_capture(session.capture)
     interrupted_reason = None
     # 第一轮就顺带起个线程让模型命名会话(和本轮生成并行,不占首屏时间)。
     # 命名失败不应阻止正常对话。
@@ -486,6 +539,7 @@ def enqueue_queued(session: Session, events: EventQueue, reason: str | None) -> 
         cfg, {"user_input": [*existing, *messages]}, as_node=START if not reason else None
     )
     log_messages(session.session_id, messages)
+    session.capture = None  # 排队消息是新的一轮
     with session.queued_lock:
         session.handing_off = []
     publish_queue(session)

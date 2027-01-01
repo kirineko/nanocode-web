@@ -3,6 +3,19 @@ export type TextPart = { kind: "text"; text: string };
 /** 用户消息里的图片(data URL) */
 export type ImagePart = { kind: "image"; url: string };
 
+/** 本轮产生的图片:只存受控引用,字节在服务端会话目录,不进模型上下文 */
+export type TranscriptImage = {
+  id: string;
+  src: string;
+  name: string;
+  caption: string;
+  width: number;
+  height: number;
+};
+
+/** 一个工具边界收集到的图片;skipped = 超出数量或大小上限而没展示的张数 */
+export type ImagesPart = { kind: "images"; images: TranscriptImage[]; skipped: number };
+
 /** 思考模式下模型输出的思维链 */
 export type ReasoningPart = { kind: "reasoning"; text: string };
 
@@ -65,7 +78,7 @@ export type NoticePart = {
   text: string;
 };
 
-export type Part = TextPart | ImagePart | ReasoningPart | ToolPart | NoticePart;
+export type Part = TextPart | ImagePart | ImagesPart | ReasoningPart | ToolPart | NoticePart;
 
 /** 会话级轻量任务清单:checkpoint 的当前快照,不是聊天消息 */
 export type TaskListItem = {

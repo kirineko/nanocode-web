@@ -17,6 +17,7 @@ from graphcode.agent.tools.codemode import CODE_MODE, CODE_MODE_WEB
 from graphcode.agent.tools.diagnostics import lsp_check
 from graphcode.agent.tools.discovery import tool_search
 from graphcode.agent.tools.files import delete, edit, glob, grep, ls, read, write
+from graphcode.agent.tools.images import show_image
 from graphcode.agent.tools.shell import bash
 from graphcode.agent.tools.tasks import task_clear, task_write
 from graphcode.agent.tools.web import web_fetch, web_search
@@ -50,6 +51,7 @@ tools = [
     delete,
     grep,
     glob,
+    show_image,
     web_search,
     web_fetch,
     job_start,
@@ -61,9 +63,11 @@ tools = [
 tools_by_name = {each.name: each for each in tools}
 
 
-CORE_TOOLS = [tool_search, task_write, task_clear, bash, ls, read, write, edit, delete, grep, glob]
+CORE_TOOLS = [
+    tool_search, task_write, task_clear, bash, ls, read, write, edit, delete, grep, glob, show_image,
+]
 # code_mode 打开时由脚本内函数代替的直接工具;delete 保留直接调用,始终单独可见、可审批。
-CODE_MODE_REPLACES = frozenset({"bash", "ls", "read", "write", "edit", "grep", "glob"})
+CODE_MODE_REPLACES = frozenset({"bash", "ls", "read", "write", "edit", "grep", "glob", "show_image"})
 
 
 def active_tools(code_mode: bool | None = None) -> list:
