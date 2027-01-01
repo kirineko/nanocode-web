@@ -5,53 +5,24 @@
 terminate_process 能连 npm 派生的 node 一起收掉。
 """
 
-import contextvars
+import builtins
 import os
 import subprocess
 import threading
 import time
 import uuid
+from contextvars import Context
 
 from graphcode.common.notices import publish
-from graphcode.common.runtime import publish_runtime, set_session_id
+from graphcode.common.runtime import current_session_id
 from graphcode.jobs.job import (
-    MAX_JOBS,
-    STARTUP_PROBE_SECONDS,
     Job,
     default_name,
     detect_port,
     pump_job,
     terminate_process,
 )
-
-_session: contextvars.ContextVar[str] = contextvars.ContextVar("jobs_session", default="")
-CLI_SESSION = "cli"
-
-
-def _notify_in_session(session_id: str, event: dict) -> None:
-    """job 的 pump/stop 线程不继承 worker ContextVar,按 job 归属显式绑定后发布。"""
-    token = set_session_id(session_id)
-    try:
-        # 先保存待注入事实,再推实时 UI;worker 不在线时也不会丢掉模型通知。
-        publish(session_id, event)
-        publish_runtime(event)
-    finally:
-        from graphcode.common.runtime import reset_session_id
-
-        reset_session_id(token)
-
-
-def set_session(session_id: str | None):
-    """设置本次运行所属会话(job 会记在它名下)。"""
-    return _session.set(session_id or "")
-
-
-def reset_session(token) -> None:
-    _session.reset(token)
-
-
-def current_session() -> str:
-    return _session.get() or CLI_SESSION
+from graphcode.settings import MAX_JOBS, STARTUP_PROBE_SECONDS
 
 
 class JobManager:
@@ -66,7 +37,7 @@ class JobManager:
         with self._lock:
             return self._jobs.get(job_id)
 
-    def list(self, session_id: str = "") -> list[Job]:
+    def list(self, session_id: str = "") -> builtins.list[Job]:
         """按启动时间倒序列出 job;session_id 非空时只列该会话的。"""
         with self._lock:
             items = list(self._jobs.values())
@@ -96,7 +67,7 @@ class JobManager:
 
         job = Job(
             id=uuid.uuid4().hex[:8],
-            session_id=session_id or current_session(),
+            session_id=session_id or current_session_id(),
             name=(name or "").strip() or default_name(cmd),
             cmd=cmd,
             cwd=cwd,
@@ -111,6 +82,7 @@ class JobManager:
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 text=True,
+                errors="replace",  # 子进程偶尔写出非文本字节,仍需继续排空管道
                 bufsize=1,
                 cwd=cwd,
                 start_new_session=True,
@@ -119,22 +91,26 @@ class JobManager:
         except Exception as err:  # 命令本身有问题(比如 shell 找不到)
             return None, f"启动失败: {err}"
 
+        # 读线程可能活得比对话久,不能继承模型凭据上下文和本轮事件队列。
+        reader = threading.Thread(target=pump_job, args=(job,), daemon=True, context=Context())
+        try:
+            reader.start()
+        except RuntimeError as err:
+            terminate_process(job.proc)
+            if job.proc.stdout is not None:
+                job.proc.stdout.close()
+            return None, f"无法启动日志线程: {err}"
         with self._lock:
             self._jobs[job.id] = job
             self._prune_locked()
-        threading.Thread(target=pump_job, args=(job,), daemon=True).start()
 
-        # 短暂的启动观察:抓住「秒退」类错误(端口被占、找不到命令)
-        deadline = time.monotonic() + STARTUP_PROBE_SECONDS
-        while time.monotonic() < deadline:
-            if job.proc.poll() is not None:
-                break
-            time.sleep(0.05)
+        # 等读线程而非只看进程退出码,这样秒退时首批日志和退出状态已经一起写好。
+        reader.join(timeout=STARTUP_PROBE_SECONDS)
         # 启动探针存活 + 有端口 = 服务可能已就绪。只是信号,不替代 HTTP 健康检查;
         # 模型仍需按需 curl/读日志,不能把「端口猜到了」说成已验证可用。
-        if job.port and job.proc.poll() is None:
-            _notify_in_session(
-                session_id,
+        if job.port and job.status == "running" and job.proc.poll() is None:
+            publish(
+                job.session_id,
                 {
                     "type": "job_notice",
                     "id": f"{job.id}:ready:{job.restarts}",
@@ -164,7 +140,7 @@ class JobManager:
         with job.lock:
             job.exit_code = job.proc.returncode
             job.ended_at = time.time()
-        _notify_in_session(
+        publish(
             job.session_id,
             {
                 "type": "job_notice",

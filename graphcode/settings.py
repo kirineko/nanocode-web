@@ -109,21 +109,29 @@ CACHE_WARM_RATIO = 0.5
 
 # 联网工具(DeepSeek 工具 API):只读接口,与模型共用同一个 API Key
 WEB_TIMEOUT = 60  # 单次请求超时(秒)
+# 模型和只读搜索共用临时错误列表,避免对鉴权、余额或参数错误反复请求。
+RETRYABLE_HTTP_STATUS = frozenset({408, 429, 500, 502, 503, 504})
 WEB_RETRIES = 2  # 408/429/5xx 的重试次数
 WEB_RETRY_BACKOFF = 1.5  # 重试退避基数(秒),第 n 次等 BACKOFF * 2**n
 # 模型流的临时故障:最多额外重试 2 次;首个 chunk 之后绝不重开流,避免重复 token/工具调用。
 MODEL_RETRIES = 2
 MODEL_RETRY_BACKOFF = 0.5
 MODEL_RETRY_JITTER = 0.2  # 随机抖动上限(秒),避免多会话同时撞 429/服务恢复
+MAX_LOG_CHARS = 200_000  # 每个 job 保留的日志字符上限(环形缓冲,超出丢最旧的)
+MAX_JOBS = 32  # 登记表上限,超出时先淘汰最老的已结束 job
+STOP_TIMEOUT = 3.0  # SIGTERM 后等多久再 SIGKILL(秒);太长会让点「停止」的人干等
+STARTUP_PROBE_SECONDS = 1.2  # 启动后观察这么久,用来捕获「秒退」并抓首批日志
+STARTUP_LOG_LINES = 20  # 启动时回给模型的首批日志行数
+
 # 后台事件只缓存状态摘要,不缓存完整日志;空闲会话最多保留 32 条,失败摘要最多 4000 字符。
 # 不自动另起模型请求:下次 llm_call 消费,避免一个服务反复退出导致无人值守的 token 消耗。
 MAX_NOTICES_PER_SESSION = 32
+JOB_NOTICE_LOG_LINES = 12
+JOB_NOTICE_LOG_CHARS = 4_000
 # 轻量任务清单只保留当前执行状态,不承担项目管理:12 项、每项正文/备注各 160 字符,
 # 防止模型把整份计划书和验证日志复制进 checkpoint,反而加重上下文与状态漂移。
 TASK_LIST_MAX_ITEMS = 12
 TASK_LIST_TEXT_MAX = 160
-JOB_NOTICE_LOG_LINES = 12
-JOB_NOTICE_LOG_CHARS = 4_000
 
 # Agent loop:每段最多 200 次 LLM 调用;到顶在工具执行前 interrupt,用户可续期或停止。
 # 不把数值直接调大:预算用于防失控/控成本,recursion_limit 只兜路由死循环。

@@ -49,6 +49,7 @@ def bash(cmd: str, timeout: int = BASH_TIMEOUT) -> str:
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
+            errors="replace",  # 单个非法字节不能让整路输出丢失
             cwd=workspace(),
             start_new_session=True,
         )

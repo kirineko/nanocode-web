@@ -4,7 +4,7 @@
 这里的 job 是独立进程组的子进程:
 
   job.py       Job 数据模型(日志环形缓冲)、端口探测、进程组终止、输出读线程
-  manager.py   JobManager(启动/查日志/停止/重启/移除)+ 单例 JOBS + 会话归属 ContextVar
+  manager.py   JobManager(启动/查日志/停止/重启/移除)+ 单例 JOBS + 共享运行上下文
 
 启动立即返回,进程在后台继续跑;stdout+stderr 合并后收进有界环形缓冲(只保留最近
 MAX_LOG_CHARS 个字符),既不会塞爆上下文,也不会因为没人读管道而被写满阻塞。
@@ -12,18 +12,19 @@ MAX_LOG_CHARS 个字符),既不会塞爆上下文,也不会因为没人读管道
 
 import atexit
 
+from graphcode.common.runtime import (
+    current_session_id as current_session,
+    reset_session_id as reset_session,
+    set_session_id as set_session,
+)
 from graphcode.jobs.job import (
-    MAX_JOBS,
-    MAX_LOG_CHARS,
-    STARTUP_LOG_LINES,
-    STARTUP_PROBE_SECONDS,
-    STOP_TIMEOUT,
     Job,
     default_name,
     detect_port,
     terminate_process,
 )
-from graphcode.jobs.manager import JobManager, current_session, reset_session, set_session
+from graphcode.jobs.manager import JobManager
+from graphcode.settings import MAX_JOBS, MAX_LOG_CHARS, STARTUP_LOG_LINES, STARTUP_PROBE_SECONDS, STOP_TIMEOUT
 
 # 进程级单例:Agent 的 job_* 工具与 /api/jobs 共用同一份
 JOBS = JobManager()

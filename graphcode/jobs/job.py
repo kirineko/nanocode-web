@@ -8,13 +8,11 @@ import threading
 import time
 from collections import deque
 from dataclasses import dataclass, field
+from itertools import islice
 from typing import Any
 
-MAX_LOG_CHARS = 200_000  # 每个 job 保留的日志字符上限(环形缓冲,超出丢最旧的)
-MAX_JOBS = 32  # 登记表上限,超出时先淘汰最老的已结束 job
-STOP_TIMEOUT = 3.0  # SIGTERM 后等多久再 SIGKILL(秒);太长会让点「停止」的人干等
-STARTUP_PROBE_SECONDS = 1.2  # 启动后观察这么久,用来捕获「秒退」并抓首批日志
-STARTUP_LOG_LINES = 20  # 启动时回给模型的首批日志行数
+from graphcode.common.notices import publish
+from graphcode.settings import JOB_NOTICE_LOG_CHARS, JOB_NOTICE_LOG_LINES, MAX_LOG_CHARS, STOP_TIMEOUT
 
 # 端口探测:从命令行里猜服务监听端口,前端据此给一个可点的链接。
 # 只是启发式:猜不到就是 None,不影响其他功能。
@@ -127,6 +125,13 @@ class Job:
         if not text:
             return
         with self.lock:
+            # 单行也可能超过整个缓冲上限,只删旧行无法约束这种输出。
+            if self.log and not self.log[-1].endswith("\n"):
+                # readline 达到长度上限会分段返回,同一长行只保留末尾且只占一行。
+                previous = self.log.pop()
+                self.log_chars -= len(previous)
+                text = previous + text
+            text = text[-MAX_LOG_CHARS:]
             self.log.append(text)
             self.log_chars += len(text)
             while self.log_chars > MAX_LOG_CHARS and len(self.log) > 1:
@@ -135,8 +140,9 @@ class Job:
     def tail(self, lines: int = 200) -> str:
         """最近 lines 行日志(行数不足就全给)。"""
         with self.lock:
-            chunk = list(self.log)[-max(1, lines) :]
-        return "".join(chunk)
+            # 前端频繁取最后几行,无需每次复制整个缓冲。
+            chunk = list(islice(reversed(self.log), min(len(self.log), max(1, lines))))
+        return "".join(reversed(chunk))
 
     def to_dict(self) -> dict[str, Any]:
         """给前端/接口用的 JSON 形态(不含日志正文,Popen 不可序列化)。"""
@@ -170,7 +176,7 @@ def pump_job(job: Job) -> None:
     if proc is None or proc.stdout is None:
         return
     try:
-        for line in proc.stdout:
+        while line := proc.stdout.readline(MAX_LOG_CHARS):
             job.append_log(line)
     except Exception:
         pass  # 进程被 kill 时读管道会抛错,忽略
@@ -190,32 +196,24 @@ def pump_job(job: Job) -> None:
         elif job.status == "stopped":
             return
     # 非零退出只带末尾少量日志,帮助模型定位;完整日志仍按需 job_logs,避免通知塞爆上下文。
-    from graphcode.common.notices import publish
-    from graphcode.common.runtime import reset_session_id, set_session_id, publish_runtime
     from graphcode.common.text import middle_truncate
-    from graphcode.settings import JOB_NOTICE_LOG_CHARS, JOB_NOTICE_LOG_LINES
 
-    token = set_session_id(job.session_id)
-    try:
-        event = {
-            "type": "job_notice",
-            "id": f"{job.id}:exited:{code}",
-            "job_id": job.id,
-            "name": job.name,
-            "status": "failed" if code else "exited",
-            "exit_code": code,
-            "message": (
-                f"后台任务 {job.name} 失败退出(exit={code})。请检查日志。"
-                if code
-                else f"后台任务 {job.name} 已完成(exit=0)。"
-            ),
-            "log_tail": (
-                middle_truncate(job.tail(JOB_NOTICE_LOG_LINES), JOB_NOTICE_LOG_CHARS)
-                if code
-                else ""
-            ),
-        }
-        publish(job.session_id, event)
-        publish_runtime(event)
-    finally:
-        reset_session_id(token)
+    event = {
+        "type": "job_notice",
+        "id": f"{job.id}:exited:{code}",
+        "job_id": job.id,
+        "name": job.name,
+        "status": "failed" if code else "exited",
+        "exit_code": code,
+        "message": (
+            f"后台任务 {job.name} 失败退出(exit={code})。请检查日志。"
+            if code
+            else f"后台任务 {job.name} 已完成(exit=0)。"
+        ),
+        "log_tail": (
+            middle_truncate(job.tail(JOB_NOTICE_LOG_LINES), JOB_NOTICE_LOG_CHARS)
+            if code
+            else ""
+        ),
+    }
+    publish(job.session_id, event)

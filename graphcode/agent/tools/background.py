@@ -42,14 +42,9 @@ def job_start(cmd: str, name: str = "") -> str:
     """
     if is_cancelled():
         return CANCELLED_TOOL_RESULT
-    job, error = jobs.JOBS.start(
-        cmd, cwd=workspace(), session_id=jobs.current_session(), name=name
-    )
+    job, error = jobs.JOBS.start(cmd, cwd=workspace(), name=name)
     if job is None:
         return f"error: {error or 'failed to start job'}"
-    deadline = time.monotonic() + jobs.STARTUP_PROBE_SECONDS
-    while time.monotonic() < deadline and job.status == "running":
-        time.sleep(0.05)
 
     head = f"job {job.id} started: {job.name}"
     if job.port:
