@@ -5,6 +5,7 @@
 """
 
 import argparse
+import logging
 import os
 import socket
 import sys
@@ -48,7 +49,8 @@ def open_browser_when_ready(server: uvicorn.Server, url: str, timeout: float = 2
         try:
             webbrowser.open(url)
         except Exception:
-            pass  # 没有图形环境(服务器/容器)时打开失败不影响服务
+            # 没有图形环境(服务器/容器)时打不开浏览器不影响服务,但日志里留一条线索
+            logging.getLogger(__name__).debug("打开浏览器失败", exc_info=True)
 
     thread = threading.Thread(target=run, daemon=True)
     thread.start()
@@ -69,7 +71,9 @@ def serve(host: str = DEFAULT_HOST, port: int = 0, open_browser: bool = True) ->
     """启动 Web 服务;port=0 表示随机空闲端口。返回进程退出码。"""
     from graphcode import config
     from graphcode.api.app import DIST_DIR, app
+    from graphcode.common.logging_setup import setup_logging
 
+    log_path = setup_logging()
     sock = bind_socket(host, port)
     actual_port = int(sock.getsockname()[1])
     # 监听 0.0.0.0 时浏览器要访问 127.0.0.1(0.0.0.0 不是可访问的地址)
@@ -86,6 +90,8 @@ def serve(host: str = DEFAULT_HOST, port: int = 0, open_browser: bool = True) ->
     print(f"graphcode | {active.label} / {config.model_name()}")
     print(f"➜  {url}" + (f"  (监听 {host}:{actual_port})" if browse_host != host else ""))
     print(f"   数据目录 {config.DATA_DIR}  ·  Ctrl+C 停止")
+    if log_path:
+        print(f"   日志     {log_path}  (GRAPHCODE_LOG_LEVEL=debug 看细节)")
     if DIST_DIR is None:
         print("   注意:没有找到前端构建产物,只有接口可用(/docs)")
     sys.stdout.flush()

@@ -1,11 +1,13 @@
 """临时故障的有限重试:模型流与只读工具共用,不把重试扩散到有副作用的操作。"""
 
+import logging
 import random
 from collections.abc import Callable, Iterator
 
 import httpx
 import openai
 
+from graphcode.common.logging_setup import error_summary
 from graphcode.common.runtime import is_cancelled, wait_for_cancel
 from graphcode.settings import (
     MODEL_RETRIES,
@@ -13,6 +15,8 @@ from graphcode.settings import (
     MODEL_RETRY_JITTER,
     RETRYABLE_HTTP_STATUS,
 )
+
+logger = logging.getLogger(__name__)
 
 
 def retryable_error(err: BaseException) -> bool:
@@ -62,6 +66,13 @@ def stream_with_retry[T](factory: Callable[[], Iterator[T]]) -> Iterator[T]:
             if attempt < 0 or attempt >= MODEL_RETRIES or is_cancelled() or not retryable_error(err):
                 raise
             attempt += 1
+            # 重试本身要进日志:用户只看到「卡了一下」,排查时得知道是限流还是断网
+            logger.warning(
+                "临时故障,第 %d/%d 次重试: %s",
+                attempt,
+                MODEL_RETRIES,
+                error_summary(err),
+            )
             if not wait_before_retry(attempt):
                 raise
 

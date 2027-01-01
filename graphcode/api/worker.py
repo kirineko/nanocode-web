@@ -7,6 +7,7 @@
 import logging
 import queue
 import threading
+import time
 import uuid
 from contextvars import Context
 from typing import Any, cast
@@ -47,6 +48,7 @@ from graphcode.common.runtime import (
     set_skill_tools,
     set_stop_event,
     set_workspace,
+    start_log_run,
     workspace,
 )
 from graphcode.common.skills import expand_command, strip_command
@@ -186,7 +188,8 @@ def log_messages(session_id: str, messages: list[Any]) -> None:
     try:
         storage.history.append(session_id, messages)
     except Exception:
-        pass
+        # 写失败不该打断对话,但用户「翻不到刚才那轮」时这条日志解释了原因
+        logger.warning("写界面历史流水失败", exc_info=True)
 
 
 def publish_images(events: queue.Queue, session: Session, capture: ImageCapture | None) -> None:
@@ -388,7 +391,9 @@ def start_title_task(session: Session, events: queue.Queue, user_message: str | 
             try:
                 title = naming.generate_title(message)
             except Exception:
-                return  # 命名只是锦上添花:失败就保留截断标题,不打扰用户
+                # 命名只是锦上添花:失败就保留截断标题,不打扰用户;日志里留一条供排查
+                logger.debug("自动命名会话失败", exc_info=True)
+                return
             if not title:
                 return
             # 这段时间里会话可能被删了、或标题被改过:只在还等于截断版时才覆盖
@@ -415,6 +420,11 @@ def _run_round(
 ) -> str | None:
     """每轮在独立 Context 中执行,异常退出也不会把工具组、审批或停止信号带到下一轮。"""
     set_session_id(session.session_id)
+    # 一次图执行一个 run id:这一轮里模型调用/工具/压缩/审批的日志靠它串起来(见 logging_setup)
+    start_log_run()
+    started = time.monotonic()
+    kind = "恢复" if resume_value is not None else ("压缩" if compact_request is not None else "新消息")
+    logger.info("本轮开始(%s%s)", kind, f", resume={resume_value}" if resume_value else "")
     set_event_queue(events)
     set_stop_event(session.stop_signal.event)
     set_approval_switch(session.approval_switch)
@@ -438,13 +448,14 @@ def _run_round(
     try:
         title_thread = start_title_task(session, events, user_message)
     except Exception:
-        pass
+        logger.debug("启动自动命名线程失败", exc_info=True)
     try:
         interrupted_reason = run_stream(
             session, events, user_message, compact_request, resume_value, images
         )
     except GraphRecursionError:
         # 正常不会走到:阶段预算在 limit_node 暂停,recursion_limit 只防路由死循环
+        logger.error("图步数超出 recursion_limit=%d", RECURSION_LIMIT)
         events.put(
             {
                 "type": "error",
@@ -455,16 +466,25 @@ def _run_round(
             }
         )
     except Exception as err:
+        # 前端只看到一行错误文案;日志保留异常类型和调用位置
+        logger.exception("本轮执行出错")
         events.put({"type": "error", "content": f"{type(err).__name__}: {err}"})
     finally:
         # 命名线程通常在答案还没吐完时就结束了;这里等一会儿,让 title 事件排在 done 前,
         # 也让「流结束后前端刷新会话列表」能拿到新标题(超时就先收尾,标题下次刷新再出现)
         if title_thread is not None:
             title_thread.join(timeout=AUTO_TITLE_JOIN_TIMEOUT)
+        logger.info(
+            "本轮结束(%s): %.1fs%s",
+            kind,
+            time.monotonic() - started,
+            f", 挂起={interrupted_reason}" if interrupted_reason else "",
+        )
         try:
             storage.prune_checkpoints(session.session_id)
         except Exception:
-            pass  # 清理只是省空间,不能影响交接和解锁
+            # 清理只是省空间,失败不影响对话
+            logger.debug("清理旧 checkpoint 失败", exc_info=True)
     return interrupted_reason
 
 
@@ -481,6 +501,16 @@ def agent_worker(
     reason = None
     stopped = False
     pending = None
+    # 这一层也在 worker 线程里跑,自己设一次会话 id:下面 except / 收尾的日志才对得上会话
+    set_session_id(session.session_id)
+    logger.info(
+        "worker 启动: 审批=%s 思考=%s 工作区=%s 模型服务=%s code_mode=%s",
+        "开" if session.approval_switch.enabled else "关",
+        session.reasoning_effort,
+        session.workspace or "(默认)",
+        session.provider or "(默认)",
+        "开" if session.code_mode else "关",
+    )
     try:
         subscription = subscribe(session.session_id, events.put)
         while True:
@@ -493,6 +523,7 @@ def agent_worker(
                     _run_round, session, events, user_message, compact_request, resume_value, images
                 )
             except Exception as err:
+                logger.exception("worker 出错")
                 events.put({"type": "error", "content": f"{type(err).__name__}: {err}"})
                 with session.queued_lock:
                     session.queued = [*session.handing_off, *session.queued]
@@ -528,6 +559,7 @@ def agent_worker(
 def enqueue_queued(session: Session, events: EventQueue, reason: str | None) -> str | None:
     """先提交 checkpoint 再记流水。写失败由外层把整批放回队首,仍可撤销。"""
     queued = session.handing_off
+    logger.info("排队/插队消息入队: %d 条%s", len(queued), f"(挂起原因 {reason})" if reason else "")
     messages = [HumanMessage(content=item["content"], id=item["id"]) for item in queued]
     cfg = config_for(session.session_id)
     snapshot = agent_graph.get_state(cfg)
@@ -567,7 +599,8 @@ def finish_session(session: Session) -> bool:
             status = storage.STATUS_STOPPED if pending else storage.STATUS_IDLE
             storage.touch_session(session.session_id, status=status)
     except Exception:
-        pass
+        # 状态没写回:侧栏会一直显示「运行中」,这条日志是唯一线索
+        logger.warning("收尾写会话状态失败", exc_info=True)
     finally:
         if deleted:
             with SESSIONS_LOCK:
@@ -579,5 +612,5 @@ def finish_session(session: Session) -> bool:
         except RuntimeError:
             # 锁状态异常(锁不在本 worker 手里)不能让收尾抛错:那句话会把后面的
             # `done` 一起带走,前端那条 NDJSON 流就一直挂着(只能等进程退出)。
-            pass
+            logger.debug("释放会话锁失败(锁不在本 worker 手里)", exc_info=True)
     return pending

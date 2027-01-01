@@ -10,6 +10,8 @@
 消费并清空(见 llm.py: llm_call)。
 """
 
+import logging
+import time
 from pathlib import Path
 from typing import Annotated, Literal, TypedDict
 
@@ -38,6 +40,8 @@ from graphcode.settings import (
     REJECTED_TOOL_RESULT,
 )
 from graphcode.storage import checkpointer
+
+logger = logging.getLogger(__name__)
 
 # 与 api.runtime.RECURSION_LIMIT 同源的兜底上限:主控制是 MAX_LLM_CALLS,这里只是保险
 # code_mode 每个写入/命令调用另占一步。
@@ -153,11 +157,18 @@ def tool_node(state: dict, config: RunnableConfig | None = None):
         # 这里。它不是审批结论,要重新询问,否则会被当成拒绝。
         while decision == "continue":
             decision = interrupt(request)
+        # 审批结论进日志(审计):谁在什么规则下被放行/拒绝,事后只能靠这几行还原。
+        # 首次进入时 interrupt 会直接抛出挂起,所以这里只在恢复那一次记一笔。
+        rule = str(gate.get("rule") or "tool")
+        target = str(gate.get("target") or "")
+        where = f" target={target}" if target else ""
         if decision == "interrupt":
+            logger.info("审批未决(等待期间插队): %s rule=%s", name, rule)
             # 等审批期间用户插队了新消息:这次工具调用作废(补一条「已取消」结果),
             # 接着进 llm_call 由它把插队消息并进历史、回答用户的新问题。
             return _cancelled_tool_result(state)
         if decision != "approve":
+            logger.warning("审批被拒绝: %s rule=%s%s", name, rule, where)
             # 拒绝也要回一条 ToolMessage:AI 的每个 tool_call 都必须有配对结果,
             # 否则下一轮请求模型 API 会返回 400
             return {
@@ -169,6 +180,7 @@ def tool_node(state: dict, config: RunnableConfig | None = None):
                     )
                 ]
             }
+        logger.info("审批通过: %s rule=%s%s", name, rule, where)
 
     if name == "code_mode":
         # 脚本内的写入要分步落盘和审批,交给 code_node。
@@ -180,8 +192,10 @@ def tool_node(state: dict, config: RunnableConfig | None = None):
     task_update: dict | None = None
     changed = None
     if tool is None:
+        logger.warning("模型调用了不存在的工具: %s", name)
         observation = f"error: unknown tool: {name}"
     else:
+        started = time.monotonic()
         try:
             # 传运行配置:research_task 据此隔离子图 thread_id 并累计本会话用量。
             if name == "bash" and tool_call["args"].get("result_code"):
@@ -201,8 +215,17 @@ def tool_node(state: dict, config: RunnableConfig | None = None):
                 # 校验失败返回 task_list=None:保留旧清单,不能让半份非法输入覆盖状态。
                 task_update = observation.get("task_list")
                 observation = str(observation.get("content") or "")
+            # bash 在拿到真实退出码时记录,不能靠命令输出猜状态。其他工具按回执约定判定。
+            if name != "bash":
+                status = "完成"
+                if observation == CANCELLED_TOOL_RESULT:
+                    status = "取消"
+                elif isinstance(observation, str) and observation.startswith("error:"):
+                    status = "失败"
+                logger.info("工具 %s %.0fms %s", name, (time.monotonic() - started) * 1000, status)
         except Exception as err:
             # 单个工具失败也必须返回 ToolMessage,否则历史会缺少配对结果
+            logger.warning("工具 %s 抛错", name, exc_info=True)
             observation = f"error: tool {name} failed: {type(err).__name__}: {err}"
 
     # 工具执行期间用户按了暂停(例如 bash 进程组已被中止):结果作废,在这里 interrupt,

@@ -1,6 +1,8 @@
 """模型客户端、系统提示词与 llm_call 节点。"""
 
+import logging
 import threading
+import time
 from typing import Any, cast, override
 
 from langchain.chat_models import init_chat_model
@@ -20,6 +22,7 @@ from graphcode.agent.history import (
 from graphcode.agent.tools import active_tools, tools_for_groups
 from graphcode.agent.tools.diagnostics import lsp_enabled
 from graphcode.common.instructions import load_instructions
+from graphcode.common.logging_setup import error_summary
 from graphcode.common.runtime import (
     code_mode_enabled,
     current_reasoning_effort,
@@ -110,6 +113,8 @@ class _ReasoningEchoChat(ChatDeepSeek):
 # 构造并缓存:这些值来自 config(网页端「配置」面板保存的优先,其次环境变量,再次 provider
 # 默认值)。这样换 provider / 换 key / 换模型都立刻生效,不用重启服务;相同的组合复用同一
 # 个客户端实例。
+logger = logging.getLogger(__name__)
+
 _models: dict[tuple[str, str, str, str, int | None, float | None], Any] = {}
 _models_lock = threading.Lock()
 
@@ -212,6 +217,7 @@ def stream_model_with_fallback(model_factory):
             if emitted or is_cancelled() or not retryable_error(primary_error):
                 raise
             if not config.api_key(fallback):
+                logger.warning("首选 %s 临时故障,备用 %s 未配置 API Key", primary, fallback)
                 raise RuntimeError(
                     f"{config.get_model(primary).label}临时不可用,"
                     f"备用服务{config.get_model(fallback).label}未配置 API Key,未切换模型"
@@ -227,6 +233,12 @@ def stream_model_with_fallback(model_factory):
                 "to_model": config.model_name(fallback),
                 "reason": f"{type(primary_error).__name__}: {primary_error}",
             }
+            logger.warning(
+                "首选 %s 临时故障(%s),本轮切换到备用 %s",
+                primary,
+                error_summary(primary_error),
+                fallback,
+            )
             publish_runtime(switch_event)
         with config.bound_provider(fallback):
             yield from stream_with_retry(model_factory)
@@ -300,7 +312,7 @@ def prune_own_checkpoints(run_config: RunnableConfig | None) -> None:
         if session:
             storage.prune_checkpoints(session)
     except Exception:
-        pass  # 清理只是省空间,失败不影响对话
+        logger.debug("清理旧 checkpoint 失败", exc_info=True)  # 只是省空间,失败不影响对话
 
 
 def record_usage(run_config: RunnableConfig | None, usage: Any) -> None:
@@ -314,7 +326,8 @@ def record_usage(run_config: RunnableConfig | None, usage: Any) -> None:
         if session:
             storage.usage.record(session, usage)
     except Exception:
-        pass
+        # 统计只是展示用,失败不影响对话;但界面上的命中率/用量从这里来
+        logger.debug("累计会话用量失败", exc_info=True)
 
 
 def llm_call(state: dict, config: RunnableConfig | None = None):
@@ -426,6 +439,7 @@ def llm_call(state: dict, config: RunnableConfig | None = None):
     # 自己消费流式 chunk:每个 chunk 之间检查停止信号,用户暂停时立即关闭流并 interrupt,
     # 不会继续跑完整个模型输出;累积出的消息保留流式 chunk 的 id,避免重复发送 token。
     # 思考强度按本次运行设置取(默认不传 reasoning_effort,即 DeepSeek 的默认 high)。
+    stream_started = time.monotonic()
     stream = stream_model_with_fallback(
         lambda: model_for_effort(current_reasoning_effort(), selected_groups).stream(prompt)
     )
@@ -466,6 +480,19 @@ def llm_call(state: dict, config: RunnableConfig | None = None):
         and not message_text(response.content).strip()
     ):
         response = response.model_copy(update={"content": EMPTY_REPLY_PLACEHOLDER})
+
+    # 每次模型调用的用量与时长:排查「这轮为什么慢/为什么压了上下文」时最先看的就是它。
+    # 只写计数与工具名 —— 正文、思考内容、参数都不进日志(见 common/logging_setup.py 的纪律)。
+    usage_meta = response.usage_metadata or {}
+    details = usage_meta.get("input_token_details") or {}
+    logger.info(
+        "模型回复 %.1fs: 输入 %s / 缓存命中 %s / 输出 %s, 工具 %s",
+        time.monotonic() - stream_started,
+        usage_meta.get("input_tokens", "?"),
+        details.get("cache_read", "?"),
+        usage_meta.get("output_tokens", "?"),
+        ", ".join(call["name"] for call in response.tool_calls) or "无",
+    )
 
     # 改动过的消息与 response 一起写回:同 id 的消息原位替换,新回复追加在末尾。
     # 插队/排队的用户消息也要写回(它们得留在历史里),同时把 user_input 清空 ——

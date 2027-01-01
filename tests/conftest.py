@@ -22,7 +22,7 @@ from langgraph.checkpoint.memory import InMemorySaver  # noqa: E402
 
 from graphcode import config  # noqa: E402
 from graphcode.agent import llm  # noqa: E402
-from graphcode.common import artifacts, notices, runtime  # noqa: E402
+from graphcode.common import artifacts, logging_setup, notices, runtime  # noqa: E402
 from graphcode.common.runtime import ApprovalSwitch  # noqa: E402
 
 
@@ -100,6 +100,9 @@ def isolated(tmp_path, monkeypatch):
     runtime.set_abandon_box(None)
     runtime.set_event_queue(None)
     runtime.set_image_capture(None)
+    runtime.set_run_id(None)
+    # 上个用例若 setup_logging 过,handler 还指着它自己的临时目录:先摘掉,别把日志写过去
+    logging_setup.reset_logging()
     notices.clear("test-session")
     return {"workspace": ws, "data": data, "home": home, "tmp": tmp_path}
 

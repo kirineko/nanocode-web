@@ -11,6 +11,7 @@ Monty 在调用宿主函数处把脚本冻结成几 KB 的快照,宿主执行完
 
 import copy
 import json
+import logging
 import re
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -48,6 +49,8 @@ from graphcode.settings import (
     CODE_MODE_SNAPSHOT_BYTES,
     MONTY_MEMORY_BYTES,
 )
+
+logger = logging.getLogger(__name__)
 
 # 只拦「按工具约定肯定会失败」的诊断;其余放行,交给运行时。实测 ty 会把
 # `re.search(...).group()`、先赋 None 再赋值这类正常写法也报出来,全拒会白白多一轮。
@@ -365,6 +368,8 @@ def code_node(state: dict) -> dict:
             done, value = _resume(script, replies)
         return _succeed(script, value)
     except ScriptRejected as exc:
+        # 脚本一行没跑就因类型检查被拒:模型自己看得见回执,日志留一份供排查
+        logger.warning("脚本被拒绝(未执行): %d 条诊断", len(exc.args[0]))
         return _finish(
             script,
             "error: script rejected before running (nothing was executed):\n"
@@ -373,6 +378,7 @@ def code_node(state: dict) -> dict:
     except GraphBubbleUp:  # interrupt() 用异常实现,必须放行
         raise
     except Exception as exc:
+        logger.warning("脚本执行失败", exc_info=True)
         return _stop(script, "error: script failed:\n" + _traceback(exc))
 
 
@@ -408,21 +414,38 @@ def _run_effect(script: dict) -> dict:
             # 停止后点「继续」的续跑值会落到这个位置:它不是审批结论,重新询问。
             decision = interrupt(request)
         if decision == "interrupt":
+            logger.info("审批未决(等待期间插队): 脚本内 %s", name)
             return _stop(script, CANCELLED_TOOL_RESULT)
         if decision != "approve":
+            logger.warning("审批被拒绝: 脚本内 %s rule=%s", name, gate.get("rule") or "tool")
             _record(script, call, "rejected")
             return _stop(
                 script,
                 f"error: {name} {_summary(args)} was rejected by user (未通过人工审批); "
                 "the script stopped there and nothing after it ran",
             )
+        logger.info(
+            "审批通过: 脚本内 %s rule=%s%s",
+            name,
+            gate.get("rule") or "tool",
+            f" target={gate['target']}" if gate.get("target") else "",
+        )
     _record(script, call, "running")
     try:
         reply, extra = _invoke(call)
     except host.ScriptCancelled:
+        logger.info("脚本内调用 %s 取消", name)
         interrupt({"reason": "stopped by user", "node": "code_node", "tool_call_id": nested_id})
         return _stop(script, CANCELLED_TOOL_RESULT)
     _record(script, call, "error" if "error" in extra else "done", **extra)
+    # 脚本里带副作用的调用(bash/write/edit)各占一个图步骤,日志里要看得见是哪一步、多久
+    logger.info(
+        "脚本内调用 %s %sms %s%s",
+        name,
+        int(extra.get("ms") or 0),
+        "失败" if "error" in extra or extra.get("exit_code") else "完成",
+        f" exit_code={extra['exit_code']}" if "exit_code" in extra else "",
+    )
     if name in host.CHANGES_FILE and "error" not in extra:
         script["changed"].append(args["path"])
     script["effect"] = None

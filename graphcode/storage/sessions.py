@@ -1,5 +1,6 @@
 """会话列表元数据(sessions 表)的读写:标题、时间、状态、会话级设置。"""
 
+import logging
 import sqlite3
 import threading
 import time
@@ -13,6 +14,8 @@ from graphcode.storage.db import (
     _conn,
     checkpointer,
 )
+
+logger = logging.getLogger(__name__)
 
 _lock = threading.Lock()
 _COLUMNS = (
@@ -147,7 +150,8 @@ def delete_session(session_id: str) -> bool:
     try:
         checkpointer.delete_thread(session_id)
     except Exception:
-        pass  # checkpointer 侧没有该 thread 时可能报错,忽略
+        # checkpointer 侧没有该 thread 时可能报错,忽略
+        logger.debug("删除 checkpoint 线程失败", exc_info=True)
     history.delete(session_id)
     usage.delete(session_id)
     from graphcode.common import notices
@@ -158,5 +162,5 @@ def delete_session(session_id: str) -> bool:
 
         artifacts.clear_session(session_id)  # 工具输出落盘的文件也随之清掉
     except Exception:
-        pass
+        logger.warning("清理会话输出目录失败", exc_info=True)
     return existed

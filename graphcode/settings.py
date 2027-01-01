@@ -24,6 +24,16 @@ USER_AGENT = _user_agent()
 REASONING_EFFORTS = ("none", "low", "high", "max")
 DEFAULT_REASONING_EFFORT = "high"  # 与 DeepSeek 的默认一致
 
+# ------------------------------------------------------------- 日志(见 common/logging_setup.py)
+# 为什么落文件:用户报「这轮怎么没回」「工具怎么卡住」时,终端关掉、服务重启,现场就没了。
+# 一个文件按会话 id / run id 能把一轮的模型调用、工具、压缩、审批串起来。
+# 2MB × 3 份:实测一周正常使用不到几百 KB,够回溯又不白占磁盘。
+LOG_FILE = "graphcode.log"
+LOG_MAX_BYTES = 2 * 1024 * 1024
+LOG_BACKUPS = 3
+LOG_DEFAULT_LEVEL = "INFO"  # 文件收 INFO 及以上;终端只收 WARNING 及以上(别盖住回答)
+LOG_LEVEL_ENV = "GRAPHCODE_LOG_LEVEL"  # 设成 debug:终端也带 INFO/DEBUG,排查用
+
 # 工作区与工具输出约束
 DEFAULT_CWD = os.getcwd()  # 默认工作区:进程启动目录;web 端可按会话指定别的目录
 MAX_OUTPUT = 30_000  # 工具输出最大字符数,防止撑爆上下文

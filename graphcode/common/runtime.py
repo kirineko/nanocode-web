@@ -8,6 +8,7 @@ import contextvars
 import queue
 import threading
 import time
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -19,11 +20,13 @@ if TYPE_CHECKING:
 
 # 当前会话 id:工具需要把子任务用量记到同一个会话,同时给子图一个隔离的 thread 前缀。
 # 用 ContextVar 而不是工具参数,避免模型伪造 thread_id,也不需要把内部 id 暴露进 schema。
-_session_id: contextvars.ContextVar[str] = contextvars.ContextVar("graphcode_session_id", default="cli")
+# 默认空串(不是 "cli"):空串表示「没人设置过」,日志那边才分得清 HTTP 请求线程没有会话,
+# 不会把默认值当成真会话记进日志(见下面的 log_context)。current_session_id() 仍回 "cli"。
+_session_id: contextvars.ContextVar[str] = contextvars.ContextVar("graphcode_session_id", default="")
 
 
 def set_session_id(value: str | None):
-    return _session_id.set(value or "cli")
+    return _session_id.set(value or "")
 
 
 def reset_session_id(token) -> None:
@@ -31,7 +34,27 @@ def reset_session_id(token) -> None:
 
 
 def current_session_id() -> str:
-    return _session_id.get()
+    """当前会话 id;没设置(CLI / HTTP 请求线程)时用 "cli"(artifacts 目录照它分)。"""
+    return _session_id.get() or "cli"
+
+
+# 本次运行的 run id:一次图执行(一条用户消息 / 一次恢复 / 一次压缩)一个。只给日志用 ——
+# 一轮里模型调用、工具、压缩、审批会散成几十条日志,靠它串成一条线。
+_run_id: contextvars.ContextVar[str] = contextvars.ContextVar("graphcode_run_id", default="")
+
+
+def start_log_run() -> None:
+    """每次新调用分配独立编号,同一会话的多轮日志才能区分。"""
+    set_run_id(uuid.uuid4().hex[:6])
+
+
+def set_run_id(value: str | None) -> None:
+    _run_id.set(value or "")
+
+
+def log_context() -> tuple[str, str]:
+    """日志里的 (会话 id, run id);没显式设置就给 "-",不把默认的 cli 当成真会话。"""
+    return _session_id.get() or "-", _run_id.get() or "-"
 
 
 # 运行时提示事件(fallback / 后台任务通知):沿用本会话的 NDJSON 队列,不另建连接。

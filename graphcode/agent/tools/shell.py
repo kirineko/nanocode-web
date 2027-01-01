@@ -1,5 +1,6 @@
 """bash 工具:执行 shell 命令并返回合并后的输出。"""
 
+import logging
 import subprocess
 import threading
 import time
@@ -18,6 +19,8 @@ from graphcode.settings import (
     CANCELLED_TOOL_RESULT,
     MONTY_ERROR_CHARS,
 )
+
+logger = logging.getLogger(__name__)
 
 
 def finish_analysis(receipt: dict) -> str:
@@ -54,7 +57,8 @@ def run_command(cmd: str, limit: int) -> tuple[int, str] | None:
             if data:
                 chunks.append(data)
         except Exception:
-            pass
+            # 进程被杀后读管道会抛错:这一段输出读不到了,模型会看到空输出,日志里留痕
+            logger.debug("读取命令输出失败", exc_info=True)
 
     out_thread = threading.Thread(
         target=drain, args=(proc.stdout, out_chunks), daemon=True
@@ -115,7 +119,14 @@ def bash(
         result_code: 可选 Monty Python 脚本。data 是已保存的完整输出字符串，最后一个表达式为结果。
             适合过滤长日志或汇总 JSON，不可访问文件或网络。留空则按原样返回，超长时保留头尾。
     """
+    started = time.monotonic()
+
+    def log_result(status: str, code: int | None = None) -> None:
+        suffix = f" exit_code={code}" if code is not None else ""
+        logger.info("工具 bash %.0fms %s%s", (time.monotonic() - started) * 1000, status, suffix)
+
     if is_cancelled():
+        log_result("取消")
         return CANCELLED_TOOL_RESULT
     try:
         limit = int(timeout)
@@ -125,16 +136,20 @@ def bash(
     try:
         finished = run_command(cmd, limit)
     except OSError as err:  # TimeoutError 也是 OSError
+        log_result("失败(超时)" if isinstance(err, TimeoutError) else "失败")
         return f"error: {err}"
     if finished is None:
+        log_result("取消")
         return CANCELLED_TOOL_RESULT
     returncode, output = finished
+    log_result("失败" if returncode else "完成", returncode)
 
     if result_code.strip():
         header = f"[exit code {returncode}]"
         try:
             artifact_id = artifacts.save_ref(output, "bash", current_session_id())
         except Exception as exc:
+            logger.warning("命令原文保存失败", exc_info=True)
             return (
                 f"{header} 命令已执行，原文保存失败，未运行 Monty: {exc}\n"
                 + middle_truncate(output, MONTY_ERROR_CHARS)

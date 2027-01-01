@@ -9,11 +9,14 @@ DeepSeek 的缓存命中来自响应里的 usage.prompt_cache_hit_tokens,
 langchain_deepseek 把它映射进 usage_metadata.input_token_details.cache_read。
 """
 
+import logging
 import threading
 import time
 from typing import Any
 
 from graphcode.storage.db import _conn
+
+logger = logging.getLogger(__name__)
 
 _lock = threading.Lock()
 
@@ -55,7 +58,8 @@ def record(session_id: str, usage: Any) -> None:
                 (session_id, input_tokens, cache_hit, output_tokens, time.time()),
             )
     except Exception:
-        pass  # 统计只是展示用,失败不影响对话
+        # 统计只是展示用,失败不影响对话;界面命中率不对时看这条
+        logger.debug("累计会话用量失败", exc_info=True)
 
 
 def get(session_id: str) -> dict:

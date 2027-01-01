@@ -1,5 +1,6 @@
 """后台任务(常驻进程)的数据模型:Job 本体、端口探测、进程组终止。"""
 
+import logging
 import os
 import re
 import signal
@@ -13,6 +14,8 @@ from typing import Any
 
 from graphcode.common.notices import publish
 from graphcode.settings import JOB_NOTICE_LOG_CHARS, JOB_NOTICE_LOG_LINES, MAX_LOG_CHARS, STOP_TIMEOUT
+
+logger = logging.getLogger(__name__)
 
 # 端口探测:从命令行里猜服务监听端口,前端据此给一个可点的链接。
 # 只是启发式:猜不到就是 None,不影响其他功能。
@@ -179,7 +182,8 @@ def pump_job(job: Job) -> None:
         while line := proc.stdout.readline(MAX_LOG_CHARS):
             job.append_log(line)
     except Exception:
-        pass  # 进程被 kill 时读管道会抛错,忽略
+        # 进程被 kill 时读管道会抛错,忽略;日志里留痕(job_logs 只有读到的那部分)
+        logger.debug("后台任务 %s 读输出失败", job.id, exc_info=True)
     finally:
         try:
             proc.stdout.close()

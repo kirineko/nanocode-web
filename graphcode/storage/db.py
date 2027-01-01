@@ -16,6 +16,7 @@ checkpoint 行,历史越长、步数越多占用是平方级增长(实测一个 
 带它,占消息内容的 26%(582KB 里 204KB、1.15MB 里 351KB),约 14MB 白占。
 """
 
+import logging
 import os
 import sqlite3
 import threading
@@ -24,6 +25,8 @@ from typing import Any, override
 from langgraph.checkpoint.sqlite import SqliteSaver
 
 from graphcode import config
+
+logger = logging.getLogger(__name__)
 
 DATA_DIR = config.DATA_DIR
 DB_PATH = (os.environ.get("GRAPHCODE_DB") or "").strip() or os.path.join(
@@ -296,7 +299,7 @@ def auto_vacuum_if_new() -> None:
             elif _conn.execute("PRAGMA auto_vacuum").fetchone()[0] == 0:
                 _conn.execute("PRAGMA auto_vacuum = INCREMENTAL")
     except Exception:
-        pass  # 只是优化,失败不影响功能
+        logger.debug("设置 auto_vacuum 失败", exc_info=True)  # 只是优化,失败不影响功能
 
 
 def reclaim_space(threshold_mb: float = 32.0) -> int:
@@ -316,9 +319,10 @@ def reclaim_space(threshold_mb: float = 32.0) -> int:
             try:
                 _conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
             except Exception:
-                pass
+                logger.debug("wal_checkpoint 失败", exc_info=True)
             return int(free_mb)
     except Exception:
+        logger.debug("回收空闲页失败", exc_info=True)
         return 0
 
 
@@ -329,7 +333,8 @@ def startup_housekeeping() -> None:
         prune_checkpoints()
         reclaim_space()
     except Exception:
-        pass  # 整理失败不该拖垮启动
+        # 整理失败不该拖垮启动,但库「越用越大」时这条日志能解释为什么没被清掉
+        logger.warning("启动清理失败", exc_info=True)
 
 
 def has_thread(session_id: str) -> bool:

@@ -5,12 +5,18 @@ force-include),从仓库直接跑时用 `frontend/dist`。两处都找不到时�
 根路径会返回一条「请先构建前端」的提示,方便本地开发排查。
 """
 
+import asyncio
+import logging
 import os
+import time
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from graphcode.api import (
     routes_aux,
@@ -20,6 +26,9 @@ from graphcode.api import (
     routes_sessions,
     routes_skills,
 )
+from graphcode.common.logging_setup import setup_logging
+
+logger = logging.getLogger(__name__)
 
 # graphcode/api/app.py → graphcode/api → graphcode → 项目根目录
 PACKAGE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -66,7 +75,70 @@ def mount_frontend(app: FastAPI, dist_dir: str) -> None:
         return FileResponse(path, media_type="image/svg+xml")
 
 
-app = FastAPI(title="graphcode Web")
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
+    """进程级初始化:配置日志(库代码自己不做配置,见 common/logging_setup.py)。
+
+    lifespan 也做初始化:开发时直接 `uvicorn graphcode.api.app:app` 起服务
+    也要有日志文件,而且测试里 import 本模块不该顺手在真实 ~/.graphcode 下建目录。
+    """
+    path = setup_logging()
+    logger.info("服务就绪(日志 %s)", path or "仅终端")
+    yield
+    logger.info("服务退出")
+
+
+app = FastAPI(title="graphcode Web", lifespan=lifespan)
+
+
+class AccessLogMiddleware:
+    """流式响应在发完最后一块时才算完成,只等响应头会漏掉生成时间和断流。"""
+
+    def __init__(self, app: ASGIApp):
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        method, path = scope["method"], scope["path"]
+        started = time.perf_counter()
+        status = 0
+        complete = False
+
+        async def logged_send(message: Message) -> None:
+            nonlocal status, complete
+            await send(message)
+            if message["type"] == "http.response.start":
+                status = message["status"]
+            elif message["type"] == "http.response.pathsend" or (
+                message["type"] == "http.response.body" and not message.get("more_body", False)
+            ):
+                complete = True
+                # 状态和历史每 1.5 秒轮询一次,成功读取只在调试时记录。
+                quiet = method in ("GET", "HEAD") and status < 400
+                logger.log(
+                    logging.DEBUG if quiet else logging.INFO,
+                    "%s %s → %d %.0fms", method, path, status, (time.perf_counter() - started) * 1000,
+                )
+
+        try:
+            await self.app(scope, receive, logged_send)
+        except asyncio.CancelledError:
+            if not complete:
+                logger.warning("请求取消: %s %s %.0fms", method, path, (time.perf_counter() - started) * 1000)
+            raise
+        except Exception:
+            logger.exception("请求出错: %s %s %.0fms", method, path, (time.perf_counter() - started) * 1000)
+            raise
+        else:
+            if not complete:
+                logger.warning("请求中断: %s %s %.0fms", method, path, (time.perf_counter() - started) * 1000)
+
+
+app.add_middleware(AccessLogMiddleware)
+
 
 # vite dev server (5173) 等本地前端跨域调试用;生产走同域/代理
 app.add_middleware(

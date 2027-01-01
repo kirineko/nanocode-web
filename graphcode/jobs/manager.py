@@ -6,6 +6,7 @@ terminate_process 能连 npm 派生的 node 一起收掉。
 """
 
 import builtins
+import logging
 import os
 import subprocess
 import threading
@@ -23,6 +24,8 @@ from graphcode.jobs.job import (
     terminate_process,
 )
 from graphcode.settings import MAX_JOBS, STARTUP_PROBE_SECONDS
+
+logger = logging.getLogger(__name__)
 
 
 class JobManager:
@@ -188,7 +191,8 @@ class JobManager:
                 try:
                     self.stop(job.id)
                 except Exception:
-                    pass
+                    # 退出时停止失败会留下孤儿进程:至少日志里有这条
+                    logger.warning("退出时停止后台任务 %s 失败", job.id, exc_info=True)
 
     # --- 内部 ---
     def _prune_locked(self) -> None:

@@ -13,7 +13,7 @@ from langgraph.types import Command
 from graphcode import config as app_config
 from graphcode.agent import RECURSION_LIMIT, agent
 from graphcode.agent.tool_selection import select_tool_groups
-from graphcode.common.runtime import set_loaded_tool_groups, set_session_id, set_skill_tools, workspace
+from graphcode.common.runtime import set_loaded_tool_groups, set_session_id, set_skill_tools, start_log_run, workspace
 from graphcode.common.skills import expand_command
 
 
@@ -102,6 +102,9 @@ def run_compact(config: RunnableConfig, focus: str) -> None:
 
 
 def main() -> None:
+    from graphcode.common.logging_setup import setup_logging
+
+    setup_logging()
     print(f"graphcode | {app_config.model_name()} | {workspace()}")
     # 历史由 checkpointer 管理,每轮只传新增的用户消息;
     # /c 通过切换 thread_id 开启全新会话
@@ -123,6 +126,7 @@ def main() -> None:
             continue
         # CLI 每次 /c 都会切换 checkpoint,产物的授权范围也必须一同切换。
         set_session_id(f"cli-{thread_no}")
+        start_log_run()
         if user_input == "/compact" or user_input.startswith("/compact "):
             run_compact(config, user_input[len("/compact") :].strip())
             continue

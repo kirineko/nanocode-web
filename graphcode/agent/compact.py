@@ -4,6 +4,7 @@
 """
 
 import json
+import logging
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -38,6 +39,8 @@ from graphcode.settings import (
     SUMMARY_MSG_MAX_CHARS,
     SUMMARY_RETRY_MAX_TOKENS,
 )
+
+logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------- 摘要提示词
 SUMMARY_PROMPT = """You are compacting the context of a long coding-agent session.
@@ -341,6 +344,7 @@ def compact_node(state: dict, config: RunnableConfig | None = None) -> dict:
     )
     if not to_summarize:
         # 历史还太短,全部都在保留窗口里:不改消息,只记一笔供 UI 提示
+        logger.info("压缩跳过(%s): 没有可压缩的历史(共 %d 条)", "手动" if manual else "自动", len(messages))
         return {
             "compact_request": None,
             "compaction": {
@@ -384,6 +388,7 @@ def compact_node(state: dict, config: RunnableConfig | None = None) -> dict:
     new_summary = "" if attempt.tool_calls else attempt.text
     if not new_summary:
         # 带上诊断:以前只说「模型返回空内容」,分不清是预算被思考吃光还是模型去调工具了
+        logger.error("压缩失败: 摘要为空(%s)", attempt.diagnosis())
         raise RuntimeError(f"摘要生成失败:模型返回空内容({attempt.diagnosis()})")
 
     # 被摘要替换掉的原文追加落盘:压缩原本是**彻底丢弃**(界面流水还在,但模型看不到),
@@ -409,6 +414,16 @@ def compact_node(state: dict, config: RunnableConfig | None = None) -> dict:
         "history_path": history_path,
         "at": time.time(),
     }
+    # 压缩会换掉整个前缀(下一次请求缓存必然冷),代价这么大,压了哪些量必须留痕
+    logger.info(
+        "压缩完成(%s, fork=%s): %d → %d tokens, 摘要 %d 条, 保留 %d 条",
+        "手动" if manual else "自动",
+        "是" if fork else "否",
+        before["tokens"],
+        after["tokens"],
+        len(to_summarize),
+        len(kept),
+    )
     return {
         "messages": [RemoveMessage(id=REMOVE_ALL_MESSAGES), *kept],
         "summary": new_summary,

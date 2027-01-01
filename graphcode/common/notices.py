@@ -4,10 +4,13 @@ jobs 不直接 import api.runtime,避免「工具管理器 ↔ Web 会话」循�
 进模型前从这里取走通知。通知是系统事实,不是用户消息,不进入 user_input FIFO。
 """
 
+import logging
 import threading
 from collections.abc import Callable
 
 from graphcode.settings import MAX_NOTICES_PER_SESSION
+
+logger = logging.getLogger(__name__)
 
 _LOCK = threading.Lock()
 _NOTICES: dict[str, list[dict]] = {}
@@ -31,7 +34,8 @@ def publish(session_id: str, event: dict) -> None:
         try:
             subscriber[1](event)
         except Exception:
-            pass  # 通知已进入待消费缓存;前端断流不应拖死 job 读线程
+            # 通知已进入待消费缓存;前端断流不应拖死 job 读线程
+            logger.debug("通知回调失败", exc_info=True)
 
 
 def take(session_id: str) -> list[dict]:

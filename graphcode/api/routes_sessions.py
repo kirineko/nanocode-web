@@ -1,5 +1,6 @@
 """会话接口:列表、详情(分页还原历史 turns)、删除,以及会话级设置(工作区、思考强度、审批开关)。"""
 
+import logging
 from pathlib import Path
 
 from fastapi import APIRouter
@@ -31,6 +32,8 @@ from graphcode.settings import (
     IGNORE_DIRS,
     REASONING_EFFORTS,
 )
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -390,7 +393,7 @@ def stop_session_jobs(session_id: str) -> None:
         try:
             jobs.JOBS.remove(job.id)
         except Exception:
-            pass
+            logger.debug("删除会话时移除后台任务 %s 失败", job.id, exc_info=True)
 
 
 def delete_session_safely(session_id: str) -> bool:

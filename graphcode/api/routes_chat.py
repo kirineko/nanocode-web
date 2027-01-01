@@ -1,5 +1,6 @@
 """会话运行相关接口:发消息、停止、恢复、压缩、人工审批。"""
 
+import logging
 import threading
 import uuid
 from collections.abc import Callable
@@ -34,6 +35,8 @@ from graphcode.common.skills import strip_command
 from graphcode.common.text import user_content
 from graphcode.providers import MODEL_PROVIDERS
 from graphcode.settings import DEFAULT_CWD, REASONING_EFFORTS
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -79,8 +82,9 @@ def spawn_worker_locked(
         session.run_events = events
         thread.start()
     except Exception:
+        # 线程没起来:状态回滚成空闲,锁还给调用方(它负责释放);日志留异常类型和调用位置
+        logger.exception("启动 worker 线程失败")
         session.run_events = None
-        # 线程没起来:状态回滚成空闲,锁还给调用方(它负责释放)
         storage.touch_session(session.session_id, status=storage.STATUS_IDLE)
         raise
 
