@@ -625,6 +625,24 @@ system 提示词里只有 `- **name**: description` 加一行 SKILL.md 的绝对
 这一段在 system 提示词里的位置是 **AGENTS.md 之后、压缩摘要之前**(稳定段靠前),
 跟说明书一个道理:顺序一变前缀就变,整个会话的 DeepSeek 前缀缓存全冷。
 
+### 可选 tools 元数据与显式工具组激活
+
+在标准 `name` / `description` 之外,graphcode 允许可选 `tools: [research, web, jobs]`。
+它是**声明**,不是让 SKILL.md 注册 Python 工具或绕过权限:`agent/tools/__init__.py`
+只认这三组,未知组忽略,基础文件/shell 工具不因声明而减少。旧 skill 不写 tools,
+`Skill.tools=()`,行为不变。
+
+声明会显示在渐进披露的元数据里;显式 `/skill-name` 才通过 worker ContextVar 开启
+该组,覆盖本次命令的连续工具循环,worker 收尾清空。普通匹配只 read 正文,不临时加
+schema。web 仍受 `config.search_enabled()` 限制,jobs 仍走人工审批,研究子代理用
+`active_tools_base()` 再套只读白名单,主会话的 jobs 激活不能漏进去。工具合并按名
+保序去重,不能 set 打乱 schema 顺序让前缀缓存冷掉。
+
+本项是**元数据与激活基础**,不宣称所有工具已延迟加载:实测当前 14 个工具 schema
+约 10282 字符,skill 元数据提示约 6211 字符。后续正文驱动的工具延迟加载在独立改动
+实现。验证(临时 skill + 假模型):旧格式、有效/未知声明、展示、斜杠激活、配置边界、
+子代理隔离、run_stream 内层保持与外层清空均通过;ty/tsc 通过。
+
 ### 扫哪四个目录
 
 | 来源 | 路径 | 优先级 |

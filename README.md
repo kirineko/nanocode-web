@@ -139,6 +139,18 @@ Kimi Code 的 key 在 [Kimi Code 控制台](https://www.kimi.com/code/console) �
 
 系统提示词里**只列名字和描述**，正文由模型自己用 `read` 去读 —— 所以装一堆技能也不会把上下文撑爆；`SKILL.md` 旁边的脚本和参考文档，技能正文里写相对路径就行。`name` 不合规范只会告警仍然加载，缺 `description` 的技能会被跳过（模型没有别的依据知道什么时候该用它）。
 
+可选的 graphcode 扩展字段 `tools` 可声明技能需要的工具组（目前 `research` / `web` / `jobs`）：
+
+```yaml
+---
+name: my-skill
+description: 什么时候使用它
+tools: [research, jobs]
+---
+```
+
+声明会列在技能元数据中；显式输入 `/my-skill` 时，本次命令的连续工具循环临时开放声明组，结束后清除。不写 `tools` 的旧技能保持原行为；未知组忽略，联网工具仍受「搜索」开关与 Key 控制，人工审批和子代理只读白名单都不能被技能文本绕过。
+
 #### 斜杠命令
 
 明确知道要用哪个技能时，不用等模型自己发起 `read` —— 在输入框里打 `/`：
