@@ -20,6 +20,8 @@ import logging
 import os
 import sqlite3
 import threading
+from collections.abc import Callable, Generator
+from contextlib import ExitStack, contextmanager
 from typing import Any, override
 
 from langgraph.checkpoint.sqlite import SqliteSaver
@@ -48,6 +50,19 @@ STATUS_RUNNING = "running"
 DEFAULT_APPROVAL = False  # 人工审批开关默认关闭
 DEFAULT_REASONING_EFFORT = "high"  # 思考强度默认值(与 DeepSeek 的默认一致)
 
+# ---------------------------------------------------------------- schema 版本与迁移
+# 为什么要有(而不是靠「先建表、缺列再 ALTER」):真实会话历史在用户 ~/.graphcode 里,
+# 换一列就可能破坏它。现在还是开发/测试数据,正是把「版本号 + 有序迁移」这套地基打好
+# 的时机 —— 等有正式用户再补,面对的是已经各自不同的库。
+# 以后加字段/表:把 SCHEMA_VERSION 加 1,在 MIGRATIONS 里加同名序号的函数(旧 → 新)。
+#
+# 为什么不做迁移前整库备份:真实用户的库能到 5GB 级别,复制一份动辄几 GB、几十秒,
+# 每次升级都留备份还会越攒越多。安全性靠「一步迁移一个事务 + 迁移幂等 + 只前向」
+# 来保证(只回滚失败的那一步);想额外保险的用户自己在升级前停下服务手动备份即可
+# (README「数据存在哪」里写了做法)。
+SCHEMA_VERSION = 1
+
+
 os.makedirs(os.path.dirname(DB_PATH) or ".", exist_ok=True)
 if os.path.dirname(DB_PATH) == DATA_DIR:
     try:
@@ -57,9 +72,8 @@ if os.path.dirname(DB_PATH) == DATA_DIR:
 
 
 def connect(row_factory=None) -> sqlite3.Connection:
-    """打开一个允许跨线程使用的连接,并启用 WAL 与忙等超时。"""
+    """只设置连接级选项。WAL 会改动库文件,必须等版本检查通过后再启用。"""
     conn = sqlite3.connect(DB_PATH, check_same_thread=False)
-    conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA busy_timeout=5000")
     if row_factory is not None:
         conn.row_factory = row_factory
@@ -139,93 +153,161 @@ class ReasoningFreeSqliteSaver(SqliteSaver):
         return super().put(config, strip_checkpoint(checkpoint), metadata, new_versions)
 
 
-# SqliteSaver 自己会锁连接,这里不再设 row_factory,避免影响它的内部取值方式
-_ckpt_conn = connect()
-checkpointer = ReasoningFreeSqliteSaver(_ckpt_conn)
-checkpointer.setup()  # 幂等:首次运行建 checkpoints/writes/blobs 表
+def _create_schema_v1(conn: sqlite3.Connection) -> None:
+    """冻结 v1 基线。逐条执行 DDL,避免 executescript 隐式提交迁移事务。"""
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS sessions (
+            session_id TEXT PRIMARY KEY,
+            title      TEXT NOT NULL DEFAULT '',
+            created_at REAL NOT NULL,
+            updated_at REAL NOT NULL,
+            status     TEXT NOT NULL DEFAULT 'idle',
+            approval_required INTEGER NOT NULL DEFAULT 0,
+            reasoning_effort TEXT NOT NULL DEFAULT 'high',
+            workspace  TEXT NOT NULL DEFAULT '',
+            provider   TEXT NOT NULL DEFAULT '',
+            code_mode  INTEGER NOT NULL DEFAULT 0
+        )
+        """
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_sessions_updated_at ON sessions (updated_at DESC)"
+    )
+    # 界面历史流水(见 storage/history.py):只追加的消息记录,压缩上下文不会删它。
+    # seq 是会话内自增序号(从 1 开始连续),前端按 seq 分页/增量拉取;key 用来去重
+    # (恢复运行时同一个节点可能被重放,消息会再次出现)。
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS messages (
+            session_id TEXT NOT NULL,
+            seq        INTEGER NOT NULL,
+            key        TEXT NOT NULL,
+            kind       TEXT NOT NULL,
+            payload    TEXT NOT NULL,
+            created_at REAL NOT NULL,
+            PRIMARY KEY (session_id, seq),
+            UNIQUE (session_id, key)
+        )
+        """
+    )
+    # 只登记工具真正写出的产物。目录里还可能有压缩历史和手工放入的文件,不能按文件名授权。
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS tool_artifacts (
+            session_id TEXT NOT NULL,
+            name TEXT NOT NULL,
+            digest TEXT NOT NULL,
+            PRIMARY KEY (session_id, name)
+        )
+        """
+    )
+    # 会话级模型用量累计(见 storage/usage.py):每次模型调用往上加,
+    # 给界面显示「本会话的缓存命中率」。单独一张表是因为 checkpoint 里的 AIMessage
+    # 带着 usage,但上下文压缩会把旧消息删掉,那些调用的用量就查不到了。
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS session_usage (
+            session_id       TEXT PRIMARY KEY,
+            calls            INTEGER NOT NULL DEFAULT 0,
+            input_tokens     INTEGER NOT NULL DEFAULT 0,
+            cache_hit_tokens INTEGER NOT NULL DEFAULT 0,
+            output_tokens    INTEGER NOT NULL DEFAULT 0,
+            updated_at       REAL NOT NULL
+        )
+        """
+    )
 
-_conn = connect(row_factory=sqlite3.Row)
-_conn.execute(
-    """
-    CREATE TABLE IF NOT EXISTS sessions (
-        session_id TEXT PRIMARY KEY,
-        title      TEXT NOT NULL DEFAULT '',
-        created_at REAL NOT NULL,
-        updated_at REAL NOT NULL,
-        status     TEXT NOT NULL DEFAULT 'idle',
-        approval_required INTEGER NOT NULL DEFAULT 0,
-        reasoning_effort TEXT NOT NULL DEFAULT 'high',
-        workspace  TEXT NOT NULL DEFAULT '',
-        provider   TEXT NOT NULL DEFAULT '',
-        code_mode  INTEGER NOT NULL DEFAULT 0
-    )
-    """
-)
-# 会话绑定的模型服务(provider)是后加的一列:老库里 sessions 表没有它,补上
-# (SQLite 没有 ADD COLUMN IF NOT EXISTS,先查 table_info 再决定加不加,幂等)。
-_session_columns = {
-    row[1] for row in _conn.execute("PRAGMA table_info(sessions)").fetchall()
-}
-if "provider" not in _session_columns:
-    _conn.execute("ALTER TABLE sessions ADD COLUMN provider TEXT NOT NULL DEFAULT ''")
-if "code_mode" not in _session_columns:
-    _conn.execute("ALTER TABLE sessions ADD COLUMN code_mode INTEGER NOT NULL DEFAULT 0")
-_conn.execute(
-    "CREATE INDEX IF NOT EXISTS idx_sessions_updated_at ON sessions (updated_at DESC)"
-)
-# 界面历史流水(见 storage/history.py):只追加的消息记录,压缩上下文不会删它。
-# seq 是会话内自增序号(从 1 开始连续),前端按 seq 分页/增量拉取;key 用来去重
-# (恢复运行时同一个节点可能被重放,消息会再次出现)。
-_conn.execute(
-    """
-    CREATE TABLE IF NOT EXISTS messages (
-        session_id TEXT NOT NULL,
-        seq        INTEGER NOT NULL,
-        key        TEXT NOT NULL,
-        kind       TEXT NOT NULL,
-        payload    TEXT NOT NULL,
-        created_at REAL NOT NULL,
-        PRIMARY KEY (session_id, seq),
-        UNIQUE (session_id, key)
-    )
-    """
-)
-# 只登记工具真正写出的产物。目录里还可能有压缩历史和手工放入的文件,不能按文件名授权。
-_conn.execute(
-    """
-    CREATE TABLE IF NOT EXISTS tool_artifacts (
-        session_id TEXT NOT NULL,
-        name TEXT NOT NULL,
-        digest TEXT NOT NULL,
-        PRIMARY KEY (session_id, name)
-    )
-    """
-)
-# 会话级模型用量累计(见 storage/usage.py):每次模型调用往上加,
-# 给界面显示「本会话的缓存命中率」。单独一张表是因为 checkpoint 里的 AIMessage
-# 带着 usage,但上下文压缩会把旧消息删掉,那些调用的用量就查不到了。
-_conn.execute(
-    """
-    CREATE TABLE IF NOT EXISTS session_usage (
-        session_id       TEXT PRIMARY KEY,
-        calls            INTEGER NOT NULL DEFAULT 0,
-        input_tokens     INTEGER NOT NULL DEFAULT 0,
-        cache_hit_tokens INTEGER NOT NULL DEFAULT 0,
-        output_tokens    INTEGER NOT NULL DEFAULT 0,
-        updated_at       REAL NOT NULL
-    )
-    """
-)
-# 进程启动时不存在任何运行中的 worker;上次异常退出遗留的 running 标记改为 stopped,
-# 由 checkpoint 的挂起任务状态决定是否真正可恢复。
-_conn.execute(
-    "UPDATE sessions SET status = ? WHERE status = ?",
-    (STATUS_STOPPED, STATUS_RUNNING),
-)
-_conn.commit()
+
+def _migrate_to_1(conn: sqlite3.Connection) -> None:
+    """旧库可能缺整张表,也可能只缺 sessions 的两列,都在同一事务内补齐。"""
+    _create_schema_v1(conn)
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(sessions)").fetchall()}
+    if "provider" not in columns:
+        conn.execute("ALTER TABLE sessions ADD COLUMN provider TEXT NOT NULL DEFAULT ''")
+    if "code_mode" not in columns:
+        conn.execute("ALTER TABLE sessions ADD COLUMN code_mode INTEGER NOT NULL DEFAULT 0")
+
+
+# 序号 → 迁移函数(每个把库从 n-1 带到 n)。迁移必须幂等、可重入(崩了重跑不产生坏数据)。
+MIGRATIONS: dict[int, Callable[[sqlite3.Connection], None]] = {1: _migrate_to_1}
+
+_TABLES = ("sessions", "messages", "tool_artifacts", "session_usage")
+
+
+def _tables(conn: sqlite3.Connection) -> set[str]:
+    rows = conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+    return {row[0] for row in rows}
+
+
+@contextmanager
+def _migration_transaction(conn: sqlite3.Connection) -> Generator[None]:
+    """先获得写锁再读版本。调用方的事务既不能替它提交,也不能替它回滚。"""
+    if conn.in_transaction:
+        raise RuntimeError("数据库迁移需要独立事务,请先结束当前事务")
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        yield
+        # 延迟约束可能直到提交才报错,此时仍需要回滚。
+        conn.execute("COMMIT")
+    except BaseException:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+
+
+def migrate_database(conn: sqlite3.Connection) -> None:
+    """每步独立提交。进程间可能交替升级,下一步拿到锁后必须重新判断版本。"""
+    while True:
+        with _migration_transaction(conn):
+            version = int(conn.execute("PRAGMA user_version").fetchone()[0])
+            if version > SCHEMA_VERSION:
+                raise RuntimeError(
+                    f"数据库 schema 是 v{version},本版本只支持到 v{SCHEMA_VERSION};请升级 graphcode 后再打开"
+                )
+            if version == SCHEMA_VERSION:
+                return
+
+            step = version + 1
+            if version == 0 and not set(_TABLES).intersection(_tables(conn)):
+                # 新库直接建 v1,将来更高版本也走相同的增量迁移,避免维护两份最新结构。
+                _create_schema_v1(conn)
+            else:
+                migration = MIGRATIONS.get(step)
+                if migration is None:
+                    raise RuntimeError(f"缺少 v{step} 的数据库迁移")
+                migration(conn)
+            conn.execute(f"PRAGMA user_version = {step}")
+        logger.info("数据库迁移完成: v%d → v%d", version, step)
+        if step == SCHEMA_VERSION:
+            return
+
+
+def _open_database() -> tuple[sqlite3.Connection, ReasoningFreeSqliteSaver]:
+    """只有业务库迁移成功后才允许修改日志模式、初始化 LangGraph 和恢复会话状态。"""
+    with ExitStack() as cleanup:
+        conn = connect(row_factory=sqlite3.Row)
+        cleanup.callback(conn.close)
+        migrate_database(conn)
+        conn.execute("PRAGMA journal_mode=WAL")
+
+        # SqliteSaver 自己锁连接并建表,不能把它的 executescript 混进业务迁移。
+        ckpt_conn = connect()
+        cleanup.callback(ckpt_conn.close)
+        saver = ReasoningFreeSqliteSaver(ckpt_conn)
+        saver.setup()
+        with conn:
+            conn.execute(
+                "UPDATE sessions SET status = ? WHERE status = ?",
+                (STATUS_STOPPED, STATUS_RUNNING),
+            )
+        # 两个长连接由模块持有,只有初始化中途失败才在这里释放。
+        cleanup.pop_all()
+        return conn, saver
 
 
 _lock = threading.Lock()
+_conn, checkpointer = _open_database()
 
 
 def register_artifact(session_id: str, name: str, digest: str) -> None:
@@ -327,7 +409,7 @@ def reclaim_space(threshold_mb: float = 32.0) -> int:
 
 
 def startup_housekeeping() -> None:
-    """启动时清理各会话多余的 checkpoint,并把空出来的空间还给文件系统。"""
+    """迁移与初始化已成功。清理失败只影响磁盘占用,允许继续启动。"""
     try:
         auto_vacuum_if_new()
         prune_checkpoints()
