@@ -179,6 +179,117 @@
   background: transparent;
 }
 
+/* read / grep / write / edit 的代码视图(components/ToolOutput.tsx) */
+.code-panel {
+  background: var(--bg);
+  border-top: 1px solid var(--border);
+}
+
+.code-panel-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 3px 5px 3px 12px;
+  border-bottom: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.code-panel-path,
+.code-file {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+
+.code-panel-path {
+  color: var(--text);
+}
+
+.code-panel-meta {
+  margin-left: auto;
+  flex: 0 0 auto;
+  font-variant-numeric: tabular-nums;
+}
+
+.tool-card .code-view {
+  max-height: 420px;
+  padding: 6px 0;
+  tab-size: 4;
+}
+
+.tool-card .code-view code.hljs {
+  display: block;
+  width: max-content;
+  min-width: 100%;
+  font-family: inherit;
+  /* github.css 给 code.hljs 设了 overflow-x: auto,会让它变成滚动容器,行号就钉不住了 */
+  overflow: visible;
+}
+
+.code-line {
+  display: block;
+  padding-right: 14px;
+}
+
+/* 行号栏横向滚动时钉在左边;伪元素内容不会被选中复制 */
+.code-line::before {
+  content: attr(data-gutter);
+  position: sticky;
+  left: 0;
+  display: inline-block;
+  min-width: var(--gutter);
+  margin-right: 12px;
+  padding: 0 8px 0 12px;
+  border-right: 1px solid var(--border);
+  background: var(--bg);
+  color: #8c959f;
+  text-align: right;
+  user-select: none;
+}
+
+.code-line.add,
+.code-line.add::before {
+  background: #dafbe1;
+}
+
+.code-line.del,
+.code-line.del::before {
+  background: #ffebe9;
+}
+
+.code-group + .code-group {
+  border-top: 1px solid var(--border);
+}
+
+.code-file {
+  padding: 4px 12px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+/* grep 一次可能命中很多文件:整块限高滚动,单个文件里不再另起滚动条 */
+.code-panel:has(.code-group) {
+  max-height: 420px;
+  overflow-y: auto;
+}
+
+.code-group .code-view {
+  max-height: none;
+}
+
+.code-note {
+  padding: 5px 12px;
+  border-top: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 12px;
+}
+
 /* 停止/恢复提示 */
 .resume-hint {
   flex-wrap: wrap;

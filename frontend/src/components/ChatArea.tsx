@@ -1,23 +1,27 @@
 /** 消息区:精简模式(只显示问与答,中间过程折叠)/ 详细模式(全部展开)+ 恢复提示 + 错误横幅。 */
 
+import { common } from "lowlight";
 import { memo, useMemo, useRef, useState } from "react";
 import rehypeHighlight from "rehype-highlight";
 import remarkGfm from "remark-gfm";
-import ReactMarkdown from "react-markdown";
+import ReactMarkdown, { type Options } from "react-markdown";
 import { FALLBACK_TOOL_ICON, TOOL_ICONS } from "../constants";
 import type {
   BudgetLimit,
   QueuedInput,
   ScriptCall,
+  Part,
   TaskProgress,
   TextPart,
   ToolPart,
   Turn,
 } from "../types";
+import { EXTRA_LANGUAGES } from "../utils/highlight";
 import { splitCommand } from "../utils/slashCommands";
 import { MarkdownPre, SourceCode } from "./CodeBlock";
 import { CopyButton } from "./CopyButton";
 import { ImageGallery, LightboxProvider, UserImage } from "./ImageLightbox";
+import { ToolDetails } from "./ToolOutput";
 import {
   type Exchange,
   groupExchanges,
@@ -77,6 +81,12 @@ function Transcript(props: Props) {
     exchangesRef.current = next;
     return next;
   }, [props.compact, turns, live]);
+  // 详细模式和精简模式用同一套判定:只有每次提问的最终回复带复制按钮,
+  // 过程中穿插的说明、还没结束的这一轮都不带
+  const answers = useMemo(
+    () => new Set<Part | null>(props.compact ? [] : groupExchanges(turns, live).map((e) => e.answerPart)),
+    [props.compact, turns, live],
+  );
   return (
     <main className="chat" ref={props.chatRef} onScroll={props.onScroll}>
       {props.hasMore && (
@@ -108,6 +118,7 @@ function Transcript(props: Props) {
               key={turn.seq ?? i}
               turn={turn}
               liveTurn={streaming && i === turns.length - 1}
+              answer={turn.parts.find((part) => answers.has(part))}
               skillNames={props.skillNames}
             />
           ))}
@@ -218,7 +229,7 @@ const ExchangeView = memo(function ExchangeView({
           <div className="assistant-parts">
             {answer !== null && (
               <div className="assistant-text">
-                <Markdown text={answer} />
+                <Markdown text={answer} copyable />
               </div>
             )}
             <ImageGallery images={exchange.images} skipped={exchange.skipped} />
@@ -350,6 +361,7 @@ function PreviewTool({ part }: { part: ToolPart }) {
 const TurnView = memo(function TurnView(props: {
   turn: Turn;
   liveTurn: boolean;
+  answer?: Part;
   skillNames: Set<string>;
 }) {
   const { turn, liveTurn } = props;
@@ -364,7 +376,7 @@ const TurnView = memo(function TurnView(props: {
           ))}
         </div>
       ) : (
-        <AssistantTurn turn={turn} liveTurn={liveTurn} />
+        <AssistantTurn turn={turn} liveTurn={liveTurn} answer={props.answer} />
       )}
     </div>
   );
@@ -391,7 +403,7 @@ const UserTurn = memo(function UserTurn({
   return (
     <>
       {source !== "" && (
-        <CopyButton className="msg-copy" text={source} title="复制这条提问" />
+        <CopyButton className="msg-copy" text={source} title="复制这条提问" iconOnly />
       )}
       <div className="user-bubble">
         {turn.parts.map((part, j) => {
@@ -425,6 +437,8 @@ const UserTurn = memo(function UserTurn({
 const AssistantTurn = memo(function AssistantTurn(props: {
   turn: Turn;
   liveTurn: boolean;
+  /** 这个回合里是最终回复的那段正文(带复制按钮) */
+  answer?: Part;
   /** 精简模式的过程块里不重复显示图片,它们在框外 */
   hideImages?: boolean;
 }) {
@@ -440,7 +454,7 @@ const AssistantTurn = memo(function AssistantTurn(props: {
         if (part.kind === "text") {
           return part.text ? (
             <div key={j} className={`assistant-text ${live ? "streaming" : ""}`}>
-              <Markdown text={part.text} live={live} />
+              <Markdown text={part.text} copyable={part === props.answer} />
             </div>
           ) : null;
         }
@@ -460,14 +474,17 @@ const AssistantTurn = memo(function AssistantTurn(props: {
 // 插件数组与组件映射提到模块级:每次 render 新建对象会让 ReactMarkdown 认为配置变了,
 // 等价于每次都为整段文本重新构造解析器
 const REMARK_PLUGINS = [remarkGfm];
-const REHYPE_PLUGINS = [rehypeHighlight];
+// 传 languages 会整个替换默认语言表,所以要把 common 一起带上
+const REHYPE_PLUGINS: Options["rehypePlugins"] = [
+  [rehypeHighlight, { languages: { ...common, ...EXTRA_LANGUAGES } }],
+];
 // 围栏代码块换成带语言标签与复制按钮的外壳(见 CodeBlock.tsx)
 const MD_COMPONENTS = { pre: MarkdownPre };
 
 /** 助手回复的 Markdown 渲染(GFM + 代码高亮,主题是 highlight.js 的 github.css)。
- *  底部给「复制这段回复」:复制的是 Markdown 原文(不是渲染后的纯文本),
- *  粘回编辑器还能保住代码块与列表;运行中不给,免得复制到半截答案。 */
-const Markdown = memo(function Markdown({ text, live }: { text: string; live?: boolean }) {
+ *  copyable 时底部给「复制这段回复」:复制的是 Markdown 原文(不是渲染后的纯文本),
+ *  粘回编辑器还能保住代码块与列表。 */
+const Markdown = memo(function Markdown({ text, copyable }: { text: string; copyable?: boolean }) {
   const source = text.trim();
   return (
     <div className="markdown-block">
@@ -480,7 +497,7 @@ const Markdown = memo(function Markdown({ text, live }: { text: string; live?: b
           {text}
         </ReactMarkdown>
       </div>
-      {!live && source !== "" && (
+      {copyable && source !== "" && (
         <div className="msg-actions">
           <CopyButton className="msg-copy" text={source} title="复制这段回复(Markdown 原文)" />
         </div>
@@ -599,12 +616,7 @@ function ToolCard({ part }: { part: ToolPart }) {
         </span>
       </div>
       {part.name === "code_mode" && <ScriptDetails part={part} />}
-      {part.result !== undefined && (
-        <details>
-          <summary className="disclosure-summary">输出</summary>
-          <pre>{part.result}</pre>
-        </details>
-      )}
+      <ToolDetails part={part} />
     </div>
   );
 }

@@ -23,6 +23,8 @@ export type Exchange = {
   process: Turn[];
   /** 最终答案正文;运行中或没有产出时为 null */
   answer: string | null;
+  /** 最终答案在 turns 里的那个 part(详细模式用它决定哪段正文带复制按钮) */
+  answerPart: TextPart | null;
   /** 本轮产生的图片:放在折叠块外面,看结果不用先展开过程 */
   images: TranscriptImage[];
   skipped: number;
@@ -129,6 +131,7 @@ function buildExchange(
     user,
     process,
     answer,
+    answerPart: answerSlot ? (answerSlot.part as TextPart) : null,
     images: [...images.values()],
     skipped,
     steps: tools.length,

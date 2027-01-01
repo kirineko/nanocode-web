@@ -331,18 +331,24 @@
 .msg-actions {
   display: flex;
   justify-content: flex-start;
-  padding-left: 2px;
+  margin-top: 6px;
+}
+
+/* 抵掉按钮左侧的内边距和边框,让图标和正文左缘对齐 */
+.msg-actions .msg-copy {
+  margin-left: -9px;
 }
 
 /* 复制消息的按钮:位置常占(不挤动消息),平时隐形,鼠标移进这条消息或键盘聚焦
-   才显形;点完显示「已复制」时也显形。触屏没有 hover,一直显示 */
+   才显形;点完显示「已复制」时也显形。最新一条回复的按钮常显(最常复制的就是它,
+   藏起来没人知道有)。触屏没有 hover,一直显示 */
 .msg-copy {
   opacity: 0;
-  transition: opacity 0.12s ease;
 }
 
 .turn.user:hover .msg-copy,
 .assistant-text:hover .msg-copy,
+.turn.assistant:not(:has(~ .turn.assistant)) .msg-copy,
 .msg-copy:focus-visible,
 .msg-copy.copied {
   opacity: 1;

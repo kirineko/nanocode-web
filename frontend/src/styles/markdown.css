@@ -97,11 +97,16 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 2px 6px 2px 12px;
+  padding: 3px 5px 3px 12px;
   border-bottom: 1px solid var(--border);
   font-size: 12px;
   line-height: 1.8;
   color: var(--muted);
+}
+
+/* 工具条本身是浅灰底,按钮悬停得用白底才看得出来 */
+.markdown .code-block-head .copy-btn:hover {
+  background: var(--bg);
 }
 
 .markdown .code-block-lang {

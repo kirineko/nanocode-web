@@ -14,6 +14,7 @@
 
 import { FALLBACK_TOOL_ICON, TOOL_ICONS } from "../constants";
 import type { ApprovalRequest } from "../types";
+import { highlight, languageForPath } from "../utils/highlight";
 
 /** 每个工具真正需要的参数(与 graphcode/agent/tools 里的函数签名一致) */
 const REQUIRED_ARGS: Record<string, string[]> = {
@@ -64,12 +65,17 @@ function missingArgs(name: string, args: Record<string, unknown>): string[] {
 }
 
 /** 一段待展示的参数值:空值也要说清楚是「空」,不能只留一片空白让人以为渲染坏了 */
-function Value(props: { value: string; className?: string; prefix?: string }) {
-  const { value, className, prefix = "" } = props;
+function Value(props: { value: string; className?: string; prefix?: string; language?: string }) {
+  const { value, className, prefix = "", language = "" } = props;
   return (
     <pre className={className}>
       {prefix}
-      {value ? preview(value) : "（空）"}
+      {value ? (
+        // highlight() 的输出已经转义过源码里的 HTML
+        <code className="hljs" dangerouslySetInnerHTML={{ __html: highlight(preview(value), language) }} />
+      ) : (
+        "（空）"
+      )}
     </pre>
   );
 }
@@ -90,6 +96,7 @@ export function ApprovalModal({
   const args = request.args ?? {};
   const icon = TOOL_ICONS[request.name] ?? FALLBACK_TOOL_ICON;
   const path = argText(args, "path");
+  const language = languageForPath(path);
   const missing = missingArgs(request.name, args);
   const given = Object.keys(args);
   const outside = request.rule === "path";
@@ -152,24 +159,24 @@ export function ApprovalModal({
 
           {request.name === "bash" ? (
             <>
-              <Value className="approval-cmd" value={argText(args, "cmd")} />
+              <Value className="approval-cmd" value={argText(args, "cmd")} language="bash" />
               {argText(args, "result_code").trim() && (
                 <>
                   <div className="approval-note">命令输出将保存到本会话，交给 Monty 脚本分析</div>
-                  <Value className="approval-content" value={argText(args, "result_code")} />
+                  <Value className="approval-content" value={argText(args, "result_code")} language="python" />
                 </>
               )}
             </>
           ) : request.name === "write" ? (
             <>
               <div className="approval-path">{path || "（未指定路径）"}</div>
-              <Value className="approval-content" value={argText(args, "content")} />
+              <Value className="approval-content" value={argText(args, "content")} language={language} />
             </>
           ) : request.name === "edit" ? (
             <>
               <div className="approval-path">{path || "（未指定路径）"}</div>
-              <Value className="approval-old" value={argText(args, "old_text")} prefix="- " />
-              <Value className="approval-new" value={argText(args, "new_text")} prefix="+ " />
+              <Value className="approval-old" value={argText(args, "old_text")} prefix="- " language={language} />
+              <Value className="approval-new" value={argText(args, "new_text")} prefix="+ " language={language} />
               {args.replace_all === true && (
                 <div className="approval-note">替换所有匹配项</div>
               )}

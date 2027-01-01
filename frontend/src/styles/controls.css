@@ -151,23 +151,40 @@
 
 
 /* 复制按钮(消息、代码块、摘要面板共用,见 components/CopyButton.tsx):
-   平时是个低调的文字按钮,点完 1.4 秒显示「已复制」。
+   图标 + 文字的幽灵按钮,悬停才出现底色和边框,点完 1.4 秒换成对勾和「已复制」。
    各处再叠自己的类名调字号/间距/显隐(.msg-copy、.summary-action)。 */
 .copy-btn {
-  border: none;
-  border-radius: 5px;
-  padding: 2px 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  flex: 0 0 auto;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  padding: 3px 8px;
   background: transparent;
   color: var(--muted);
+  font: inherit;
   font-size: 12px;
-  line-height: 1.4;
+  line-height: 18px;
   cursor: pointer;
   white-space: nowrap;
+  transition:
+    opacity 0.12s ease,
+    background-color 0.12s ease,
+    border-color 0.12s ease;
 }
 
 .copy-btn:hover {
   background: var(--panel);
+  border-color: var(--border);
   color: var(--text);
+}
+
+.copy-btn.icon-only {
+  width: 28px;
+  height: 28px;
+  padding: 0;
 }
 
 .copy-btn.copied {

@@ -82,6 +82,15 @@
   border: 1px solid var(--border);
 }
 
+/* 高亮只要颜色:github.css 给 code.hljs 的内边距、白底沿用外层 pre 的 */
+.approval-body pre code.hljs {
+  /* 主题里是 block,会把 - / + 前缀挤成单独一行 */
+  display: inline;
+  padding: 0;
+  background: transparent;
+  font: inherit;
+}
+
 .approval-path {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 12.5px;

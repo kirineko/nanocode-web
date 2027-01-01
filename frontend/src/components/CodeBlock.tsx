@@ -1,13 +1,12 @@
 /** 代码块:给 Markdown 围栏代码块套一层外壳(语言标签 + 复制按钮),
- *  以及把工具卡里的脚本源码交给 highlight.js 上色。
+ *  以及把纯文本源码交给 highlight.js 上色。
  *
  *  高亮用的是 highlight.js(成熟库,主题 github.css)。Markdown 里的代码块由
- *  rehype-highlight 在生成 hast 时切好 span,这里只负责外壳与复制;
- *  工具卡里的脚本源码是纯文本,直接调 highlight.js 的 common 包(体积比全量语言包小一半以上)。
+ *  rehype-highlight 在生成 hast 时切好 span,这里只负责外壳与复制。
  */
 
 import { Children, isValidElement, type ReactElement, type ReactNode, useMemo } from "react";
-import hljs from "highlight.js/lib/common";
+import { highlight } from "../utils/highlight";
 import { CopyButton } from "./CopyButton";
 
 /** 从 React 子树里把文本拼回来:高亮只是把源码切成 span,拼回来就是原始代码(用来复制) */
@@ -42,8 +41,7 @@ export function MarkdownPre({ children }: { children?: ReactNode }) {
   );
 }
 
-/** 工具卡里的脚本源码(code_mode 的脚本是 Python):用 highlight.js 上色,
- *  没装的语言或 highlight 自己出错时退回原文,不让它把整张卡片搞崩。 */
+/** 纯文本源码(code_mode 脚本)用 highlight.js 上色 */
 export function SourceCode({ code, language }: { code: string; language: string }) {
   const html = useMemo(() => highlight(code, language), [code, language]);
   return (
@@ -55,19 +53,4 @@ export function SourceCode({ code, language }: { code: string; language: string 
       />
     </pre>
   );
-}
-
-function highlight(code: string, language: string): string {
-  try {
-    return hljs.highlight(code, { language, ignoreIllegals: true }).value;
-  } catch {
-    return escapeHtml(code);
-  }
-}
-
-function escapeHtml(text: string): string {
-  return text
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;");
 }
