@@ -7,8 +7,9 @@
 import uuid
 from typing import Any, cast
 
-from langchain.messages import AIMessage, AIMessageChunk, HumanMessage, SystemMessage
+from langchain.messages import AIMessage, HumanMessage, SystemMessage
 from langchain.tools import tool
+from langchain_core.messages import message_chunk_to_message
 from langchain_core.runnables import RunnableConfig
 from langgraph.graph import END, START, MessagesState, StateGraph
 from langgraph.prebuilt import ToolNode
@@ -17,7 +18,6 @@ from graphcode import config
 from graphcode.common.runtime import (
     current_session_id,
     is_cancelled,
-    reset_loaded_tool_groups,
     set_loaded_tool_groups,
 )
 from graphcode.common.text import message_text, truncate_output
@@ -57,20 +57,18 @@ def research_model():
     return chat_model(timeout=RESEARCH_TIMEOUT).bind_tools(research_tools())
 
 
-def research_llm_call(state: MessagesState, config: RunnableConfig | None = None):
+class ResearchState(MessagesState):
+    # LangGraph 只保留已声明的字段。沿用基础 MessagesState 会让计数每轮都从零开始。
+    llm_calls: int
+
+
+def research_llm_call(state: ResearchState):
     """消费子代理自己的流,只将最终结果写回子图状态(不共享主图消息)。"""
     from graphcode.agent.llm import record_usage
 
     if is_cancelled():
         return {"messages": [AIMessage(content=CANCELLED_TOOL_RESULT)]}
     calls = int(state.get("llm_calls", 0)) + 1
-    if calls > RESEARCH_MAX_LLM_CALLS:
-        return {
-            "messages": [
-                AIMessage(content="研究达到步数上限。请基于已获得证据给出结论,不要继续搜索。")
-            ],
-            "llm_calls": calls,
-        }
     messages = [SystemMessage(content=RESEARCH_PROMPT), *state["messages"]]
     full: Any = None
     from graphcode.agent.retry import stream_with_retry
@@ -80,31 +78,22 @@ def research_llm_call(state: MessagesState, config: RunnableConfig | None = None
         for chunk in stream:
             full = chunk if full is None else full + chunk
             if is_cancelled():
-                break
+                return {"messages": [AIMessage(content=CANCELLED_TOOL_RESULT)]}
     finally:
         close = getattr(stream, "close", None)
         if close:
             close()
     if full is None:
         return {"messages": [AIMessage(content="error: research model returned no content")]}
-    acc = cast(AIMessageChunk, full)
-    response = AIMessage(
-        content=acc.content,
-        tool_calls=acc.tool_calls,
-        invalid_tool_calls=acc.invalid_tool_calls,
-        id=acc.id,
-        additional_kwargs=acc.additional_kwargs,
-        response_metadata=acc.response_metadata,
-        usage_metadata=acc.usage_metadata,
-    )
+    response = cast(AIMessage, message_chunk_to_message(full))
     # 子代理的模型调用也消耗本会话额度,计入缓存灯;但消息不进主会话流水。
     record_usage(
-        {"configurable": {"thread_id": current_session_id()}}, acc.usage_metadata
+        {"configurable": {"thread_id": current_session_id()}}, response.usage_metadata
     )
     return {"messages": [response], "llm_calls": calls}
 
 
-def research_route(state: MessagesState) -> str:
+def research_route(state: ResearchState) -> str:
     last = state["messages"][-1]
     if isinstance(last, AIMessage) and last.tool_calls:
         if int(state.get("llm_calls", 0)) >= RESEARCH_MAX_LLM_CALLS:
@@ -115,7 +104,7 @@ def research_route(state: MessagesState) -> str:
 
 def build_research_graph():
     # 与主图一致:ty 对 typing.TypedDict 的运行时 TypedDictLike bound 有误报。
-    builder = StateGraph(MessagesState)  # ty: ignore[invalid-argument-type]
+    builder = StateGraph(ResearchState)  # ty: ignore[invalid-argument-type]
     builder.add_node("model", research_llm_call)
     builder.add_node("tools", ToolNode(research_tools()))
     builder.add_edge(START, "model")
@@ -142,8 +131,6 @@ def research_task(task: str) -> str:
         return "error: research task cannot be empty"
     # 研究子图显式需要只读联网组;它自己的白名单仍会去掉所有写/后台工具。
     groups = ("research", "web") if config.search_enabled() else ("research",)
-    loaded_token = set_loaded_tool_groups(groups)
-    graph = build_research_graph()
     # 子图独立 id:防止将来加持久化时误用主会话 thread_id,造成历史串线。
     session_id = current_session_id()
     sub_config: RunnableConfig = {
@@ -151,18 +138,20 @@ def research_task(task: str) -> str:
         "recursion_limit": RESEARCH_MAX_LLM_CALLS * 2 + 4,
     }
     try:
-        result = graph.invoke({"messages": [HumanMessage(content=task)]}, config=sub_config)
+        # 建图也会读取工具组,即使白名单构造失败也要恢复主图的上下文。
+        with set_loaded_tool_groups(groups):
+            result = build_research_graph().invoke(
+                {"messages": [HumanMessage(content=task)], "llm_calls": 0}, config=sub_config
+            )
+        if is_cancelled():
+            return CANCELLED_TOOL_RESULT
         last = result["messages"][-1]
         if isinstance(last, AIMessage) and last.tool_calls:
-            return "error: research ended with an unfinished tool call; please narrow the task"
+            return f"error: research reached {RESEARCH_MAX_LLM_CALLS} model calls; please narrow the task"
         report = message_text(last.content).strip()
         if not report:
             return "error: research returned no report"
         # 子代理偶尔仍然写长报告:沿用主 Agent 的 artifacts 机制,避免一次反向灌爆主上下文。
-        if len(report) > RESEARCH_MAX_OUTPUT:
-            return truncate_output(report, "research_report")
-        return report
+        return truncate_output(report, "research_report", limit=RESEARCH_MAX_OUTPUT)
     except Exception as err:
         return f"error: research_task failed: {type(err).__name__}: {err}"
-    finally:
-        reset_loaded_tool_groups(loaded_token)

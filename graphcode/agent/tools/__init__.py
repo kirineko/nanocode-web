@@ -59,16 +59,7 @@ def active_tools() -> list:
     可选组默认不放进 schema;显式 /skill 或正文命中任务意图时才加载,已加载组在
     本轮保持稳定,避免每轮增删工具让前缀缓存反复冷掉。工具全集仍用于执行老调用。
     """
-    selected = {tool.name: tool for tool in active_tools_base()}
-    for group in (*loaded_tool_groups(), *active_skill_tools()):
-        for tool in enabled_group_tools(group):
-            selected.setdefault(tool.name, tool)
-    return [tool for tool in tools if tool.name in selected]
-
-
-def active_tools_base() -> list:
-    """只含基础工具;可选组由调用方按任务显式加载。"""
-    return list(CORE_TOOLS)
+    return tools_for_groups((*loaded_tool_groups(), *active_skill_tools()))
 
 
 def enabled_group_tools(group: str) -> list:
@@ -80,8 +71,7 @@ def enabled_group_tools(group: str) -> list:
 
 def tools_for_groups(groups: tuple[str, ...] | list[str]) -> list:
     """供图状态记录的工具组生成稳定 schema;压缩与主请求共用同一函数。"""
-    selected = {tool.name: tool for tool in CORE_TOOLS}
-    for group in groups:
-        for tool in enabled_group_tools(group):
-            selected.setdefault(tool.name, tool)
+    selected = {tool.name for tool in CORE_TOOLS}
+    for group in dict.fromkeys(groups):
+        selected.update(tool.name for tool in enabled_group_tools(group))
     return [tool for tool in tools if tool.name in selected]

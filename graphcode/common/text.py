@@ -7,6 +7,7 @@ from typing import Any
 
 from langchain.messages import AIMessage, AnyMessage
 
+from graphcode.common.runtime import current_session_id
 from graphcode.settings import IGNORE_DIRS, MAX_OUTPUT
 
 # 实测 deepseek-flash 的分词比(每 1k 字符的 token 数):中文 523、英文 156、代码 253、
@@ -14,8 +15,6 @@ from graphcode.settings import IGNORE_DIRS, MAX_OUTPUT
 _CJK_RE = re.compile(r"[\u2e80-\u9fff\uf900-\ufaff\uff00-\uffef]")
 _DIGIT_RE = re.compile(r"[0-9]")
 IMAGE_TOKEN_ESTIMATE = 1100  # 一张图片的粗略 token 估计(真实值由 API 的 usage 给出)
-
-
 
 
 def middle_truncate(text: str, limit: int) -> str:
@@ -27,26 +26,27 @@ def middle_truncate(text: str, limit: int) -> str:
     return f"{head}\n... [truncated {len(text) - limit} chars] ...\n{tail}"
 
 
-def truncate_output(text: str, label: str = "output") -> str:
-    """工具输出超过 MAX_OUTPUT 时:完整内容落盘,只返回头尾预览 + 文件路径。
+def truncate_output(text: str, label: str = "output", *, limit: int = MAX_OUTPUT) -> str:
+    """工具输出超过 limit 时:完整内容落盘,只返回头尾预览 + 文件路径。
 
     中段截断是**永久丢弃**的:模型想看被省略的那段只能重跑命令(有副作用的命令甚至不能重跑)。
     落盘后模型可以用 `read(path, offset, limit)` 或 `grep` 把整份输出翻出来,完整内容也不占
     上下文。
     落盘失败(磁盘满/权限)时退回原来的中段截断,不让工具因此报错。
     """
-    if len(text) <= MAX_OUTPUT:
+    if limit <= 0:
+        raise ValueError("预览长度必须为正数")
+    if len(text) <= limit:
         return text
     try:
         from graphcode.common import artifacts
-        from graphcode.jobs import current_session
 
-        path = artifacts.save(text, label, current_session())
+        path = artifacts.save(text, label, current_session_id())
     except Exception:
-        return middle_truncate(text, MAX_OUTPUT)
-    head_len = MAX_OUTPUT // 2
-    tail_len = MAX_OUTPUT - head_len
-    omitted = len(text) - MAX_OUTPUT
+        return middle_truncate(text, limit)
+    head_len = limit // 2
+    tail_len = limit - head_len
+    omitted = len(text) - limit
     return (
         f"{text[:head_len]}\n"
         f"... [output truncated: {len(text)} chars total, {omitted} chars omitted; "
