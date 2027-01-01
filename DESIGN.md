@@ -275,6 +275,38 @@ LangGraph 的节点跑在工作线程里、ContextVar 是按值拷贝的,盒子�
 `streaming` 了,而这条只拿到 202 的请求又直接 return,`streaming` 永远停在 true,
 输入框一直显示「运行中」、发不出新消息。所以 202 分支只登记占位,状态交给原来那条流收尾。
 
+### 阶段预算暂停与无损续跑
+
+`settings.MAX_LLM_CALLS=200` 是**每段模型调用预算**,不是工具次数,也不是 LangGraph 的
+`recursion_limit`。`state.llm_calls` 在收到新的 `HumanMessage` 时重置;摘要调用不计入。
+`recursion_limit` 仍按预算推导,只做路由死循环保险,不承担正常收尾。
+
+达到阶段预算时,`should_continue` 在下一批工具**执行前**把流程交给 `limit_node`。
+`limit_node` 用 `interrupt({"reason":"budget_limit",...})` 保存现场,而不是先给未执行工具
+伪造「跳过」结果再 `END`:checkpoint 里的 `AIMessage(tool_calls)` 和已完成的
+`ToolMessage` 保持原样,等待执行的那一批工具仍悬而未决。这样恢复后才能无损地执行它。
+
+恢复协议复用 `/api/resume`,请求体 `ResumeRequest{action}` 只接受 `continue|stop`:
+
+- `continue`:把 `llm_calls` 归零后用 `Command(update=..., goto="tool_node")` 继续,
+  重新执行挂起的工具调用;已完成的工具不重复。
+- `stop`:只为未执行工具补一条取消结果并结束,历史里的每个 `tool_call` 仍有配对
+  `ToolMessage`,不会留下会让模型 API 报 400 的悬空调用。
+- `/api/approve` 仍只走 `approve|reject`;审批挂起时 `/api/resume` 明确拒绝,不能被
+  预算恢复绕过。普通停止恢复 `continue` 的语义也保持不变。
+
+为什么预算暂停优先于排队消息:如果收尾时立刻 `enqueue_queued` 自动续跑,用户还没决定
+续期/停止就会被下一轮接走,提示看不到且等待消息无法撤销。worker 在 `budget_limit`
+挂起时跳过自动交接,等待队列留在 `Session.queued`;新消息发送仍可按既有确认流程开启新任务。
+会话详情/轮询返回 `pending_budget_limit`(调用数与预算),刷新或切会话后前端仍显示
+「✅ 本段 N 次模型调用已完成」以及「▶ 继续下一段 / 停止任务」。CLI 也在同一挂起处
+询问 `[y/N]`,不再只处理人工审批中断。
+
+回归(临时 SQLite + 假模型/假工具,临时预算=2):继续后第二个工具只执行一次且计数归零;
+停止后未执行工具补取消结果、不执行;清空进程内 Session 后可从 SQLite checkpoint 恢复;
+审批挂起时 `/api/resume` 被拒;预算暂停时排队消息仍在队列;预算暂停后发送新消息可正常
+开启新任务。长任务模式(多段自动续跑及总段数上限)尚未加入,当前保持人工确认。
+
 ## 人工审计(工具审批)
 
 `bash` / `write` / `edit` / `delete` 会改动文件或执行任意命令,可以要求**先由用户批准才能执行**;只读工具
@@ -948,7 +980,7 @@ DeepSeek 的缓存按前缀匹配(见「DeepSeek 前缀缓存」),这样连打�
   就没了,之前压掉的细节彻底失联;
 - 送进摘要的单条消息按 `SUMMARY_MSG_MAX_CHARS=8000`(保留头尾)截断,总量按 `SUMMARY_INPUT_MAX_CHARS=240K` 截断,避免摘要请求本身就超窗口;
 - 摘要调用自己消费流式 chunk 并轮询停止信号,压缩途中点停止同样能立刻中断;
-- 步数预算改用 `state.llm_calls` 计数(`should_continue`),不再数消息条数——否则压缩删掉消息会把本轮的步数预算清零。
+- 步数预算改用 `state.llm_calls` 计数(`should_continue`),不再数消息条数——否则压缩删掉消息会把本段的步数预算清零。
 - 压缩只改 checkpoint(模型上下文),**不改界面历史流水**(`storage/history.py` 的 `messages` 表):
   压缩后 checkpoint 里只剩「摘要 + 最近若干条」,但界面上往回翻仍能看到完整对话;
   摘要文本可在输入区工具条的「📝 摘要」查看(面板向上弹出)。
