@@ -1,3 +1,8 @@
+/* 语法高亮主题:highlight.js 的 GitHub 浅色主题(和界面是同一套色板)。
+   在样式入口里引入而不是在组件里,是为了让下面的规则能确定地盖住它 ——
+   同权重靠后就赢,更重的权重直接赢,不必依赖打包顺序。 */
+@import "highlight.js/styles/github.css";
+
 /* Markdown 正文(GitHub 风格) */
 .markdown {
   font-size: 15px;
@@ -75,6 +80,53 @@
   background: rgba(129, 139, 152, 0.12);
   border-radius: 6px;
   padding: 0.2em 0.4em;
+}
+
+/* 围栏代码块:外壳(语言标签 + 复制按钮)由 components/CodeBlock.tsx 渲染,
+   边框/圆角/底色都归 .code-block,里面的 pre 只管滚动与间距 */
+.markdown .code-block {
+  margin: 10px 0;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+  overflow: hidden;
+}
+
+.markdown .code-block-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 6px 2px 12px;
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+  line-height: 1.8;
+  color: var(--muted);
+}
+
+.markdown .code-block-lang {
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  /* 语言名可能很长(python、dockerfile…),别把右边的复制按钮挤出去 */
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.markdown .code-block pre {
+  margin: 0;
+  padding: 12px;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+}
+
+/* github.css 会给 code.hljs 塞 1em 内边距和白底,和这里的浅灰底打架,盖掉它
+   (内边距统一由上面的 pre 出,不然高亮过的块会比没高亮的块多一层缩进)。
+   权重(0,3,2)高于 `pre code.hljs`(0,1,2),所以不受引入顺序影响 */
+.markdown .code-block pre code.hljs {
+  padding: 0;
+  background: transparent;
 }
 
 .markdown pre {

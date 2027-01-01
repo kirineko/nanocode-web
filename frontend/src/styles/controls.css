@@ -148,3 +148,28 @@
 .effort-select:has(select:disabled) {
   opacity: 0.5;
 }
+
+
+/* 复制按钮(消息、代码块、摘要面板共用,见 components/CopyButton.tsx):
+   平时是个低调的文字按钮,点完 1.4 秒显示「已复制」。
+   各处再叠自己的类名调字号/间距/显隐(.msg-copy、.summary-action)。 */
+.copy-btn {
+  border: none;
+  border-radius: 5px;
+  padding: 2px 6px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.4;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.copy-btn:hover {
+  background: var(--panel);
+  color: var(--text);
+}
+
+.copy-btn.copied {
+  color: var(--green);
+}

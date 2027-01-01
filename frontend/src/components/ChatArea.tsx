@@ -4,10 +4,19 @@ import { memo, useMemo, useRef, useState } from "react";
 import rehypeHighlight from "rehype-highlight";
 import remarkGfm from "remark-gfm";
 import ReactMarkdown from "react-markdown";
-import "highlight.js/styles/github.css";
 import { FALLBACK_TOOL_ICON, TOOL_ICONS } from "../constants";
-import type { TaskProgress, BudgetLimit, QueuedInput, ScriptCall, ToolPart, Turn } from "../types";
+import type {
+  BudgetLimit,
+  QueuedInput,
+  ScriptCall,
+  TaskProgress,
+  TextPart,
+  ToolPart,
+  Turn,
+} from "../types";
 import { splitCommand } from "../utils/slashCommands";
+import { MarkdownPre, SourceCode } from "./CodeBlock";
+import { CopyButton } from "./CopyButton";
 import { ImageGallery, LightboxProvider, UserImage } from "./ImageLightbox";
 import {
   type Exchange,
@@ -373,31 +382,42 @@ const UserTurn = memo(function UserTurn({
   turn: Turn;
   skillNames: Set<string>;
 }) {
+  // 复制的原文:各段文本按换行拼起来(图片没有文本可复制),末尾空白不带出去
+  const source = turn.parts
+    .filter((part): part is TextPart => part.kind === "text")
+    .map((part) => part.text)
+    .join("\n")
+    .trim();
   return (
-    <div className="user-bubble">
-      {turn.parts.map((part, j) => {
-        if (part.kind === "image") {
-          return <UserImage key={j} url={part.url} />;
-        }
-        if (part.kind !== "text" || !part.text) return null;
-        const command = splitCommand(part.text);
-        const known = command !== null && skillNames.has(command.name);
-        return (
-          <div key={j} className="user-text">
-            {known ? (
-              <>
-                <span className="skill-chip" title="这条消息按 /命令 展开了该技能的说明">
-                  /{command.name}
-                </span>
-                {command.rest && ` ${command.rest}`}
-              </>
-            ) : (
-              part.text
-            )}
-          </div>
-        );
-      })}
-    </div>
+    <>
+      {source !== "" && (
+        <CopyButton className="msg-copy" text={source} title="复制这条提问" />
+      )}
+      <div className="user-bubble">
+        {turn.parts.map((part, j) => {
+          if (part.kind === "image") {
+            return <UserImage key={j} url={part.url} />;
+          }
+          if (part.kind !== "text" || !part.text) return null;
+          const command = splitCommand(part.text);
+          const known = command !== null && skillNames.has(command.name);
+          return (
+            <div key={j} className="user-text">
+              {known ? (
+                <>
+                  <span className="skill-chip" title="这条消息按 /命令 展开了该技能的说明">
+                    /{command.name}
+                  </span>
+                  {command.rest && ` ${command.rest}`}
+                </>
+              ) : (
+                part.text
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </>
   );
 });
 
@@ -420,7 +440,7 @@ const AssistantTurn = memo(function AssistantTurn(props: {
         if (part.kind === "text") {
           return part.text ? (
             <div key={j} className={`assistant-text ${live ? "streaming" : ""}`}>
-              <Markdown text={part.text} />
+              <Markdown text={part.text} live={live} />
             </div>
           ) : null;
         }
@@ -437,18 +457,34 @@ const AssistantTurn = memo(function AssistantTurn(props: {
   );
 });
 
-// 插件数组提到模块级:每次 render 新建数组会让 ReactMarkdown 认为配置变了,
+// 插件数组与组件映射提到模块级:每次 render 新建对象会让 ReactMarkdown 认为配置变了,
 // 等价于每次都为整段文本重新构造解析器
 const REMARK_PLUGINS = [remarkGfm];
 const REHYPE_PLUGINS = [rehypeHighlight];
+// 围栏代码块换成带语言标签与复制按钮的外壳(见 CodeBlock.tsx)
+const MD_COMPONENTS = { pre: MarkdownPre };
 
-/** 助手回复的 Markdown 渲染(GFM + 代码高亮,github.css 主题) */
-const Markdown = memo(function Markdown({ text }: { text: string }) {
+/** 助手回复的 Markdown 渲染(GFM + 代码高亮,主题是 highlight.js 的 github.css)。
+ *  底部给「复制这段回复」:复制的是 Markdown 原文(不是渲染后的纯文本),
+ *  粘回编辑器还能保住代码块与列表;运行中不给,免得复制到半截答案。 */
+const Markdown = memo(function Markdown({ text, live }: { text: string; live?: boolean }) {
+  const source = text.trim();
   return (
-    <div className="markdown">
-      <ReactMarkdown remarkPlugins={REMARK_PLUGINS} rehypePlugins={REHYPE_PLUGINS}>
-        {text}
-      </ReactMarkdown>
+    <div className="markdown-block">
+      <div className="markdown">
+        <ReactMarkdown
+          remarkPlugins={REMARK_PLUGINS}
+          rehypePlugins={REHYPE_PLUGINS}
+          components={MD_COMPONENTS}
+        >
+          {text}
+        </ReactMarkdown>
+      </div>
+      {!live && source !== "" && (
+        <div className="msg-actions">
+          <CopyButton className="msg-copy" text={source} title="复制这段回复(Markdown 原文)" />
+        </div>
+      )}
     </div>
   );
 });
@@ -531,7 +567,7 @@ function ScriptDetails({ part }: { part: ToolPart }) {
       )}
       <details>
         <summary className="disclosure-summary">脚本</summary>
-        <pre>{String(part.args.code ?? "")}</pre>
+        <SourceCode code={String(part.args.code ?? "")} language="python" />
       </details>
     </>
   );

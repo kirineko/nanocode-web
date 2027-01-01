@@ -172,6 +172,13 @@
   overflow-y: auto;
 }
 
+/* 脚本源码(code_mode 的 Python 脚本)交给 highlight.js 上色:github.css 给
+   code.hljs 的 1em 内边距和白底不要,沿用上面 .tool-card pre 自己的间距与底色 */
+.tool-card pre code.hljs {
+  padding: 0;
+  background: transparent;
+}
+
 /* 停止/恢复提示 */
 .resume-hint {
   flex-wrap: wrap;

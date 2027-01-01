@@ -150,6 +150,9 @@
 .turn.user {
   display: flex;
   justify-content: flex-end;
+  /* 复制按钮贴在气泡左边、底部对齐;按钮宽度是常占的,气泡不会被挤得跳来跳去 */
+  align-items: flex-end;
+  gap: 6px;
 }
 
 .user-bubble {
@@ -317,6 +320,38 @@
 .assistant-text {
   word-break: break-word;
   padding: 4px 2px;
+}
+
+/* 助手回复的整体壳:Markdown 正文 + 底下一条操作行(复制) */
+.markdown-block {
+  display: flex;
+  flex-direction: column;
+}
+
+.msg-actions {
+  display: flex;
+  justify-content: flex-start;
+  padding-left: 2px;
+}
+
+/* 复制消息的按钮:位置常占(不挤动消息),平时隐形,鼠标移进这条消息或键盘聚焦
+   才显形;点完显示「已复制」时也显形。触屏没有 hover,一直显示 */
+.msg-copy {
+  opacity: 0;
+  transition: opacity 0.12s ease;
+}
+
+.turn.user:hover .msg-copy,
+.assistant-text:hover .msg-copy,
+.msg-copy:focus-visible,
+.msg-copy.copied {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .msg-copy {
+    opacity: 1;
+  }
 }
 
 /* 生成中的光标:挂在最后一段正文内部的末尾(行内),不额外占一行。
