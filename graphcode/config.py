@@ -202,6 +202,9 @@ def set_fallback(name: str = "", enabled: bool = False) -> None:
         raise ValueError("启用备用服务前请先选择一家模型服务")
     with _lock:
         data = _load()
+        # 读配置时同名备用会被丢弃(见 _normalize),收下它等于回了「已保存」却没生效
+        if enabled and name == data["provider"]:
+            raise ValueError("备用服务不能和新会话默认服务相同")
         data["fallback_provider"] = name
         data["fallback_enabled"] = enabled
         _save(data)
@@ -214,6 +217,10 @@ def set_active(name: str) -> None:
     with _lock:
         data = _load()
         data["provider"] = name
+        # 备用与默认同名时读取会忽略它,但留在文件里的话,默认服务一换回去备用又悄悄生效
+        if data["fallback_provider"] == name:
+            data["fallback_provider"] = ""
+            data["fallback_enabled"] = False
         _save(data)
 
 

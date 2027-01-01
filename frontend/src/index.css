@@ -157,6 +157,15 @@ body {
   line-height: 1;
 }
 
+.draft-badge {
+  margin-left: 4px;
+  padding: 0 5px;
+  border-radius: 4px;
+  font-size: 10px;
+  background: #fff4d6;
+  color: #7a4e00;
+}
+
 /* 会话按工作区分组 */
 .workspace-group {
   display: flex;

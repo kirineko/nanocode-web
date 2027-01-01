@@ -15,7 +15,11 @@ export function workspaceLabel(path: string): string {
   return parts.length ? parts[parts.length - 1] : path || "默认工作区";
 }
 
-/** 把会话按工作区归拢:当前工作区排最前,其余按最近活动时间排 */
+/** 把会话按工作区归拢,组间按最近活动时间排。
+ *
+ *  当前工作区不置顶:置顶的话点开别组的会话,整组跳到列表顶上而滚动位置不动,
+ *  刚点的那一项就滚出视野了。只有还没有会话的空组排在最前(刚选的新工作区要看得见)。
+ */
 export function groupByWorkspace(
   sessions: SessionMeta[],
   current: string,
@@ -30,18 +34,15 @@ export function groupByWorkspace(
   }
   // 当前工作区即使还没有会话也列出来,方便在这里开第一个会话
   if (current && !groups.has(current)) groups.set(current, []);
+  // 后端已按 updated_at 倒序,组内第一条就是该组最新的会话
+  const latest = (group: WorkspaceGroup) => group.sessions[0]?.updated_at ?? Number.MAX_SAFE_INTEGER;
   return [...groups.entries()]
     .map(([path, items]) => ({
       path,
       label: workspaceLabel(path),
       sessions: items,
     }))
-    .sort((a, b) => {
-      if (a.path === current) return -1;
-      if (b.path === current) return 1;
-      // 后端已按 updated_at 倒序,组内第一条就是该组最新的会话
-      return (b.sessions[0]?.updated_at ?? 0) - (a.sessions[0]?.updated_at ?? 0);
-    });
+    .sort((a, b) => latest(b) - latest(a));
 }
 
 /** 会话列表里的时间显示:越近越精确,越远越模糊。

@@ -83,9 +83,36 @@ export function ConfigModal(props: Props) {
   }));
   const modelProviders = config?.providers ?? [];
   const searchProviders = config?.search.providers ?? [];
-  const [fallbackEnabled, setFallbackEnabled] = useState(config?.fallback.enabled ?? false);
-  const [fallbackProvider, setFallbackProvider] = useState(config?.fallback.provider ?? "");
+  // 打开了开关但还没选服务:后端要两样齐了才肯启用,这个中间态只留在界面上
+  const [pendingEnable, setPendingEnable] = useState(false);
+  const fallbackEnabled = pendingEnable || (config?.fallback.enabled ?? false);
+  const fallbackProvider = config?.fallback.provider ?? "";
+  const [fallbackBusy, setFallbackBusy] = useState(false);
   const [fallbackNotice, setFallbackNotice] = useState<Notice | null>(null);
+
+  /** 备用服务的开关与下拉都是改了就存 */
+  const applyFallback = async (provider: string, enabled: boolean) => {
+    setFallbackNotice(null);
+    setPendingEnable(enabled && !provider);
+    if (enabled && !provider) return;
+    setFallbackBusy(true);
+    try {
+      const result = await saveFallback(provider, enabled);
+      if (!result.ok) {
+        setFallbackNotice({ kind: "err", text: result.error || "保存失败" });
+        return;
+      }
+      if (result.config) onChange(result.config);
+      setFallbackNotice({
+        kind: "ok",
+        text: enabled ? "备用服务已启用" : config?.fallback.enabled ? "备用服务已关闭" : "已保存",
+      });
+    } catch (err) {
+      setFallbackNotice({ kind: "err", text: (err as Error).message });
+    } finally {
+      setFallbackBusy(false);
+    }
+  };
   const selectedModel =
     section.kind === "model"
       ? (modelProviders.find((item) => item.name === section.name) ??
@@ -203,6 +230,7 @@ export function ConfigModal(props: Props) {
                   key={`model:${selectedModel.name}`}
                   provider={selectedModel}
                   active={selectedModel.name === config?.provider}
+                  isFallback={selectedModel.name === fallbackProvider && fallbackEnabled}
                   onChange={onChange}
                 />
               </>
@@ -228,12 +256,12 @@ export function ConfigModal(props: Props) {
                           type="checkbox"
                           aria-label="临时故障时切换到备用服务"
                           checked={fallbackEnabled}
-                          onChange={(e) => {
-                            setFallbackEnabled(e.target.checked);
-                            setFallbackNotice(null);
-                          }}
+                          disabled={fallbackBusy}
+                          onChange={(e) =>
+                            void applyFallback(fallbackProvider, e.target.checked)
+                          }
                         />
-                        <span>{fallbackEnabled ? "已启用" : "未启用"}</span>
+                        <span>{pendingEnable ? "待选择" : fallbackEnabled ? "已启用" : "未启用"}</span>
                       </label>
                     </div>
                     <div className="settings-card-divider" />
@@ -242,48 +270,35 @@ export function ConfigModal(props: Props) {
                       <select
                         aria-label="备用模型服务"
                         value={fallbackProvider}
-                        disabled={!fallbackEnabled}
-                        onChange={(e) => {
-                          setFallbackProvider(e.target.value);
-                          setFallbackNotice(null);
-                        }}
+                        disabled={fallbackBusy}
+                        onChange={(e) =>
+                          void applyFallback(e.target.value, fallbackEnabled)
+                        }
                       >
                         <option value="">请选择备用服务</option>
-                        {modelProviders.map((item) => (
-                          <option key={item.name} value={item.name}>
-                            {item.label} · {item.model}
-                          </option>
-                        ))}
+                        {modelProviders
+                          .filter((item) => item.name !== config?.provider)
+                          .map((item) => (
+                            <option key={item.name} value={item.name}>
+                              {item.label} · {item.model}
+                            </option>
+                          ))}
                       </select>
                       <span className="config-hint">
-                        {fallbackEnabled ? "切换会在对话中明确提示。" : "启用后选择一家服务。"}
+                        {pendingEnable
+                          ? "选一家服务后生效。"
+                          : fallbackEnabled
+                            ? "切换会在对话中明确提示。"
+                            : "启用后，主服务临时故障时切到这家。"}
                       </span>
                     </label>
                   </section>
                   <div className="config-actions">
                     <div className="config-action-secondary">
-                      <span className="field-note">不修改会话默认模型</span>
+                      <span className="field-note">即时生效，不修改会话默认模型</span>
                     </div>
                     <div className="config-action-primary">
                       {fallbackNotice && <ConfigNotice notice={fallbackNotice} />}
-                      <button
-                        className="config-btn primary config-save"
-                        disabled={!fallbackEnabled || !fallbackProvider}
-                        onClick={async () => {
-                          try {
-                            const result = await saveFallback(fallbackProvider, fallbackEnabled);
-                            if (result.config) onChange(result.config);
-                            setFallbackNotice({
-                              kind: "ok",
-                              text: fallbackEnabled ? "备用服务已保存" : "备用服务已关闭",
-                            });
-                          } catch (err) {
-                            setFallbackNotice({ kind: "err", text: (err as Error).message });
-                          }
-                        }}
-                      >
-                        保存备用服务
-                      </button>
                     </div>
                   </div>
                 </div>
@@ -431,10 +446,13 @@ function KeyField({
 function ProviderForm({
   provider,
   active,
+  isFallback,
   onChange,
 }: {
   provider: ProviderView;
   active: boolean;
+  /** 这家正是启用中的备用服务:设成默认会让备用自动关掉,要告诉用户 */
+  isFallback: boolean;
   onChange: (config: ConfigView) => void;
 }) {
   const [keyInput, setKeyInput] = useState("");
@@ -505,16 +523,35 @@ function ProviderForm({
         base_url?: string;
         model?: string;
         context_window?: number;
-      } = { base_url: baseInput.trim(), model: modelInput.trim() };
-      if (pickedWindow !== null) patch.context_window = pickedWindow;
+      } = {};
+      // 输入框预填的是生效值(可能来自环境变量或默认值):只提交改过的,
+      // 否则一保存就把它们固化进 config.json,之后改环境变量不再起作用
+      const base = baseInput.trim();
+      if (base !== provider.base_url) patch.base_url = base;
+      const model = modelInput.trim();
+      if (model !== provider.model) {
+        patch.model = model;
+        if (pickedWindow !== null) patch.context_window = pickedWindow;
+      }
       const text = keyInput.trim();
       if (text) patch.api_key = text;
+      if (Object.keys(patch).length === 0) {
+        setNotice({ kind: "warn", text: "没有改动" });
+        return;
+      }
       const res = await saveProvider(provider.name, patch);
       if (!res.ok) {
         setNotice({ kind: "err", text: res.error || "保存失败" });
         return;
       }
       if (res.config) onChange(res.config);
+      // 清空的字段会回落到环境变量/默认值,输入框跟着显示回落后的结果
+      const saved = res.config?.providers.find((item) => item.name === provider.name);
+      if (saved) {
+        setBaseInput(saved.base_url);
+        setModelInput(saved.model);
+        setPickedWindow(null);
+      }
       setKeyInput("");
       setNotice(
         res.warning ? { kind: "warn", text: res.warning } : { kind: "ok", text: "已保存" },
@@ -540,7 +577,9 @@ function ProviderForm({
         if (res.config) onChange(res.config);
         setNotice({
           kind: "ok",
-          text: `「${provider.label}」已成为新会话的默认；这个会话用哪家在输入区的「模型」里切`,
+          text: isFallback
+            ? `「${provider.label}」已成为新会话默认；它原是备用服务，备用服务已关闭`
+            : `「${provider.label}」已成为新会话的默认；这个会话用哪家在输入区的「模型」里切`,
         });
       } finally {
         setSwitching(false);

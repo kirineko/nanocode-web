@@ -460,8 +460,8 @@ export async function setActiveProvider(
 export async function saveFallback(
   provider: string,
   enabled: boolean,
-): Promise<{ ok: boolean; config?: ConfigView }> {
-  return postJson<{ ok: boolean; config?: ConfigView }>("/api/config/fallback", {
+): Promise<{ ok: boolean; config?: ConfigView; error?: string }> {
+  return postJson<{ ok: boolean; config?: ConfigView; error?: string }>("/api/config/fallback", {
     provider,
     enabled,
   });

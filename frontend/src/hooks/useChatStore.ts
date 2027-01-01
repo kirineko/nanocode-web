@@ -203,8 +203,10 @@ export type ChatStore = ChatSlice & {
   activeKey: string;
   /** 切到某个会话(真实 id 或草稿 key):只换激活的桶,不碰任何流 */
   setActive: (key: string) => void;
-  /** 开一个新的空草稿并切过去,返回它的 key */
+  /** 切到空草稿(优先复用没发出去的那个,打过的字不丢),返回它的 key */
   newDraft: () => string;
+  /** 当前没看着的草稿里是否有打了一半的字(「新会话」按钮上标出来) */
+  hasUnsentDraft: () => boolean;
   /** 取一个桶的句柄:不传 key = 取当前激活那个(固定在调用这一刻) */
   slice: (key?: string) => ChatSlice;
   /** 有工具调用在等待人工审批的会话 id(后台会话卡住时侧栏要看得见) */
@@ -500,20 +502,32 @@ export function useChatStore(): ChatStore {
     force();
   };
 
+  /** 还没发过任何消息的草稿(发过但失败的有回合,不算) */
+  const blankDrafts = () =>
+    Object.entries(dataRef.current).filter(
+      ([key, state]) => isDraft(key) && state.turns.length === 0 && !state.streaming,
+    );
+
   const newDraft = () => {
-    draftSeqRef.current += 1;
-    const key = `${DRAFT_PREFIX}${draftSeqRef.current}`;
-    dataRef.current[key] = {
-      ...emptyState(),
-      // 新会话沿用当前工作区(在"工作区 A"里点新会话,新会话就在 A 里);
-      // **模型服务不跟着走**:新会话用配置面板里设的「新会话默认」那家(provider 留空 =
-      // 后端按全局默认解析,发完第一条消息后 meta 事件会把实际用的那家写回桶里)
-      workspace: read(activeKeyRef.current).workspace,
-    };
+    // 新会话沿用当前工作区(在"工作区 A"里点新会话,新会话就在 A 里);
+    // **模型服务不跟着走**:新会话用配置面板里设的「新会话默认」那家(provider 留空 =
+    // 后端按全局默认解析,发完第一条消息后 meta 事件会把实际用的那家写回桶里)
+    const workspace = read(activeKeyRef.current).workspace;
+    let key = blankDrafts().pop()?.[0];
+    if (!key) {
+      draftSeqRef.current += 1;
+      key = `${DRAFT_PREFIX}${draftSeqRef.current}`;
+    }
+    dataRef.current[key] = { ...(dataRef.current[key] ?? emptyState()), workspace };
     activeKeyRef.current = key;
     force();
     return key;
   };
+
+  const hasUnsentDraft = () =>
+    blankDrafts().some(
+      ([key, state]) => key !== activeKeyRef.current && state.input.trim() !== "",
+    );
 
   const slice = (key?: string): ChatSlice => makeSlice({ key: key ?? activeKeyRef.current });
 
@@ -659,6 +673,7 @@ export function useChatStore(): ChatStore {
     },
     setActive,
     newDraft,
+    hasUnsentDraft,
     slice,
     pendingApprovals,
     streamingSessions,

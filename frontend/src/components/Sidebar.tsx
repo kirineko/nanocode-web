@@ -29,6 +29,8 @@ type Props = {
   onToggleGroup: (path: string) => void;
   onOpenWorkspace: () => void;
   onNewSession: () => void;
+  /** 有一条打了一半还没发出去的新会话草稿 */
+  hasDraft: boolean;
   onOpenSession: (id: string) => void;
   onRemoveSession: (id: string) => void;
   config: ConfigView | null;
@@ -42,7 +44,7 @@ export function Sidebar(props: Props) {
   const {
     groups, sessionsCount, currentWorkspace, sessionId, streaming, remoteRunning,
     pendingApprovals, streamingIds, collapsedGroups, onToggleGroup, onOpenWorkspace,
-    onNewSession, onOpenSession, onRemoveSession, config, provider, onOpenConfig,
+    onNewSession, onOpenSession, onRemoveSession, config, provider, onOpenConfig, hasDraft,
   } = props;
   const busy = streaming || remoteRunning;
 
@@ -72,6 +74,7 @@ export function Sidebar(props: Props) {
         >
           <span className="new-chat-plus">＋</span>
           <span>新会话</span>
+          {hasDraft && <span className="draft-badge">草稿</span>}
         </button>
       </div>
 

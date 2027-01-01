@@ -32,16 +32,14 @@ export function useSessions(
   const [showWorkspace, setShowWorkspace] = useState(false);
   const [loadingOlder, setLoadingOlder] = useState(false);
 
-  /** 开启全新会话:开一个新的空草稿并切过去。
+  /** 开启全新会话:切到空草稿(有没发出去的就接着用,没有才开一个)。
    *
    *  别的会话(包括还在流式接收的)完全不碰:它们的桶和流都还在,切回去接着看。
    */
   const newSession = async () => {
-    // 新草稿的桶是空的:审批开关/思考强度用默认值(emptyState 里就是 NEW_SESSION_*),
-    // 工作区沿用当前这个
-    store.newDraft();
-    // 附件是全局的(不属于某个会话):建新会话时清掉,免得串到别的会话里发出去
-    clearImages();
+    const before = store.activeKey;
+    // 附件是全局的(不属于某个会话):换了会话时清掉,免得串到别的会话里发出去
+    if (store.newDraft() !== before) clearImages();
     scrollToBottom();
     // 上一个会话可能还在后台跑:刷新列表让侧栏的运行圆点出现
     void store.refreshSessions();
@@ -99,6 +97,8 @@ export function useSessions(
     // 正在流式接收的那个会话不让删(流还在往它自己的桶里写);别的会话(哪怕在后台跑)
     // 可以删,后端会先置 deleted 再请求停止,收尾时不会把记录写回来
     if (store.slice(id).streaming) return;
+    const title = store.sessions.find((s) => s.session_id === id)?.title || "新会话";
+    if (!window.confirm(`删除会话「${title}」？\n对话记录删除后无法恢复。`)) return;
     await deleteSession(id).catch(() => {});
     if (id === store.sessionId) void newSession();
     void store.refreshSessions();

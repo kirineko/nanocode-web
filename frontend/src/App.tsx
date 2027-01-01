@@ -52,7 +52,7 @@ export default function App() {
   // 「缺少 API Key」看的是**这个会话**要用的那家,不是全局默认那家
   const missingKey = Boolean(providerView && !providerView.api_key_set);
 
-  // 侧栏的会话按工作区归拢(当前工作区排最前)
+  // 侧栏的会话按工作区归拢
   const groups = useMemo(
     () => groupByWorkspace(store.sessions, shell.currentWorkspace, shell.defaultWorkspace),
     [store.sessions, shell.currentWorkspace, shell.defaultWorkspace],
@@ -78,6 +78,7 @@ export default function App() {
         onToggleGroup={toggleGroup}
         onOpenWorkspace={() => sessions.setShowWorkspace(true)}
         onNewSession={() => void sessions.newSession()}
+        hasDraft={store.hasUnsentDraft()}
         onOpenSession={(id) => void sessions.openSession(id)}
         onRemoveSession={(id) => void sessions.removeSession(id)}
         config={shell.config}
