@@ -1,0 +1,63 @@
+@media (max-width: 480px) {
+  .header-right {
+    min-width: 0;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+
+  .composer-shell,
+  .composer,
+  .session-tools,
+  .session-tools-right {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .session-tools {
+    align-items: flex-start;
+  }
+
+  .session-tools-right {
+    flex-wrap: wrap;
+    margin-left: 0;
+  }
+
+  .provider-select,
+  .effort-select {
+    min-width: 0;
+    max-width: 100%;
+  }
+}
+
+@media (max-width: 480px) {
+  .app-shell,
+  .main,
+  .composer,
+  .composer-shell {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .header-right {
+    flex: 0 1 auto;
+    min-width: 0;
+    gap: 4px;
+  }
+
+  .header-right .context-usage,
+  .header-right .cache-indicator {
+    min-width: 0;
+    overflow: hidden;
+  }
+
+  .composer {
+    padding-right: 10px;
+    padding-left: 10px;
+  }
+
+  .send-btn,
+  .stop-btn {
+    padding-right: 10px;
+    padding-left: 10px;
+  }
+}

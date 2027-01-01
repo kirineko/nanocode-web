@@ -7,7 +7,7 @@
  *  提示不能放在滚动区里 —— 候选超过一屏时它就滚到看不见的地方了(实测 14 个 skill、
  *  300px 高的菜单里只露出 6 条,提示永远看不到)。
  *
- *  候选高度固定(见 index.css 的 --slash-item-h),所以滚动区的 max-height 可以按整条数
+ *  候选高度固定(见 styles/composer.css 的 --slash-item-h),所以滚动区的 max-height 可以按整条数
  *  算 —— 否则最后一条会被切掉半截,看着像坏了。
  *
  *  鼠标用 `onMouseDown` 而不是 `onClick` + `preventDefault`:点菜单时 textarea 不能失焦,

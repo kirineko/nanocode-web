@@ -1,0 +1,346 @@
+/* 输入区 */
+.composer {
+  position: relative; /* 斜杠命令菜单浮在它上方(见 .slash-menu),不把输入框顶下去 */
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 16px 12px;
+  border-top: 1px solid var(--border);
+  background: var(--bg);
+}
+
+/* 输入框上方的斜杠命令(技能)菜单:`bottom: 100%` 让它在输入框正上方浮着,
+   候选多的时候内部滚动 —— 但不该把聊天区挤没。
+
+   菜单本身**不滚动**(overflow 留给 `.slash-list`):底部那行按键提示要一直看得见,
+   放在滚动区里的话候选一超屏就滚没了(实测 14 个 skill 只露 6 条,提示永远看不到)。
+
+   候选高度固定(--slash-item-h):滚动区的 max-height 才能按**整条数**算,
+   最后一条不会被切掉半截(原先 300px 的框里第 7 条只露 16px,看着像坏了)。 */
+.slash-menu {
+  position: absolute;
+  left: 16px;
+  right: 16px;
+  bottom: 100%;
+  z-index: 5;
+  max-width: 620px;
+  display: flex;
+  flex-direction: column;
+  padding: 4px;
+  margin-bottom: 6px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: 0 6px 24px rgb(0 0 0 / 12%);
+  --slash-item-h: 46px;
+  --slash-item-gap: 2px;
+  --slash-rows: 6; /* 一屏放得下几条整候选(再多就滚) */
+}
+
+/* 候选滚动区:按**整条 + 条目间距**算高度(6 * 46 + 5 * 2 = 286px)。
+   少算间距的话第 6 条会被切掉 10px —— 看着就像布局坏了。 */
+.slash-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--slash-item-gap);
+  overflow-y: auto;
+  max-height: calc(
+    var(--slash-item-h) * var(--slash-rows) + var(--slash-item-gap) * (var(--slash-rows) - 1)
+  );
+}
+
+.slash-item {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 2px;
+  flex: 0 0 auto; /* 不被压缩:高度必须正好是 --slash-item-h,否则滚动区按整条算就不准了 */
+  height: var(--slash-item-h);
+  width: 100%;
+  padding: 0 8px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.slash-item.active {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+
+.slash-name {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+/* 名字里命中查询串的那一段(不抢眼,只加一层底色) */
+.slash-name mark {
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+  color: inherit;
+  border-radius: 3px;
+}
+
+.slash-desc {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+/* 底部按键提示:在滚动区**外面**,所以候选再多也一直看得见 */
+.slash-foot {
+  flex: 0 0 auto;
+  padding: 4px 8px;
+  margin-top: 4px;
+  border-top: 1px solid var(--border);
+  font-size: 11px;
+  color: color-mix(in srgb, var(--muted) 80%, transparent);
+}
+
+.slash-empty {
+  padding: 10px 8px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+/* 输入卡片:文本框 + 底部一行按钮,作为一个整体发亮(聚焦时描蓝边 + 一圈微光) */
+.composer-box {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 8px 8px 6px 12px;
+  transition:
+    border-color 0.12s ease,
+    box-shadow 0.12s ease;
+}
+
+.composer-box:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent);
+}
+
+/* 正在生成(输入框被禁用):卡片灰一点,提示现在不能输入 */
+.composer-box.busy {
+  background: var(--panel);
+}
+
+/* 输入区:文本框 + 叠在上面的幽灵补全镜像层 */
+.composer-input {
+  position: relative;
+}
+
+.composer-box textarea {
+  position: relative;
+  z-index: 1; /* 在幽灵层之上:已输入的部分由它显示 */
+  display: block; /* 不是 inline-block:那样底部会多出约 5px 的基线空隙,镜像层就对不齐了 */
+  width: 100%;
+  resize: none;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--text);
+  padding: 2px 0;
+  font: inherit;
+  font-size: 14px;
+  line-height: 1.55;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+/* 幽灵补全的镜像层:已输入的文本透明、补全的那段是灰字。
+   字体/行高/内边距必须和 textarea 完全一致,否则灰字与输入的文字对不上。
+   它不能用 `display:none` 之类影响布局,但必须 `pointer-events: none`(点击要落到 textarea)。 */
+.composer-ghost {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  padding: 2px 0;
+  font: inherit;
+  font-size: 14px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  overflow: hidden;
+  color: transparent; /* 已输入的部分不重复画(那是 textarea 的事) */
+}
+
+.composer-ghost-rest {
+  color: color-mix(in srgb, var(--muted) 70%, transparent);
+}
+
+.composer-box textarea::placeholder {
+  color: color-mix(in srgb, var(--muted) 80%, transparent);
+}
+
+.composer-box textarea:disabled {
+  cursor: not-allowed;
+}
+
+/* 卡片底部一行:📎 | 提示文字 | 发送按钮 */
+.composer-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.composer-hint {
+  flex: 1 1 auto;
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 输入区工具条:会话级设置与操作(人工审批 / 思考强度 / 压缩 / 摘要)。
+   这些原先挤在顶栏里,顶栏放不下会互相压住,挪到这里与输入区一起看更顺 */
+.session-tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-height: 24px;
+}
+
+/* 右侧(摘要 / 压缩)推到最右边,和左边的开关拉开距离 */
+.session-tools-right {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+/* 待发送的图片附件(输入卡片上方) */
+.attachments {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.attachment {
+  position: relative;
+  width: 64px;
+  height: 64px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--panel);
+}
+
+.attachment img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.attachment-remove {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 18px;
+  height: 18px;
+  line-height: 1;
+  border: none;
+  border-radius: 50%;
+  background: rgba(31, 35, 40, 0.65);
+  color: #fff;
+  cursor: pointer;
+  font-size: 13px;
+  padding: 0;
+}
+
+.attachment-remove:hover:not(:disabled) {
+  background: var(--red);
+}
+
+.attachment-remove:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+/* 卡片里的图标按钮(📎):比胶囊按钮矮一点,和发送按钮等高 */
+.composer-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 28px;
+  background: transparent;
+  color: var(--muted);
+  border: 1px solid transparent;
+  border-radius: 8px;
+  cursor: pointer;
+  font-size: 14px;
+  line-height: 1;
+}
+
+.composer-icon-btn:hover:not(:disabled) {
+  background: var(--panel);
+  border-color: var(--border);
+}
+
+.composer-icon-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.send-btn,
+.stop-btn {
+  flex: 0 0 auto;
+  height: 28px;
+  border: none;
+  border-radius: 8px;
+  padding: 0 16px;
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.send-btn {
+  background: var(--accent);
+  color: #fff;
+}
+
+.send-btn:disabled {
+  background: color-mix(in srgb, var(--accent) 45%, var(--border));
+  cursor: not-allowed;
+}
+
+.send-btn.queue-btn {
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--border);
+}
+
+.send-btn.queue-btn:disabled {
+  color: var(--muted);
+  background: var(--panel);
+}
+
+.stop-btn {
+  background: var(--red);
+  color: #fff;
+}
+
+.stop-btn:hover {
+  filter: brightness(1.1);
+}
+
+.stop-btn:disabled {
+  opacity: 0.7;
+  cursor: wait;
+}

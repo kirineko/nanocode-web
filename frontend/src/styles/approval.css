@@ -1,0 +1,229 @@
+/* 人工审批弹窗(bash / write / edit) */
+.approval-mask {
+  position: fixed;
+  inset: 0;
+  background: rgba(31, 35, 40, 0.45);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  z-index: 50;
+}
+
+.approval-modal {
+  width: min(720px, 100%);
+  max-height: 80vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: 0 12px 32px rgba(31, 35, 40, 0.24);
+  overflow: hidden;
+}
+
+.approval-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 16px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+}
+
+.approval-icon {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: var(--accent);
+}
+
+.approval-title {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.approval-tool {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  color: var(--accent);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 1px 6px;
+}
+
+.approval-id {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 40%;
+}
+
+.approval-body {
+  padding: 14px 16px;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.approval-body pre {
+  margin: 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12.5px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-word;
+  border-radius: 6px;
+  padding: 10px 12px;
+  background: var(--tool-bg);
+  border: 1px solid var(--border);
+}
+
+.approval-path {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12.5px;
+  color: var(--muted);
+  word-break: break-all;
+}
+
+.approval-old {
+  border-left: 3px solid var(--red);
+}
+
+.approval-new {
+  border-left: 3px solid var(--green);
+}
+
+.approval-note {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+/* 参数对不上工具签名时的警告(模型把 cmd 写成 command 之类):
+   不拦下来,但得让人知道点「批准」之后这次调用会直接报错 */
+.approval-warning {
+  font-size: 12px;
+  line-height: 1.5;
+  color: #9a6700;
+  background: color-mix(in srgb, #d29922 12%, transparent);
+  border: 1px solid color-mix(in srgb, #d29922 40%, transparent);
+  border-radius: 6px;
+  padding: 8px 10px;
+}
+
+.approval-warning code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11.5px;
+  background: color-mix(in srgb, #d29922 16%, transparent);
+  border-radius: 4px;
+  padding: 0 3px;
+}
+
+/* 警告块的标题:比正文重一点,让「为什么弹这个框」一眼可见 */
+.approval-warning-title {
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+
+/* 「目标 / 工作区」两行路径:左边标签固定宽度,右边路径可换行(长路径不能撑破弹窗) */
+.approval-paths {
+  margin: 0 0 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.approval-paths > div {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.approval-paths dt {
+  flex: 0 0 auto;
+  color: var(--muted);
+}
+
+.approval-paths dd {
+  margin: 0;
+  min-width: 0;
+  word-break: break-all;
+}
+
+.approval-warning-note {
+  color: inherit;
+  opacity: 0.92;
+}
+
+/* 未知工具(job_start 等)的参数列表:键在上面一行,值在下面 */
+.approval-args {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.approval-arg dt {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--muted);
+  margin-bottom: 4px;
+}
+
+.approval-arg dd {
+  margin: 0;
+}
+
+.approval-empty {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.approval-footer {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--border);
+  background: var(--panel);
+}
+
+.approval-hint {
+  margin-right: auto;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.approval-btn {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 7px 16px;
+  font-size: 13px;
+  cursor: pointer;
+  background: var(--bg);
+  color: var(--text);
+}
+
+.approval-btn.reject:hover:not(:disabled) {
+  border-color: var(--red);
+  color: var(--red);
+}
+
+.approval-btn.approve {
+  background: var(--green);
+  border-color: var(--green);
+  color: #fff;
+}
+
+.approval-btn.approve:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+.approval-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}

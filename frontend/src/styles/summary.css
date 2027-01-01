@@ -1,0 +1,185 @@
+/* 摘要面板:浮在消息区之上(挂在输入区工具条上,所以是向上弹) */
+.summary-panel {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  width: min(680px, 88vw);
+  max-height: min(60vh, 560px);
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: 0 10px 34px rgba(31, 35, 40, 0.16);
+  z-index: 20;
+  overflow: hidden;
+}
+
+/* 挂在输入区(页面底部)时向上弹,不然会掉到窗口外面。
+   右对齐到「摘要 / 压缩」按钮那一组:面板宽 680px,从按钮往左展开,不会冲出窗口右边 */
+.summary-panel.up {
+  top: auto;
+  bottom: calc(100% + 8px);
+  left: auto;
+  right: 0;
+}
+
+.summary-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 10px 9px 14px;
+  border-bottom: 1px solid var(--border);
+  background: var(--panel);
+  flex: 0 0 auto;
+}
+
+.summary-title {
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+/* 压缩信息做成小胶囊:一眼看清「什么时候压的 / 压了多少 / token 前后」 */
+.summary-chips {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.summary-chip {
+  font-size: 11px;
+  line-height: 1;
+  color: var(--muted);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 3px 7px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.summary-chip.muted {
+  color: color-mix(in srgb, var(--muted) 75%, transparent);
+}
+
+.summary-action {
+  margin-left: auto;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1;
+  border-radius: 10px;
+  padding: 4px 9px;
+  cursor: pointer;
+  white-space: nowrap;
+  flex: 0 0 auto;
+}
+
+.summary-action:hover {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+.summary-close {
+  border: none;
+  background: none;
+  color: var(--muted);
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0 2px;
+  flex: 0 0 auto;
+}
+
+.summary-close:hover {
+  color: var(--text);
+}
+
+/* 正文:Markdown 子集排版(不是 <pre> 原文了) */
+.summary-body {
+  padding: 6px 16px 16px;
+  overflow-y: auto;
+  font-size: 13px;
+  line-height: 1.7;
+  word-break: break-word;
+  scrollbar-gutter: stable;
+}
+
+.summary-heading {
+  margin: 14px 0 6px;
+  font-weight: 700;
+  letter-spacing: 0.2px;
+  padding-left: 8px;
+  border-left: 3px solid color-mix(in srgb, var(--accent) 55%, transparent);
+}
+
+.summary-heading.level2 {
+  font-size: 12px;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+
+.summary-heading.level3 {
+  font-size: 12px;
+  color: var(--text);
+}
+
+.summary-body > .summary-heading:first-child {
+  margin-top: 10px;
+}
+
+.summary-paragraph {
+  margin: 6px 0;
+}
+
+.summary-list {
+  margin: 6px 0;
+  padding-left: 4px;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.summary-list li {
+  display: flex;
+  gap: 6px;
+}
+
+/* 无序列表的小圆点(有序列表自己带序号,不画点) */
+.summary-list:not(.ordered) li::before {
+  content: "•";
+  color: var(--muted);
+  flex: 0 0 auto;
+  line-height: 1.7;
+}
+
+.summary-marker {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  flex: 0 0 auto;
+}
+
+.summary-body code {
+  font-family:
+    ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+  font-size: 0.9em;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 0 4px;
+  word-break: break-all;
+}
+
+.summary-body strong {
+  font-weight: 650;
+}
+
+.summary-empty {
+  color: var(--muted);
+  margin: 16px 0;
+}

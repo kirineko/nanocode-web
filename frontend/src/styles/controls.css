@@ -1,0 +1,141 @@
+/* 人工审批开关(输入区工具条):与 .context-btn 一致的胶囊样式 */
+.approval-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+  white-space: nowrap;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 3px 10px 3px 6px;
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.approval-toggle:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.approval-toggle-track {
+  position: relative;
+  width: 26px;
+  height: 14px;
+  border-radius: 10px;
+  background: var(--border);
+  transition: background 0.15s ease;
+  flex-shrink: 0;
+}
+
+.approval-toggle-knob {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #fff;
+  transition: transform 0.15s ease;
+}
+
+.approval-toggle-label {
+  white-space: nowrap;
+  line-height: 1;
+}
+
+.approval-toggle.on .approval-toggle-track {
+  background: var(--amber, #d29922);
+}
+
+.approval-toggle.on .approval-toggle-knob {
+  transform: translateX(12px);
+}
+
+.approval-toggle.on .approval-toggle-label {
+  color: var(--amber, #d29922);
+}
+
+.approval-toggle:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+
+.approval-toggle:hover:not(:disabled) .approval-toggle-label {
+  color: var(--text);
+}
+
+.approval-toggle.on:hover:not(:disabled) .approval-toggle-label {
+  color: var(--amber, #d29922);
+}
+
+/* 界面模式切换(顶栏):精简(默认)/ 详细 */
+.ui-mode-toggle {
+  flex: 0 0 auto;
+  white-space: nowrap;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 4px 10px;
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1;
+}
+
+.ui-mode-toggle:hover {
+  border-color: var(--accent);
+  color: var(--text);
+}
+
+.ui-mode-toggle.on {
+  color: var(--accent);
+  border-color: var(--accent);
+  background: rgba(9, 105, 218, 0.08);
+}
+
+/* 会话的模型服务 / 思考强度选择(输入区工具条):与 .context-btn / .approval-toggle 同款胶囊 */
+.provider-select,
+.effort-select {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--muted);
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 3px 6px 3px 10px;
+}
+
+/* 原生 select 会按最长选项撑宽,还自带一层箭头内边距 —— 去掉原生外观,
+   改用背景里的细箭头,宽度就只跟着当前文字的宽度走 */
+.provider-select select,
+.effort-select select {
+  appearance: none;
+  -webkit-appearance: none;
+  border: none;
+  background: transparent;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='5' viewBox='0 0 8 5'%3E%3Cpath d='M1 1l3 3 3-3' fill='none' stroke='%2359636e' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right center;
+  background-size: 8px 5px;
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  padding: 0 12px 0 0;
+  outline: none;
+}
+
+.provider-select select:focus-visible,
+.effort-select select:focus-visible {
+  color: var(--accent);
+}
+
+.provider-select:has(select:disabled),
+.effort-select:has(select:disabled) {
+  opacity: 0.5;
+}

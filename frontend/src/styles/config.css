@@ -1,0 +1,602 @@
+/* 左侧边栏底部:配置入口(一行状态:⚙ 配置 · 圆点 · 已配置/环境变量/未配置)。
+   点它开配置弹窗(见下面 .config-mask 那一组)。 */
+.config-block {
+  flex-shrink: 0;
+  border-top: 1px solid var(--border);
+  padding-top: 8px;
+}
+
+.config-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: none;
+  color: var(--text);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.config-toggle:hover {
+  background: var(--bg);
+  border-color: var(--border);
+}
+
+.config-toggle-icon {
+  flex: 0 0 auto;
+  color: var(--muted);
+}
+
+.config-toggle-label {
+  font-weight: 600;
+}
+
+.config-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  margin-left: auto;
+  flex: 0 0 auto;
+  background: var(--border);
+}
+
+.config-dot.saved,
+.config-dot.env {
+  background: var(--green);
+}
+
+.config-dot.none {
+  background: var(--red);
+}
+
+.config-state {
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.config-state.none {
+  color: var(--red);
+}
+
+.config-toggle-arrow {
+  flex: 0 0 auto;
+  color: var(--muted);
+  font-size: 10px;
+}
+
+/* ---- 配置弹窗(components/ConfigModal.tsx)----
+   与审批弹窗(.approval-mask / .approval-modal)同款遮罩 + 居中卡片:
+   左边一列导航(模型 / 搜索 / 两个 AI 开关),右边是选中那项的表单。 */
+.config-mask {
+  position: fixed;
+  inset: 0;
+  background: rgba(31, 35, 40, 0.48);
+  backdrop-filter: blur(3px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  z-index: 50;
+}
+
+.config-modal {
+  width: min(840px, 100%);
+  max-height: min(760px, 90vh);
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  border: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+  border-radius: 14px;
+  box-shadow: 0 24px 70px rgba(31, 35, 40, 0.22);
+  overflow: hidden;
+}
+
+.config-modal-header {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 20px 24px;
+  background: var(--bg);
+  border-bottom: 1px solid var(--border);
+}
+
+.config-modal-heading {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.config-modal-title {
+  font-size: 18px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+}
+
+.config-modal-subtitle {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+.config-modal-close {
+  margin-left: auto;
+  width: 32px;
+  height: 32px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-size: 17px;
+  cursor: pointer;
+  padding: 0;
+  border-radius: 8px;
+}
+
+.config-modal-close:hover {
+  background: var(--panel);
+  color: var(--text);
+}
+
+/* 弹窗主体:左栏导航 + 右栏表单,两栏各自滚(整块滚会把左栏顶走) */
+.config-modal-body {
+  display: flex;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.config-nav {
+  flex: 0 0 204px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 20px 12px 16px;
+  border-right: 1px solid var(--border);
+  background: var(--panel);
+  overflow-y: auto;
+}
+
+.config-nav-title {
+  padding: 0 10px;
+  margin: 0 0 5px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+
+.config-nav-title:not(:first-child) {
+  margin-top: 18px;
+}
+
+.config-nav-item {
+  min-height: 38px;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: none;
+  color: var(--text);
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+
+.config-nav-item:hover {
+  background: color-mix(in srgb, var(--border) 45%, transparent);
+}
+
+.config-nav-item.active {
+  background: var(--bg);
+  border-color: color-mix(in srgb, var(--accent) 22%, var(--border));
+  color: var(--accent);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(31, 35, 40, 0.04);
+}
+
+/* 导航里的圆点在名字前面,别吃 .config-dot 的 margin-left: auto(那是侧栏入口用的) */
+.config-nav-dot {
+  flex: 0 0 auto;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--border);
+}
+
+.config-nav-dot.saved,
+.config-nav-dot.env {
+  background: var(--green);
+}
+
+.config-nav-dot.none {
+  background: var(--red);
+}
+
+.config-nav-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.config-tab-badge {
+  flex: 0 0 auto;
+  font-size: 10px;
+  font-weight: 500;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  color: var(--accent);
+}
+
+.config-pane {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 24px 28px 0;
+  overflow-y: auto;
+}
+
+/* 备用服务旧卡片已移除,统一使用下方 settings-card。 */
+/* 一家 provider 的表单 */
+.provider-form {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+/* 右栏抬头:哪一家 + 一句话说明 + 「新会话默认」角标(左栏只有名字,放不下这句) */
+.config-pane-head {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 22px;
+  padding-bottom: 18px;
+  border-bottom: 1px solid var(--border);
+}
+
+.config-pane-title-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  flex-wrap: wrap;
+}
+
+.config-pane-title {
+  font-size: 17px;
+  font-weight: 650;
+}
+
+.config-pane-badge {
+  font-size: 11px;
+  font-weight: 500;
+  padding: 2px 8px;
+  border: 1px solid color-mix(in srgb, var(--accent) 16%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+  color: var(--accent);
+}
+
+.config-pane-hint {
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--muted);
+}
+
+/* 表单底部那一行汇总:生效模型 + 上下文窗口 */
+.config-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.config-meta b {
+  font-weight: 500;
+  color: var(--text);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.config-field {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.config-field > span:first-child {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text);
+}
+
+/* 「模型」那一行:下拉/输入框 + 右边的刷新按钮并排。
+   上一版把「获取列表」塞在上面那行标题里,顶到右边框看着很挤。 */
+.config-model-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.config-model-row select,
+.config-model-row input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.config-model-refresh {
+  flex: 0 0 auto;
+  min-width: 40px;
+  min-height: 40px;
+  white-space: nowrap;
+}
+
+.config-field input,
+.config-field select {
+  width: 100%;
+  min-width: 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 13px;
+  min-height: 40px;
+  padding: 8px 11px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background-color: var(--bg);
+  color: var(--text);
+  transition: border-color 0.12s ease, box-shadow 0.12s ease;
+}
+
+/* 原生下拉箭头在 macOS 上贴着右边框(还带自己的内边距,和边框挤在一起)——
+   跟 .effort-select 一样去掉原生外观、自己画一个,右边留出 26px。
+   必须写在上面那条 padding 简写之后,否则 padding-right 会被简写改回 9px */
+.config-field select {
+  appearance: none;
+  -webkit-appearance: none;
+  padding-right: 26px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='9' height='6' viewBox='0 0 9 6'%3E%3Cpath d='M1 1l3.5 3.5L8 1' fill='none' stroke='%2359636e' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 10px center;
+  background-size: 9px 6px;
+  cursor: pointer;
+}
+
+.config-field input:focus,
+.config-field select:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 12%, transparent);
+}
+
+.config-field input:disabled,
+.config-field select:disabled {
+  background: var(--panel);
+  color: var(--muted);
+}
+
+.config-hint {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.config-hint.saved,
+.config-hint.env {
+  color: var(--muted);
+}
+
+.config-hint.none {
+  color: var(--red);
+}
+
+.config-key-input {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.config-key-input input {
+  width: 100%;
+  min-width: 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 13px;
+  padding: 8px 42px 8px 11px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text);
+}
+
+.config-key-input input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.config-eye {
+  position: absolute;
+  right: 5px;
+  width: 30px;
+  height: 30px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  border-radius: 6px;
+  background: none;
+  color: var(--muted);
+  cursor: pointer;
+  font-size: 14px;
+  padding: 0;
+  line-height: 1;
+}
+
+.config-eye:hover {
+  background: var(--panel);
+  color: var(--text);
+}
+
+.config-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  margin: 4px -28px 0;
+  padding: 16px 28px 20px;
+  border-top: 1px solid var(--border);
+  background: var(--bg);
+}
+
+.config-action-secondary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 14px;
+}
+
+.config-save {
+  margin-left: auto;
+}
+
+/* 次要按钮:描边;primary 才是实心(保存) */
+.config-btn {
+  min-height: 36px;
+  font-size: 12px;
+  font-weight: 500;
+  padding: 7px 14px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text);
+  cursor: pointer;
+}
+
+.config-btn:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.config-btn.primary {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: #fff;
+}
+
+.config-btn.primary:hover:not(:disabled) {
+  filter: brightness(1.08);
+  color: #fff;
+}
+
+.config-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* 次要操作做成文字链接,别抢视觉 */
+.config-link {
+  border: none;
+  background: none;
+  padding: 0;
+  font-size: 11px;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.config-link:hover:not(:disabled) {
+  color: var(--accent);
+}
+
+.config-link.danger:hover:not(:disabled) {
+  color: var(--red);
+}
+
+.config-link:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.config-message {
+  flex: 1 1 220px;
+  min-width: 0;
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--muted);
+}
+
+.config-message-icon {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-top: 1px;
+  border-radius: 50%;
+  background: color-mix(in srgb, currentColor 10%, transparent);
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.config-message.ok {
+  color: var(--green);
+}
+
+.config-message.warn {
+  color: #9a6700;
+}
+
+.config-message.err {
+  color: var(--red);
+}
+
+/* 小屏下缩短导航与留白,次要操作独占一行;长提示只在剩余空间里换行。 */
+@media (max-width: 640px) {
+  .config-mask {
+    padding: 10px;
+  }
+
+  .config-modal-header {
+    padding: 16px 18px;
+  }
+
+  .config-nav {
+    flex-basis: 148px;
+    padding: 16px 8px 12px;
+  }
+
+  .config-nav-item {
+    padding: 7px 8px;
+    font-size: 12px;
+  }
+
+  .config-tab-badge {
+    display: none;
+  }
+
+  .config-pane {
+    padding: 20px 18px 0;
+  }
+
+  .config-actions {
+    margin-right: -18px;
+    margin-left: -18px;
+    padding: 14px 18px 16px;
+  }
+
+  .config-action-secondary {
+    flex-basis: 100%;
+  }
+
+  .config-message {
+    flex-basis: 140px;
+  }
+}

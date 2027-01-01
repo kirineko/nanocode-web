@@ -1,0 +1,45 @@
+:root {
+  color-scheme: light;
+  /* GitHub 浅色主题色板 */
+  --bg: #ffffff;
+  --panel: #f6f8fa;
+  /* 浮层与卡片的「面」色。这两个变量以前只在规则里 var() 引用、从没定义过 ——
+     var() 找不到变量时整条声明算无效、退回 transparent,所以任务清单面板是透明的:
+     背后的聊天正文和「稍后处理」按钮直接透上来,叠在清单文字上(见「任务清单面板」一节)。
+     浅色主题下两者都是纯白:浮在带底色区域之上(选中导航项、任务清单面板)和
+     --bg 上的分组卡片(.settings-card;它里面的 .config-meta 用 --panel 做灰底,
+     卡片本身必须是白的不然那层灰底就看不出来了)。 */
+  --surface: #ffffff;
+  --surface-raised: #ffffff;
+  --border: #d1d9e0;
+  --text: #1f2328;
+  --muted: #59636e;
+  --accent: #0969da;
+  --user-bubble: #ddf4ff;
+  --tool-bg: #f6f8fa;
+  --green: #1a7f37;
+  --red: #d1242f;
+  font-family:
+    -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans",
+    Helvetica, Arial, sans-serif;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+.icon {
+  flex-shrink: 0;
+  vertical-align: -2px;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+}
+
+.app {
+  display: flex;
+  height: 100vh;
+}
