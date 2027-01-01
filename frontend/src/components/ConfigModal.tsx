@@ -181,7 +181,10 @@ export function ConfigModal(props: Props) {
               <span className="config-nav-name">辅助功能</span>
             </button>
 
-            <div className="config-nav-note">配置保存后立即生效<br />当前会话模型在输入区切换</div>
+            <div className="config-nav-note">
+              <span>保存后立即生效</span>
+              <span>会话模型在输入区切换</span>
+            </div>
           </nav>
 
           <div className="config-pane">

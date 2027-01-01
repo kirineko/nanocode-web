@@ -3712,6 +3712,24 @@ body {
   box-shadow: 0 1px 4px rgb(0 0 0 / 5%);
 }
 
+/* 左栏底部只是辅助说明,不能与导航项同级大字显示;用细分隔和弱化文字收口。 */
+.config-nav-note {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin: auto 10px 0;
+  padding-top: 16px;
+  border-top: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.55;
+}
+
+.config-nav-note span {
+  display: block;
+}
+
+
 .config-nav-dot.none {
   background: var(--border);
 }
@@ -3974,7 +3992,8 @@ body {
     border-bottom: 1px solid var(--border);
   }
 
-  .config-nav-title {
+  .config-nav-title,
+  .config-nav-note {
     display: none;
   }
 
