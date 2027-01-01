@@ -955,9 +955,10 @@ DeepSeek 的缓存按前缀匹配(见「DeepSeek 前缀缓存」),这样连打�
 
 ### 历史修复(为什么每次请求前都要补 ToolMessage)
 
-`agent/history.py: ensure_tool_results` 在 `llm_call` 组装 prompt 前跑一遍,修两类不合法历史
+`agent/history.py: ensure_tool_results` 在 `llm_call` 组装 prompt 前跑一遍,修前两类不合法历史
 ——模型 API 对这两类都会直接返回 400(`An assistant message with 'tool_calls' must be followed
-by tool messages`):
+by tool messages`);第三类是 2027-01 补的「空正文 assistant 消息」,由 `repair_empty_assistant`
+负责:
 
 1. **工具调用没有结果**:运行在 `tool_node` 中途被停止/抛错时,checkpoint 里可能只剩
    `AIMessage(tool_calls)`;补一条 `INTERRUPTED_TOOL_RESULT`。孤立的 `ToolMessage` 直接丢掉。
@@ -973,6 +974,24 @@ by tool messages`):
 
 `group_messages`(压缩切分的最小单元)也跟着把 `invalid_tool_calls` 算进「带调用」的消息:它们
 同样要有配对结果,不能被切到另一组去。
+
+3. **空正文的 assistant 消息**(`repair_empty_assistant`,2027-01 新增):模型只写思考、正文和
+   `tool_calls` 都空的时候,`llm_call` 会把一条 `content=""` 的 `AIMessage` 写进 checkpoint,
+   而这条消息就是历史里的毒药 —— Kimi 的 API 直接 400「the message at position N with role
+   'assistant' must not be empty」,每次请求都带着它,**会话永久卡死**(点「继续运行」只是再报
+   一次同样的 400;DeepSeek 容忍空 content,所以这坑只在 Kimi 上炸)。实测案例:会话
+   「LangChain 调研」用 Kimi Code(`k3.1-pro-highspeed`)跑,它把自家聊天模板的工具调用标记
+   `<|open|>tools<|sep|><|open|>call tool="edit" …` 写进了 `reasoning_content`,API 回来的是
+   `content=""` + `tool_calls=[]`(usage 里 149 个 output token 全是 reasoning),
+   `should_continue` 见没有 tool_call 就当本轮结束 → 空消息落库 → 下一条「继续」400。
+   两处一起修:
+   - **写**:`llm_call` 收到「没正文、没 `tool_calls`、没 `invalid_tool_calls`」的回复时,
+     落库前把 content 填成 `settings.EMPTY_REPLY_PLACEHOLDER`(空流 `full is None` 同样覆盖);
+   - **读**:`llm_call` 组装 prompt 前调 `repair_empty_assistant`(顺带 `compact.summarize`
+     的分叉路径也调),把历史里已有的空 assistant 换成同一个占位并写回状态(原位替换,id 不变)
+     —— 这样**已经卡死的会话**按一次「继续运行」就自愈,不用手工改库。
+   选占位而不是丢弃:空 content 本身非法;保留这条 turn 才看得出「模型这轮什么都没说」,
+   也保住 user/assistant 交替。
 
 ### 工具输出落盘与「旧结果替身」
 
