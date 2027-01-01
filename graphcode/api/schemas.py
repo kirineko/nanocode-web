@@ -2,6 +2,8 @@
 
 from pydantic import BaseModel, Field
 
+from graphcode.settings import MAX_TASK_SEGMENTS
+
 # DeepSeek 的 deepseek-flash 支持 JPEG/PNG/GIF/WebP 的 data URL 内联
 MAX_IMAGES = 6  # 一条消息最多带几张图
 MAX_IMAGE_CHARS = 12_000_000  # 单张 data URL 的字符上限(约 9MB 原图)
@@ -26,6 +28,7 @@ def validate_images(images: list[str]) -> str | None:
 
 
 class ChatRequest(BaseModel):
+    max_segments: int = Field(default=1, strict=True, ge=1, le=MAX_TASK_SEGMENTS)
     # 允许空文本:只发图片时 message 为空串
     message: str = Field(default="", max_length=20000)
     session_id: str = Field(default="", max_length=100)
@@ -64,7 +67,7 @@ class SessionRequest(BaseModel):
 
 class ResumeRequest(SessionRequest):
     # 普通停止恢复 = continue;预算暂停也用它续期,stop 则补齐未执行工具并结束。
-    # 不用布尔值:以后增加长任务模式时仍能沿用同一条 checkpoint 恢复协议。
+    additional_segments: int | None = Field(default=None, strict=True, ge=1, le=MAX_TASK_SEGMENTS)
     action: str = Field(default="continue", pattern="^(continue|stop)$")
 
 

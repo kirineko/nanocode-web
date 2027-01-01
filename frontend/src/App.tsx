@@ -133,6 +133,8 @@ export default function App() {
           streaming={store.streaming}
           canResume={store.canResume}
           budgetLimit={store.budgetLimit}
+          taskProgress={store.taskProgress}
+          segmentOptions={shell.config?.segment_options ?? []}
           remoteRunning={store.remoteRunning}
           approvalPending={store.approval !== null}
           banner={store.banner}
@@ -143,7 +145,7 @@ export default function App() {
           skillNames={slash.names}
           chatRef={shell.chatRef}
           onScroll={shell.onChatScroll}
-          onResume={(action) => void control.resume(action)}
+          onResume={(action, segments) => void control.resume(action, segments)}
           onLoadMore={() => void sessions.loadOlder()}
         />
 
@@ -172,6 +174,11 @@ export default function App() {
               approvalRequired={store.approvalRequired}
               onToggleApproval={() => void sessions.toggleApproval()}
               codeMode={store.codeMode}
+              maxSegments={store.maxSegments}
+              onSegments={store.setMaxSegments}
+              segmentOptions={shell.config?.segment_options ?? []}
+              callsPerSegment={shell.config?.calls_per_segment}
+              running={store.streaming || store.remoteRunning}
               onToggleCodeMode={() => void sessions.toggleCodeMode()}
               approvalPending={store.approval !== null}
               reasoningEffort={store.reasoningEffort}

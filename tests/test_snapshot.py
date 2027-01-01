@@ -214,8 +214,7 @@ def test_emit_interrupt_maps_approval_budget_and_stop():
 
     reason = emit_interrupt(events, [Intr({"reason": "budget_limit", "calls": 200, "budget": 200})])
     assert reason == "budget_limit"
-    event = events.get_nowait()
-    assert event == {"type": "budget_limit", "calls": 200, "budget": 200}
+    assert events.empty()  # 由 worker 收尾时决定发不发
 
     reason = emit_interrupt(events, [Intr({"reason": "stopped by user"})])
     assert reason == "stopped by user"

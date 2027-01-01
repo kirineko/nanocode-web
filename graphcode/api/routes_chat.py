@@ -49,6 +49,7 @@ def spawn_worker_locked(
     compact_request: dict | None = None,
     resume_value: str | None = None,
     images: list[str] | None = None,
+    max_segments: int = 1,
 ) -> None:
     """在已持有 session.lock 的前提下启动 worker。
 
@@ -75,7 +76,7 @@ def spawn_worker_locked(
         )
     thread = threading.Thread(
         target=agent_worker,
-        args=(session, events, user_message, compact_request, resume_value, images),
+        args=(session, events, user_message, compact_request, resume_value, images, max_segments),
         daemon=True,
     )
     try:
@@ -181,7 +182,7 @@ def chat(req: ChatRequest):
                     session.auto_title = bool(req.auto_title)
                 session.workspace = workspace
                 session.provider = provider
-                spawn_worker_locked(session, events, message, images=images or None)
+                spawn_worker_locked(session, events, message, images=images or None, max_segments=req.max_segments)
             except Exception as err:
                 session.lock.release()
                 return error_stream(f"{type(err).__name__}: {err}")
@@ -249,12 +250,14 @@ def resume(req: ResumeRequest):
     session_id, session = get_session(session_id)
     return start_run(
         session,
-        resume_value=req.action,
+        resume_value=f"extend:{req.additional_segments}" if req.additional_segments else req.action,
         precondition=lambda: (
             "没有可恢复的中断点"
             if not has_pending_work(session_id)
             else "有工具调用等待人工审批，请先批准或拒绝"
             if pending_approval(session_id) is not None
+            else "只能在预算暂停时追加段数"
+            if req.additional_segments and (req.action != "continue" or pending_budget_limit(session_id) is None)
             else "当前挂起不能按阶段预算停止，请刷新后重试"
             if req.action == "stop" and pending_budget_limit(session_id) is None
             else None

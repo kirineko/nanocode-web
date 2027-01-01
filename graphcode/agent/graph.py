@@ -22,6 +22,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
 from langgraph.types import Command, interrupt
 
+from graphcode.agent.budget import TaskBudget, new_budget, next_segment
 from graphcode.agent.codemode import code_node, new_script
 from graphcode.agent.compact import compact_node, needs_compaction
 from graphcode.agent.history import pending_tool_call
@@ -54,6 +55,7 @@ class MessagesState(TypedDict):
     # 并给缺少 id 的消息(如 tool_node 产出的 ToolMessage)补上 id,便于精确替换/删除
     messages: Annotated[list[AnyMessage], add_messages]
     llm_calls: int
+    task_budget: TaskBudget
     summary: str  # 压缩后的历史摘要(空串 = 还没压缩过)
     compact_request: dict | None  # 手动压缩请求,{"focus": str};None 表示没有
     compaction: dict | None  # 最近一次压缩的信息(tokens/条数/是否手动),给 UI 用
@@ -287,17 +289,24 @@ def limit_node(state: dict):
     的 ToolMessage 再 END,就永久失去无损续跑的机会;恢复时也不能让 llm_call 消费普通
     用户消息,否则旧工具调用和排队输入会交错。只有用户明确停止时才补齐未执行结果。
     """
+    budget = state.get("task_budget")
+    if not budget:
+        budget = new_budget()
+        budget["total_calls"] = int(state.get("llm_calls", 0))
     decision = interrupt(
         {
             "reason": "budget_limit",
+            "task_budget": budget,
             "node": "limit_node",
             "calls": int(state.get("llm_calls", 0)),
             "budget": MAX_LLM_CALLS,
         }
     )
-    if decision == "continue":
+    if decision in ("continue", "auto") or (isinstance(decision, str) and decision.startswith("extend:")):
         # llm_call 会在下一次模型调用时把它加为 1;这里必须先归零,否则路由又回 limit。
-        return Command(update={"llm_calls": 0}, goto="tool_node")
+        return Command(
+            update={"llm_calls": 0, "task_budget": next_segment(budget, decision)}, goto="tool_node"
+        )
     last_message = state["messages"][-1]
     results = [
         ToolMessage(
@@ -317,10 +326,8 @@ def should_continue(state: MessagesState) -> Literal["tool_node", "limit_node", 
 
     # If the LLM makes a tool call, then perform an action
     if isinstance(last_message, AIMessage) and last_message.tool_calls:
-        # 已请求暂停:交给 tool_node 入口 interrupt,保住这个挂起点
-        if is_cancelled():
-            return "tool_node"
-        # 步数预算按本轮计数(state.llm_calls 在收到 HumanMessage 时重置为 1);
+        # 恰好在段尾停止也必须保留预算中断,否则恢复后能多跑一次模型。
+        # 未到预算的停止仍由 tool_node 入口处理。
         # 用状态里的计数而不是数消息,压缩历史删掉消息也不会把预算清零
         if state.get("llm_calls", 0) >= MAX_LLM_CALLS:
             return "limit_node"

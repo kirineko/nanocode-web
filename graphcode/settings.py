@@ -174,6 +174,9 @@ TASK_LIST_TEXT_MAX = 160
 # Agent loop:每段最多 200 次 LLM 调用;到顶在工具执行前 interrupt,用户可续期或停止。
 # 不把数值直接调大:预算用于防失控/控成本,recursion_limit 只兜路由死循环。
 MAX_LLM_CALLS = 200
+# 一次显式授权最多 10 段,按每段 200 次限制无人值守期间的主模型调用。
+TASK_SEGMENT_OPTIONS = (3, 5, 10)
+MAX_TASK_SEGMENTS = max(TASK_SEGMENT_OPTIONS)
 # 只读研究子代理的独立预算:比主 Agent 小,避免大量网页/代码原文反向灌进主上下文。
 RESEARCH_MAX_LLM_CALLS = 12
 RESEARCH_TIMEOUT = 120  # 单次子代理模型调用上限(秒);总体还受主会话停止信号控制

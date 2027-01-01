@@ -57,6 +57,15 @@ export type BudgetLimit = {
   budget: number;
 };
 
+export type TaskProgress = BudgetLimit & {
+  current_segment: number;
+  max_segments: number;
+  total_calls: number;
+  total_tokens: number;
+  /** 用户是否一次授权过多段;段号本身会随「继续下一段」递增 */
+  long_task: boolean;
+};
+
 /** 待人工审批的工具调用(bash / write / edit / delete / job_start) */
 export type ApprovalRequest = {
   /** tool_call_id */
@@ -141,6 +150,7 @@ export type SessionStatus = {
   queued_messages: QueuedInput[];
   pending_approval?: ApprovalRequest | null;
   pending_budget_limit?: BudgetLimit | null;
+  task_progress?: TaskProgress | null;
   context: ContextUsage;
   summary: string;
   compaction: CompactionInfo | null;
@@ -233,6 +243,8 @@ export type SearchProviderView = {
 
 /** 配置概览(/api/config):模型服务 + 搜索服务(都脱敏) */
 export type ConfigView = {
+  segment_options: number[];
+  calls_per_segment: number;
   /** 全局默认的模型服务名(新会话照它建;每个会话可以单独绑别家) */
   provider: string;
   /** 显式配置的临时故障备用服务;不改写会话永久 provider */
@@ -280,6 +292,7 @@ export type SessionDetail = SessionMeta & {
   /** 待人工审批的工具调用(没有则为 null) */
   pending_approval?: ApprovalRequest | null;
   pending_budget_limit?: BudgetLimit | null;
+  task_progress?: TaskProgress | null;
   context: ContextUsage;
   /** 压缩后的历史摘要(空串 = 还没压缩过) */
   summary: string;

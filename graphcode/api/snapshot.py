@@ -3,7 +3,7 @@
 from langchain_core.messages import BaseMessage
 
 from graphcode import config, storage
-from graphcode.agent import agent as agent_graph
+from graphcode.agent import agent as agent_graph, graph
 from graphcode.agent.usage import context_usage
 from graphcode.api.runtime import config_for, session_provider
 from graphcode.common.runtime import reset_code_mode, set_code_mode
@@ -42,14 +42,17 @@ def pending_budget_limit(session_id: str) -> dict | None:
 def _pending_budget_limit(snapshot) -> dict | None:
     if snapshot is None:
         return None
-    for intr in getattr(snapshot, "interrupts", ()) or ():
-        value = getattr(intr, "value", None)
-        if isinstance(value, dict) and value.get("reason") == "budget_limit":
-            return {
-                "calls": int(value.get("calls") or 0),
-                "budget": int(value.get("budget") or 0),
-            }
-    return None
+    interrupts = getattr(snapshot, "interrupts", ()) or ()
+    if len(interrupts) != 1:
+        return None
+    value = getattr(interrupts[0], "value", None)
+    if not isinstance(value, dict) or value.get("reason") != "budget_limit":
+        return None
+    return {
+        "task_budget": value.get("task_budget"),
+        "calls": int(value.get("calls") or 0),
+        "budget": int(value.get("budget") or 0),
+    }
 
 
 def _pending_work(snapshot) -> bool:
@@ -96,6 +99,14 @@ def _pending_approval(snapshot) -> dict | None:
     return None
 
 
+def task_progress(values: dict) -> dict | None:
+    """实时事件与重连后的展示使用同一份检查点字段。"""
+    budget = values.get("task_budget")
+    if not budget:
+        return None
+    return {**budget, "calls": values.get("llm_calls", 0), "budget": graph.MAX_LLM_CALLS}
+
+
 def session_state(session_id: str, running: bool = False) -> dict:
     """一次 checkpoint 读取算出的会话状态:能否恢复 / 待审批 / 上下文 / 摘要 / 压缩记录 / 用量。
 
@@ -111,7 +122,8 @@ def session_state(session_id: str, running: bool = False) -> dict:
         "script_calls": {script["id"]: script["trace"]} if script else {},
         "can_resume": not running and _pending_work(snapshot),
         "pending_approval": _pending_approval(snapshot),
-        "pending_budget_limit": _pending_budget_limit(snapshot),
+        "pending_budget_limit": None if running else _pending_budget_limit(snapshot),
+        "task_progress": task_progress(values),
         "context": context,
         "summary": str(values.get("summary") or ""),
         "compaction": compaction if isinstance(compaction, dict) else None,

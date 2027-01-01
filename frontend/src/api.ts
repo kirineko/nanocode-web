@@ -50,6 +50,7 @@ import type {
   SessionUsage,
   SlashCommand,
   TaskList,
+  TaskProgress,
   TranscriptImage,
 } from "./types";
 
@@ -101,6 +102,7 @@ export type AgentEvent =
       /** 脚本里的调用:对应的 code_mode 卡片 */
       parent_id?: string;
     }
+  | { type: "task_progress" | "segment_continue"; progress: TaskProgress }
   | { type: "budget_limit"; calls: number; budget: number }
   | { type: "stopped"; resumable?: boolean }
   | {
@@ -193,6 +195,7 @@ export type ChatPayload = {
   images: string[];
   approvalRequired: boolean;
   codeMode: boolean;
+  maxSegments: number;
   reasoningEffort: ReasoningEffort;
   /** 工作区目录(绝对路径;空串 = 默认工作区) */
   workspace: string;
@@ -217,6 +220,7 @@ export async function chatStream(
     images: payload.images,
     approval_required: payload.approvalRequired,
     code_mode: payload.codeMode,
+    max_segments: payload.maxSegments,
     reasoning_effort: payload.reasoningEffort,
     workspace: payload.workspace,
     auto_title: payload.autoTitle,
@@ -314,8 +318,9 @@ export async function resumeStream(
   action: "continue" | "stop",
   onEvent: (event: AgentEvent) => void,
   signal?: AbortSignal,
+  additionalSegments?: number,
 ): Promise<void> {
-  return streamNdjson("/api/resume", { session_id: sessionId, action }, onEvent, signal);
+  return streamNdjson("/api/resume", { session_id: sessionId, action, additional_segments: additionalSegments }, onEvent, signal);
 }
 
 /** 人工审批:批准或拒绝一个 bash/write/edit 工具调用,批准后后端继续执行 */

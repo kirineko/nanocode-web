@@ -204,6 +204,10 @@ export function createEventHandler(store: ChatStore, slice: ChatSlice, parts: Pa
         slice.setBanner(text);
         break;
       }
+      case "segment_continue":
+      case "task_progress":
+        slice.setTaskProgress(event.progress);
+        break;
       case "budget_limit":
         slice.setBudgetLimit({ calls: event.calls, budget: event.budget });
         slice.setCanResume(true);
@@ -273,7 +277,10 @@ export function createEventHandler(store: ChatStore, slice: ChatSlice, parts: Pa
         // 正式放回对话里,再另起一个空的助手回合接后续 token —— 不另起的话
         // 新答案会接着写进上一轮那个助手气泡里(同一条流的 token 都往那儿写)
         flushTokens();
-        const prev = slice.turnsRef.current;
+        // 续跑时先垫的空助手回合还没写进内容,留着会在插入的用户消息上方多一块空白
+        const turns = slice.turnsRef.current;
+        const tail = turns[turns.length - 1];
+        const prev = tail?.role === "assistant" && tail.parts.length === 0 ? turns.slice(0, -1) : turns;
         const items = event.items;
         for (const item of items) consumedIds.add(item.id);
         slice.setQueued((cur) => cur.filter((q) => !items.some((i) => i.id === q.id)));
@@ -355,6 +362,7 @@ export function useChatRun(
     const alreadyRunning = localStream || slice.remoteRunning;
     if (!alreadyRunning) {
       slice.setStopping(false);
+      slice.setTaskProgress(null);
       slice.setStreaming(true);
     }
     // 用户主动发消息:即使刚才翻过历史,也重新跟随到底部
@@ -396,6 +404,7 @@ export function useChatRun(
           images: attached.map((image) => image.url),
           approvalRequired: slice.approvalRequired,
           codeMode: slice.codeMode,
+          maxSegments: alreadyRunning ? 1 : slice.maxSegments,
           reasoningEffort: slice.reasoningEffort,
           workspace: slice.workspace,
           provider: slice.provider,
@@ -405,6 +414,8 @@ export function useChatRun(
           mode,
         },
         (event) => {
+          // 只授权本次发送。请求未被接受时保留选择,便于重试。
+          if (event.type === "meta") slice.setMaxSegments(1);
           gotEvent = true;
           handle(event);
         },
@@ -440,6 +451,11 @@ export function useChatRun(
       // 当前那条流还在跑时不改 streaming / 不拉历史(会把正在流的那一轮冲掉),
       // 由它自己收尾时对齐;会话没在跑时(比如别的窗口抢先起了 worker)才自己收尾
       if (!alreadyRunning) {
+        // 别处抢先起了运行:排队消息不带段数授权,要说清楚,也别让选择套到下一条上
+        if (slice.maxSegments > 1) {
+          slice.setMaxSegments(1);
+          slice.setBanner("这个会话已在运行，消息已排队；本次选择的长任务段数没有生效。");
+        }
         if (slice.abortRef.current === abort) slice.abortRef.current = null;
         slice.setStreaming(false);
         slice.setStopping(false);

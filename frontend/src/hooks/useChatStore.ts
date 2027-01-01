@@ -36,6 +36,7 @@ import type {
   SessionMeta,
   SessionUsage,
   TaskList,
+  TaskProgress,
   ToolResultUpdate,
   QueuedInput,
   Turn,
@@ -67,6 +68,8 @@ export type SessionState = {
   stopping: boolean;
   canResume: boolean;
   budgetLimit: BudgetLimit | null;
+  taskProgress: TaskProgress | null;
+  maxSegments: number;
   remoteRunning: boolean;
   approval: ApprovalRequest | null;
   banner: string | null;
@@ -100,6 +103,8 @@ const emptyState = (): SessionState => ({
   stopping: false,
   canResume: false,
   budgetLimit: null,
+  taskProgress: null,
+  maxSegments: 1,
   remoteRunning: false,
   approval: null,
   banner: null,
@@ -138,6 +143,10 @@ export type ChatSlice = {
   canResume: boolean;
   setCanResume: Dispatch<SetStateAction<boolean>>;
   budgetLimit: BudgetLimit | null;
+  taskProgress: TaskProgress | null;
+  maxSegments: number;
+  setTaskProgress: Dispatch<SetStateAction<TaskProgress | null>>;
+  setMaxSegments: Dispatch<SetStateAction<number>>;
   setBudgetLimit: Dispatch<SetStateAction<BudgetLimit | null>>;
   remoteRunning: boolean;
   setRemoteRunning: Dispatch<SetStateAction<boolean>>;
@@ -199,6 +208,7 @@ export type ChatSlice = {
     task_list: TaskList;
     usage?: SessionUsage;
     pending_budget_limit?: BudgetLimit | null;
+    task_progress?: TaskProgress | null;
   }) => void;
   /** 流结束后用后端流水对齐本桶已加载的窗口(从窗口第一条开始取,不重传没加载的部分) */
   syncFromServer: () => Promise<void>;
@@ -321,6 +331,10 @@ export function useChatStore(): ChatStore {
         return read(k()).canResume;
       },
       setCanResume: field(k, "canResume"),
+      get taskProgress() { return read(k()).taskProgress; },
+      setTaskProgress: field(k, "taskProgress"),
+      get maxSegments() { return read(k()).maxSegments; },
+      setMaxSegments: field(k, "maxSegments"),
       get budgetLimit() {
         return read(k()).budgetLimit;
       },
@@ -424,6 +438,7 @@ export function useChatStore(): ChatStore {
         write(k(), {
           queued: detail.queued_messages,
           budgetLimit: detail.pending_budget_limit ?? null,
+          taskProgress: detail.task_progress ?? null,
           context: detail.context ?? null,
           usage: detail.usage ?? null,
           summary: detail.summary ?? "",
@@ -443,6 +458,7 @@ export function useChatStore(): ChatStore {
         write(k(), {
           queued: status.queued_messages,
           budgetLimit: status.pending_budget_limit ?? null,
+          taskProgress: status.task_progress ?? null,
           context: status.context ?? null,
           summary: status.summary ?? "",
           compaction: status.compaction ?? null,
@@ -590,6 +606,10 @@ export function useChatStore(): ChatStore {
     get canResume() {
       return active.canResume;
     },
+    get taskProgress() { return active.taskProgress; },
+    setTaskProgress: active.setTaskProgress,
+    get maxSegments() { return active.maxSegments; },
+    setMaxSegments: active.setMaxSegments,
     get budgetLimit() {
       return active.budgetLimit;
     },

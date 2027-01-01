@@ -12,9 +12,11 @@ from langgraph.types import Command
 
 from graphcode import config as app_config
 from graphcode.agent import RECURSION_LIMIT, agent
+from graphcode.agent.budget import can_continue, new_budget
 from graphcode.agent.tool_selection import select_tool_groups
 from graphcode.common.runtime import set_loaded_tool_groups, set_session_id, set_skill_tools, start_log_run, workspace
 from graphcode.common.skills import expand_command
+from graphcode.settings import MAX_TASK_SEGMENTS
 
 
 def cli_config(thread_no: int) -> RunnableConfig:
@@ -101,7 +103,7 @@ def run_compact(config: RunnableConfig, focus: str) -> None:
         )
 
 
-def main() -> None:
+def main(max_segments: int = 1) -> None:
     from graphcode.common.logging_setup import setup_logging
 
     setup_logging()
@@ -138,6 +140,8 @@ def main() -> None:
         result = agent.invoke(
             {
                 "messages": [HumanMessage(content=content)],
+                "llm_calls": 0,
+                "task_budget": new_budget(max_segments),
                 "tool_groups": list(select_tool_groups(user_input)),
             },
             config=config,
@@ -151,19 +155,27 @@ def main() -> None:
             budget = pending_budget_of(result)
             if budget is None:
                 break
+            progress = budget.get("task_budget")
+            if progress and len(result.get("__interrupt__") or []) == 1 and can_continue(progress):
+                print(
+                    f"自动进入第 {progress['current_segment'] + 1}/{progress['max_segments']} 段，"
+                    f"累计 {progress['total_calls']} 次主模型调用，已报告 {progress['total_tokens']} tokens"
+                )
+                result = agent.invoke(Command(resume="auto"), config=config)
+                continue
             calls = int(budget.get("calls") or 0)
             budget_max = int(budget.get("budget") or 0)
             try:
                 answer = input(
                     f"\n本段 {calls} 次模型调用已完成（上限 {budget_max}）。"
-                    "继续下一段? [y/N] "
+                    f"输入 y 继续一段，或输入 1–{MAX_TASK_SEGMENTS} 追加段数，回车停止 [N] "
                 ).strip().lower()
             except EOFError:
                 answer = "n"
-            result = agent.invoke(
-                Command(resume="continue" if answer in ("y", "yes") else "stop"),
-                config=config,
-            )
+            decision = "continue" if answer in ("y", "yes") else "stop"
+            if answer in {str(n) for n in range(1, MAX_TASK_SEGMENTS + 1)}:
+                decision = f"extend:{answer}"
+            result = agent.invoke(Command(resume=decision), config=config)
         messages = result["messages"]
 
         # 只回显最终回复(无 tool_calls 的最后一条 AI 消息)

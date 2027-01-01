@@ -7,13 +7,14 @@ import time
 from typing import Any, cast, override
 
 from langchain.chat_models import init_chat_model
-from langchain.messages import AIMessage, HumanMessage, SystemMessage
+from langchain.messages import AIMessage, SystemMessage
 from langchain_core.messages import message_chunk_to_message
 from langchain_core.runnables import RunnableConfig
 from langchain_deepseek import ChatDeepSeek
 from langgraph.types import interrupt
 
 from graphcode import config, storage
+from graphcode.agent.budget import new_budget
 from graphcode.agent.history import (
     ensure_tool_results,
     evict_old_tool_results,
@@ -419,9 +420,12 @@ def llm_call(state: dict, config: RunnableConfig | None = None):
     # 修复后要写回状态(和下面的截短/替身一样),否则每轮都重算。
     messages, repaired = repair_empty_assistant(messages)
 
-    # 用户消息到达即重置步数预算(和「本轮第一次调用模型」同一个语义)
-    last = messages[-1]
-    llm_calls = 1 if isinstance(last, HumanMessage) else state.get("llm_calls", 0) + 1
+    # 新任务由入口显式清零。插队、通知和压缩都会改变最后一条消息,不能据此续期。
+    budget = state.get("task_budget") or new_budget()
+    llm_calls = state.get("llm_calls", 0) + 1
+    if not state.get("task_budget"):
+        # 老检查点只有本段计数,恢复时将其计入累计值。
+        budget["total_calls"] = llm_calls - 1
 
     # 较早的超大工具**参数**截短(write.content / edit.old_text 这些占上下文 21%~44%),
     # 再把较早的超大工具**结果**换成头尾预览(完整内容落盘)。两层都是带滞后预算的:一动就
@@ -501,6 +505,11 @@ def llm_call(state: dict, config: RunnableConfig | None = None):
     return {
         "messages": [*repaired, *shrunk, *evicted, *queued_input, *notice_input, response],
         "llm_calls": llm_calls,
+        "task_budget": {
+            **budget,
+            "total_calls": budget["total_calls"] + 1,
+            "total_tokens": budget["total_tokens"] + int(usage_meta.get("total_tokens") or 0),
+        },
         "user_input": None,
         "tool_groups": list(selected_groups),
         "tool_code_mode": code_mode_enabled(),

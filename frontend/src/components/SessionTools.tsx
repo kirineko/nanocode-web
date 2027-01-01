@@ -1,4 +1,4 @@
-/** 输入区工具条:会话级设置与操作。
+/** 输入区工具条:会话级设置与操作(「长任务」例外,只授权本次发送)。
  *
  *  原先这些都挤在顶栏里(顶栏放不下会互相压住):人工审批开关、思考强度、压缩上下文、摘要。
  *  它们都是「下一轮/这一轮对话怎么跑」的设置,跟着输入区更好找,顶栏只留状态显示。
@@ -18,6 +18,11 @@ type Props = {
   onToggleApproval: () => void;
   approvalPending: boolean;
   codeMode: boolean;
+  maxSegments: number;
+  onSegments: (segments: number) => void;
+  segmentOptions: number[];
+  callsPerSegment?: number;
+  running: boolean;
   onToggleCodeMode: () => void;
   reasoningEffort: ReasoningEffort;
   onChangeReasoning: (effort: ReasoningEffort) => void;
@@ -52,6 +57,29 @@ export function SessionTools(props: Props) {
         }
       />
       <CodeModeToggle enabled={props.codeMode} onToggle={props.onToggleCodeMode} />
+      {!props.running && props.callsPerSegment && props.segmentOptions.length > 0 && (
+        <label
+          className={`effort-select segment-choice${props.maxSegments > 1 ? " enabled" : ""}`}
+          title={`仅用于下次发送，每段最多 ${props.callsPerSegment} 次主模型调用。关闭页面仍会执行，审批时暂停。`}
+        >
+          <span>长任务</span>
+          <select
+            aria-label="长任务总段数"
+            value={props.maxSegments}
+            onChange={(event) => props.onSegments(Number(event.target.value))}
+          >
+            <option value={1}>关闭</option>
+            {props.segmentOptions.map((n) => (
+              <option key={n} value={n}>{n} 段</option>
+            ))}
+          </select>
+        </label>
+      )}
+      {!props.running && props.maxSegments > 1 && props.callsPerSegment && (
+        <span className="segment-note">
+          仅本次 · 最多 {props.maxSegments * props.callsPerSegment} 次主模型调用 · 关闭页面仍会继续
+        </span>
+      )}
       <ProviderSelect
         providers={props.providers}
         value={props.provider}

@@ -26,7 +26,7 @@ from graphcode.providers import (
     Provider,
     SearchProvider,
 )
-from graphcode.settings import AUTO_COMPACT_PERCENT_OPTIONS, DEFAULT_CWD
+from graphcode.settings import AUTO_COMPACT_PERCENT_OPTIONS, DEFAULT_CWD, MAX_LLM_CALLS, TASK_SEGMENT_OPTIONS
 
 router = APIRouter()
 
@@ -91,6 +91,8 @@ def config_view() -> dict:
     return {
         # 全局默认的模型服务(新会话照它建;每个会话可以在输入区单独绑别家)
         "provider": active.name,
+        "segment_options": list(TASK_SEGMENT_OPTIONS),
+        "calls_per_segment": MAX_LLM_CALLS,
         "fallback": {
             "enabled": bool(config._load().get("fallback_enabled")),
             "provider": str(config._load().get("fallback_provider") or ""),

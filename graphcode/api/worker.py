@@ -19,10 +19,11 @@ from langgraph.types import Command
 
 from graphcode import config, storage
 from graphcode.agent import agent as agent_graph, naming
+from graphcode.agent.budget import can_continue, new_budget
 from graphcode.agent.codemode import interrupted_receipt
 from graphcode.agent.graph import RECURSION_LIMIT
 from graphcode.agent.history import pending_tool_call
-from graphcode.api.runtime import SESSIONS, SESSIONS_LOCK, EventQueue, Session, config_for, publish_queue
+from graphcode.api.runtime import SESSIONS, SESSIONS_LOCK, SHUTDOWN, EventQueue, Session, config_for, publish_queue
 from graphcode.api.snapshot import (
     approval_payload,
     context_brief,
@@ -30,6 +31,8 @@ from graphcode.api.snapshot import (
     load_context,
     load_messages,
     pending_approval,
+    pending_budget_limit,
+    task_progress,
 )
 from graphcode.common.capture import ImageCapture
 from graphcode.common.notices import subscribe, unsubscribe
@@ -156,7 +159,11 @@ def emit_chunk(events: queue.Queue, msg: Any, replay_ai_ids: set[str | None]) ->
 
 
 def emit_interrupt(events: queue.Queue, update: Any) -> str | None:
-    """翻译挂起类型;预算暂停不是错误,也不是等待审批的工具弹窗。"""
+    """翻译挂起类型;预算暂停不是错误,也不是等待审批的工具弹窗。
+
+    budget_limit 不在这里发:要等 worker 收尾时在队列锁内确认不会自动续跑,
+    否则界面会先弹出人工确认又自己消失。
+    """
     interrupted_reason: str | None = None
     for intr in update or ():
         value = getattr(intr, "value", None)
@@ -166,14 +173,6 @@ def emit_interrupt(events: queue.Queue, update: Any) -> str | None:
         reason = str(value.get("reason") or "stopped")
         if reason == "approval":
             events.put({"type": "approval_request", **approval_payload(value)})
-        elif reason == "budget_limit":
-            events.put(
-                {
-                    "type": "budget_limit",
-                    "calls": int(value.get("calls") or 0),
-                    "budget": int(value.get("budget") or 0),
-                }
-            )
         interrupted_reason = reason
     return interrupted_reason
 
@@ -243,6 +242,7 @@ def run_stream(
     compact_request: dict | None,
     resume_value: str | None,
     images: list[str] | None,
+    max_segments: int = 1,
 ) -> str | None:
     """跑一遍图并把事件翻译进队列;返回挂起原因。"""
     from graphcode.agent.tool_selection import select_tool_groups
@@ -286,6 +286,8 @@ def run_stream(
         log_messages(session.session_id, receipts)
         emit_tool_ends(events, receipts)
         input_state = {
+            "llm_calls": 0,
+            "task_budget": new_budget(max_segments),
             "messages": [
                 *receipts,
                 HumanMessage(content=user_content(content, images), id=message_id),
@@ -299,6 +301,8 @@ def run_stream(
             [HumanMessage(content=user_content(user_message, images), id=message_id)],
         )
 
+    if user_message is not None and max_segments > 1:
+        events.put({"type": "task_progress", "progress": task_progress(input_state)})
     capture = image_capture()
     interrupted_reason: str | None = None
     compacting_notified = False
@@ -330,6 +334,12 @@ def run_stream(
                         continue
                     if node_name.startswith("__") or not isinstance(update, dict):
                         continue
+                    progress = task_progress(update)
+                    if progress:
+                        events.put({
+                            "type": "segment_continue" if node_name == "limit_node" else "task_progress",
+                            "progress": progress,
+                        })
                     new_messages = update.get("messages", [])
                     if node_name == "llm_call":
                         if capture is not None:
@@ -417,6 +427,7 @@ def _run_round(
     compact_request: dict | None,
     resume_value: str | None,
     images: list[str] | None,
+    max_segments: int = 1,
 ) -> str | None:
     """每轮在独立 Context 中执行,异常退出也不会把工具组、审批或停止信号带到下一轮。"""
     set_session_id(session.session_id)
@@ -451,7 +462,7 @@ def _run_round(
         logger.debug("启动自动命名线程失败", exc_info=True)
     try:
         interrupted_reason = run_stream(
-            session, events, user_message, compact_request, resume_value, images
+            session, events, user_message, compact_request, resume_value, images, max_segments
         )
     except GraphRecursionError:
         # 正常不会走到:阶段预算在 limit_node 暂停,recursion_limit 只防路由死循环
@@ -495,6 +506,7 @@ def agent_worker(
     compact_request: dict | None = None,
     resume_value: str | None = None,
     images: list[str] | None = None,
+    max_segments: int = 1,
 ) -> None:
     """整条流共用一个 worker 和会话锁,避免续跑线程和新请求抢同一个 checkpoint。"""
     subscription = None
@@ -511,17 +523,24 @@ def agent_worker(
         session.provider or "(默认)",
         "开" if session.code_mode else "关",
     )
+    # 只有人工续期需要处理暂停期间攒下的消息;"auto" 和审批续跑不算重新授权。
+    reauthorizing = resume_value is not None and (resume_value == "continue" or resume_value.startswith("extend:"))
     try:
         subscription = subscribe(session.session_id, events.put)
         while True:
             try:
+                if reauthorizing:
+                    reauthorizing = False
+                    take_queued_on_resume(session, events)
                 if session.handing_off:
                     # 迟到的插队可能碰上自然结束的图。只有实际挂起时才有 interrupt 可恢复。
                     resume_value = enqueue_queued(session, events, reason)
                     user_message = compact_request = images = None
                 reason = Context().run(
-                    _run_round, session, events, user_message, compact_request, resume_value, images
+                    _run_round, session, events, user_message, compact_request, resume_value, images, max_segments
                 )
+                # 在会话锁内读取唯一的持久化中断,读库失败也走 worker 的错误收尾。
+                limit = pending_budget_limit(session.session_id) if reason == "budget_limit" and not session.deleted else None
             except Exception as err:
                 logger.exception("worker 出错")
                 events.put({"type": "error", "content": f"{type(err).__name__}: {err}"})
@@ -532,6 +551,14 @@ def agent_worker(
                 break
             with session.queued_lock:
                 stopped = session.stop_signal.clear()
+                if limit and not session.deleted:
+                    # 浏览器断流只关闭事件投递。停止决定和用户还没看过的等待消息优先于自动续期。
+                    unseen = any(not item.get("acknowledged") for item in session.queued)
+                    if not stopped and not unseen and not SHUTDOWN.is_set() and can_continue(limit.get("task_budget")):
+                        user_message = compact_request = images = None
+                        resume_value = "auto"
+                        continue
+                    events.put({"type": "budget_limit", "calls": limit["calls"], "budget": limit["budget"]})
                 # 等审批时普通排队不能替用户作决定。只有显式插队才作废挂起的调用。
                 wait_approval = reason == "approval" and not any(
                     item["mode"] == "interrupt" for item in session.queued
@@ -556,6 +583,24 @@ def agent_worker(
         events.put(None)
 
 
+def take_queued_on_resume(session: Session, events: EventQueue) -> None:
+    """预算暂停后用户选择继续时,处理暂停期间仍在队列里的消息。
+
+    「优先处理」的消息(连同整批,保持 FIFO)并入当前任务,沿用预算且不取消挂起的工具;
+    只有「稍后处理」时继续排队,但标记为用户已看过,否则它会让刚追加的段数在下一个段末就暂停。
+    """
+    if pending_budget_limit(session.session_id) is None:
+        return
+    with session.queued_lock:
+        if not any(item["mode"] == "interrupt" for item in session.queued):
+            for item in session.queued:
+                item["acknowledged"] = True
+            return
+        session.handing_off, session.queued = session.queued, []
+    # 传挂起原因是为了保留挂起节点和预算;返回的插队暗号不用,续跑仍按用户的选择。
+    enqueue_queued(session, events, "budget_limit")
+
+
 def enqueue_queued(session: Session, events: EventQueue, reason: str | None) -> str | None:
     """先提交 checkpoint 再记流水。写失败由外层把整批放回队首,仍可撤销。"""
     queued = session.handing_off
@@ -565,9 +610,11 @@ def enqueue_queued(session: Session, events: EventQueue, reason: str | None) -> 
     snapshot = agent_graph.get_state(cfg)
     existing = snapshot.values.get("user_input") or []
     # 自然结束时从图入口重新路由;挂起时保留原节点,让它补齐被取消的工具结果。
-    agent_graph.update_state(
-        cfg, {"user_input": [*existing, *messages]}, as_node=START if not reason else None
-    )
+    changes: dict[str, Any] = {"user_input": [*existing, *messages]}
+    if not reason:
+        # 自然结束后消费的排队消息是独立任务,不能继承上一轮的长任务授权。
+        changes.update(llm_calls=0, task_budget=new_budget())
+    agent_graph.update_state(cfg, changes, as_node=START if not reason else None)
     log_messages(session.session_id, messages)
     session.capture = None  # 排队消息是新的一轮
     with session.queued_lock:
@@ -581,6 +628,9 @@ def enqueue_queued(session: Session, events: EventQueue, reason: str | None) -> 
             for msg in messages
         ],
     })
+    if not reason:
+        # 首次模型调用返回前界面不能一直挂着上一个任务的进度。
+        events.put({"type": "task_progress", "progress": task_progress(changes)})
     return "interrupt" if reason else None
 
 

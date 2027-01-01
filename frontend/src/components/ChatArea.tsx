@@ -6,7 +6,7 @@ import remarkGfm from "remark-gfm";
 import ReactMarkdown from "react-markdown";
 import "highlight.js/styles/github.css";
 import { FALLBACK_TOOL_ICON, TOOL_ICONS } from "../constants";
-import type { BudgetLimit, QueuedInput, ScriptCall, ToolPart, Turn } from "../types";
+import type { TaskProgress, BudgetLimit, QueuedInput, ScriptCall, ToolPart, Turn } from "../types";
 import { splitCommand } from "../utils/slashCommands";
 import { ImageGallery, LightboxProvider, UserImage } from "./ImageLightbox";
 import {
@@ -28,6 +28,8 @@ type Props = {
   streaming: boolean;
   canResume: boolean;
   budgetLimit: BudgetLimit | null;
+  taskProgress: TaskProgress | null;
+  segmentOptions: number[];
   remoteRunning: boolean;
   approvalPending: boolean;
   banner: string | null;
@@ -42,7 +44,7 @@ type Props = {
   skillNames: Set<string>;
   chatRef: { current: HTMLElement | null };
   onScroll: () => void;
-  onResume: (action?: "continue" | "stop") => void;
+  onResume: (action?: "continue" | "stop", segments?: number) => void;
   onLoadMore: () => void;
 };
 
@@ -55,7 +57,7 @@ export function ChatArea(props: Props) {
 }
 
 function Transcript(props: Props) {
-  const { turns, streaming } = props;
+  const { turns, streaming, taskProgress: progress } = props;
   const live = streaming || props.remoteRunning;
   // 精简模式的分组:一次提问 = 用户回合 + 它后面的全部 assistant 回合。
   // reuseExchanges:流式期间没变化的组沿用上次的对象引用,只有正在变的那一组重渲染
@@ -129,11 +131,23 @@ function Transcript(props: Props) {
           </div>
         </div>
       ))}
+      {progress?.long_task && (
+        <div className="segment-progress" role="status">
+          <strong>长任务 {progress.current_segment}/{progress.max_segments} 段</strong>
+          <span>{progress.calls === 0 && live ? (progress.current_segment === 1 ? "正在启动" : "正在进入下一段") : `本段 ${progress.calls}/${progress.budget} 次`}</span>
+          <span>累计 {progress.total_calls} 次主模型调用</span>
+          <span title="仅统计主模型返回的用量，不含研究、摘要和重试">
+            {progress.total_tokens ? `${progress.total_tokens.toLocaleString()} tokens` : "用量未报告"}
+          </span>
+        </div>
+      )}
       {props.canResume && !streaming && !props.remoteRunning && !props.approvalPending && (
         <div className={`resume-hint${props.budgetLimit ? " budget" : ""}`}>
           <span>
             {props.budgetLimit
-              ? `本段 ${props.budgetLimit.calls} 次模型调用已完成，进度已保存。`
+              ? (progress?.long_task && progress.current_segment === progress.max_segments
+                  ? "已达到授权段数，进度已保存。"
+                  : `本段 ${props.budgetLimit.calls} 次模型调用已完成，进度已保存。`)
               : "检测到上次运行有未完成的步骤，可从检查点继续。"}
           </span>
           <div className="resume-actions">
@@ -141,6 +155,23 @@ function Transcript(props: Props) {
               <button className="resume-stop" onClick={() => props.onResume("stop")}>
                 停止任务
               </button>
+            )}
+            {props.budgetLimit && props.segmentOptions.length > 0 && (
+              <label className="effort-select">
+                <select
+                  aria-label="追加预算"
+                  value=""
+                  onChange={(e) => {
+                    const n = Number(e.target.value);
+                    if (n && window.confirm(`追加 ${n} 段，最多再调用主模型 ${n * props.budgetLimit!.budget} 次。关闭页面仍会继续，确认追加？`)) {
+                      props.onResume("continue", n);
+                    }
+                  }}
+                >
+                  <option value="" disabled>追加预算</option>
+                  {props.segmentOptions.map(n => <option key={n} value={n}>追加 {n} 段</option>)}
+                </select>
+              </label>
             )}
             <button className="resume-btn" onClick={() => props.onResume("continue")}>
               {props.budgetLimit ? "▶ 继续下一段" : "▶ 继续运行"}

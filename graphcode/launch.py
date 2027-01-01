@@ -16,6 +16,8 @@ from urllib.parse import urlencode
 
 import uvicorn
 
+from graphcode.settings import MAX_TASK_SEGMENTS
+
 DEFAULT_HOST = "127.0.0.1"
 NO_BROWSER_ENV = "GRAPHCODE_NO_BROWSER"
 
@@ -130,6 +132,10 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help=f"不自动打开浏览器(也可用环境变量 {NO_BROWSER_ENV}=1)",
     )
+    parser.add_argument(
+        "--max-segments", type=int, choices=range(1, MAX_TASK_SEGMENTS + 1), default=1,
+        help="chat 每个任务授权的总段数,含首段(默认 1)",
+    )
     return parser
 
 
@@ -162,7 +168,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "chat":
         from graphcode.cli import main as chat_main
 
-        chat_main()
+        chat_main(max_segments=args.max_segments)
         return 0
     try:
         return serve(host=args.host, port=args.port, open_browser=not args.no_browser)
