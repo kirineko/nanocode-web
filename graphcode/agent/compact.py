@@ -28,7 +28,6 @@ from graphcode.agent.usage import context_usage
 from graphcode.common.runtime import current_session_id, is_cancelled, set_loaded_tool_groups
 from graphcode.common.text import image_blocks, message_text, middle_truncate
 from graphcode.settings import (
-    AUTO_COMPACT_RATIO,
     CACHE_WARM_RATIO,
     KEEP_RECENT_MANUAL_MESSAGES,
     KEEP_RECENT_MANUAL_TOKENS,
@@ -314,13 +313,13 @@ def needs_compaction(state: Mapping[str, Any]) -> bool:
         return False
     usage = context_usage(messages, state.get("summary") or "", state.get("compaction"))
     # 窗口按当前 provider/模型来(本地 128K 的模型用 1M 的阈值就等于不压缩了)
-    return usage["tokens"] >= config.context_window() * AUTO_COMPACT_RATIO
+    return usage["tokens"] >= config.context_window() * config.auto_compact_ratio()
 
 
 def compact_node(state: dict, config: RunnableConfig | None = None) -> dict:
     """压缩历史:旧消息交给模型生成摘要,只保留最近若干条原文。
 
-    - 自动压缩:用量达到 AUTO_COMPACT_RATIO 时由路由进入,压缩完继续本轮(llm_call)
+    - 自动压缩:用量达到全局配置的阈值时由路由进入,压缩完继续本轮(llm_call)
     - 手动压缩:compact_request 来自 /api/compact(可带 focus),压缩完直接结束
     """
     if is_cancelled():

@@ -470,7 +470,15 @@ export async function setActiveProvider(
   return postJson<{ ok: boolean; config?: ConfigView }>("/api/config/active", { provider });
 }
 
-/** 显式设置临时故障备用服务 */
+/** 保存全局自动压缩阈值;服务端只接受返回的整十档位 */
+export async function saveAutoCompactPercent(
+  percent: number,
+): Promise<{ ok: boolean; config?: ConfigView; error?: string }> {
+  return postJson<{ ok: boolean; config?: ConfigView }>("/api/config/auto-compact", {
+    percent,
+  });
+}
+
 export async function saveFallback(
   provider: string,
   enabled: boolean,

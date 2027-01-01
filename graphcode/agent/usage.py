@@ -8,7 +8,6 @@ from graphcode import config
 from graphcode.agent.llm import build_system_prompt
 from graphcode.agent.tools import active_tools
 from graphcode.common.text import estimate_message_tokens, estimate_text_tokens
-from graphcode.settings import AUTO_COMPACT_RATIO
 
 # 按工具名组合缓存:工具集不再是常量了 —— 开了 DeepSeek Search 才有 web_search / web_fetch
 # (没开时 schema 少那两条,估算也该少算它们)
@@ -81,7 +80,7 @@ def context_usage(
         "tokens": tokens,
         "window": window,
         "percent": round(tokens / window * 100, 1),
-        "auto_compact_percent": round(AUTO_COMPACT_RATIO * 100, 1),
+        "auto_compact_percent": config.auto_compact_percent(),
         "messages": len(messages),
         "has_summary": bool(summary),
         "exact": exact,

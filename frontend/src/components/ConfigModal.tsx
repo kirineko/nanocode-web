@@ -34,6 +34,7 @@ import {
   clearProviderKey,
   clearSearchProviderKey,
   fetchProviderModels,
+  saveAutoCompactPercent,
   saveFallback,
   saveProvider,
   saveSearchProvider,
@@ -92,6 +93,27 @@ export function ConfigModal(props: Props) {
   const fallbackProvider = config?.fallback.provider ?? "";
   const [fallbackBusy, setFallbackBusy] = useState(false);
   const [fallbackNotice, setFallbackNotice] = useState<Notice | null>(null);
+  const [autoCompactBusy, setAutoCompactBusy] = useState(false);
+  const [autoCompactNotice, setAutoCompactNotice] = useState<Notice | null>(null);
+
+  /** 比例与辅助开关一样立即保存;失败时保留服务端旧值,避免界面假装已生效 */
+  const applyAutoCompact = async (percent: number) => {
+    setAutoCompactNotice(null);
+    setAutoCompactBusy(true);
+    try {
+      const result = await saveAutoCompactPercent(percent);
+      if (!result.ok) {
+        setAutoCompactNotice({ kind: "err", text: result.error || "保存失败" });
+        return;
+      }
+      if (result.config) onChange(result.config);
+      setAutoCompactNotice({ kind: "ok", text: `自动压缩比例已设为 ${percent}%` });
+    } catch (err) {
+      setAutoCompactNotice({ kind: "err", text: (err as Error).message });
+    } finally {
+      setAutoCompactBusy(false);
+    }
+  };
 
   /** 备用服务的开关与下拉都是改了就存 */
   const applyFallback = async (provider: string, enabled: boolean) => {
@@ -335,9 +357,35 @@ export function ConfigModal(props: Props) {
                   <div className="config-pane-title-row">
                     <span className="config-pane-title">辅助功能</span>
                   </div>
-                  <div className="config-pane-hint">减少重复输入，让会话更容易管理</div>
+                  <div className="config-pane-hint">管理会话体验与全局上下文策略</div>
                 </div>
                 <div className="general-settings settings-card">
+                  <div className="general-setting">
+                    <span className="settings-card-copy">
+                      <strong>自动压缩上下文</strong>
+                      <small>上下文窗口用量达到该比例时压缩；对所有会话即时生效</small>
+                    </span>
+                    <label className="config-field auto-compact-field">
+                      <select
+                        aria-label="自动压缩比例"
+                        value={config?.auto_compact_percent ?? 40}
+                        disabled={!config || autoCompactBusy}
+                        onChange={(e) => void applyAutoCompact(Number(e.target.value))}
+                      >
+                        {(config?.auto_compact_percent_options ?? [40, 50, 60, 70, 80, 90]).map(
+                          (percent) => (
+                            <option key={percent} value={percent}>
+                              {percent}%
+                            </option>
+                          ),
+                        )}
+                      </select>
+                    </label>
+                  </div>
+                  {autoCompactNotice && (
+                    <ConfigNotice notice={autoCompactNotice} />
+                  )}
+                  <div className="settings-card-divider" />
                   <label className="general-setting">
                     <span className="settings-card-copy">
                       <strong>输入框补全</strong>

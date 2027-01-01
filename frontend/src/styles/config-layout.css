@@ -293,6 +293,22 @@
   color: var(--accent);
 }
 
+/* 通用提示允许横向撑满表单;竖向卡片若继续 flex-grow:1,会吃掉整块剩余高度。 */
+.general-settings > .config-message {
+  flex: 0 0 auto;
+  align-self: flex-start;
+}
+
+/* 比例档位保持紧凑,不沿用文本输入框的整行宽度。 */
+.auto-compact-field {
+  flex: 0 0 100px;
+  width: 100px;
+}
+
+.auto-compact-field select {
+  font-family: inherit;
+}
+
 @media (max-width: 700px) {
   .config-nav {
     flex-basis: 154px;

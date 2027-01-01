@@ -116,6 +116,12 @@ class ProviderRequest(BaseModel):
     provider: str = Field(min_length=1, max_length=40)
 
 
+class AutoCompactRequest(BaseModel):
+    """设置全局自动压缩阈值;具体档位由 config 校验,避免接受 45% 这类非 UI 值。"""
+
+    percent: int = Field(ge=40, le=90)
+
+
 class SessionProviderRequest(BaseModel):
     """切换某个会话绑定的模型服务(下一轮生效;不影响别的会话)。"""
 

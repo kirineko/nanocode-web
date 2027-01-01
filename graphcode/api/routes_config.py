@@ -14,6 +14,7 @@ from fastapi import APIRouter
 
 from graphcode import config
 from graphcode.api.schemas import (
+    AutoCompactRequest,
     FallbackRequest,
     ProviderPatchRequest,
     ProviderRequest,
@@ -25,7 +26,7 @@ from graphcode.providers import (
     Provider,
     SearchProvider,
 )
-from graphcode.settings import DEFAULT_CWD
+from graphcode.settings import AUTO_COMPACT_PERCENT_OPTIONS, DEFAULT_CWD
 
 router = APIRouter()
 
@@ -94,6 +95,8 @@ def config_view() -> dict:
             "enabled": bool(config._load().get("fallback_enabled")),
             "provider": str(config._load().get("fallback_provider") or ""),
         },
+        "auto_compact_percent": config.auto_compact_percent(),
+        "auto_compact_percent_options": list(AUTO_COMPACT_PERCENT_OPTIONS),
         "providers": [provider_view(provider) for provider in MODEL_PROVIDERS.values()],
         "search": {
             "providers": [
@@ -139,6 +142,16 @@ def set_active_provider(req: ProviderRequest):
     if req.provider not in MODEL_PROVIDERS:
         return _unknown(req.provider)
     config.set_active(req.provider)
+    return {"ok": True, "config": config_view()}
+
+
+@router.post("/api/config/auto-compact")
+def set_auto_compact(req: AutoCompactRequest):
+    """所有会话共用的自动压缩阈值;新值即时作用于压缩判断与用量条。"""
+    try:
+        config.set_auto_compact_percent(req.percent)
+    except ValueError as err:
+        return {"ok": False, "error": str(err)}
     return {"ok": True, "config": config_view()}
 
 

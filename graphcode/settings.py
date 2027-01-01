@@ -64,7 +64,9 @@ HISTORY_MAX_MESSAGES = 500  # 单次请求最多返回多少条(防止前端传�
 # 上下文管理:自动压缩阈值、压缩策略
 # 窗口大小不在这里写死:各家/各模型不一样(DeepSeek 1M、本机 Qwen4-35B 128K、export 32K),
 # 现在由 config.context_window() 决定(选模型时从 /v1/models 带回来的值,兜底见 providers.py)。
-AUTO_COMPACT_RATIO = 0.4  # 用到窗口的 40% 时自动压缩历史
+# 全局默认 40%,网页端可即时调整为 40~90%;只提供整十档位,避免 UI 与磁盘配置各算一套精度。
+AUTO_COMPACT_PERCENT_OPTIONS = tuple(range(40, 91, 10))
+AUTO_COMPACT_RATIO = AUTO_COMPACT_PERCENT_OPTIONS[0] / 100
 KEEP_RECENT_MESSAGES = 10  # 自动压缩后原样保留的最近消息条数(按完整分组切)
 # 压缩后原样保留的近期上下文 token 下限。
 # 这个值同时决定「压缩后第一次请求要重读多少 token」——压缩换掉了整个前缀,

@@ -7,6 +7,7 @@
 
     {
       "provider": "deepseek",                      ← 全局默认的模型服务(新会话用它)
+      "auto_compact_percent": 40,                  ← 所有会话共用的自动压缩阈值(40~90 整十)
       "providers": {
         "deepseek": {"api_key": "sk-…"},
         "local":    {"api_key": "sk-…", "base_url": "http://127.0.0.1:8000",
@@ -49,7 +50,7 @@ from graphcode.providers import (
     get_model,
     get_search,
 )
-from graphcode.settings import USER_AGENT
+from graphcode.settings import AUTO_COMPACT_PERCENT_OPTIONS, AUTO_COMPACT_RATIO, USER_AGENT
 
 # 用户数据目录(配置 + 会话数据库都在这里):跟项目目录解耦,换个工作区/重新 clone 也能接着用
 DATA_DIR = os.path.join(os.path.expanduser("~"), ".graphcode")
@@ -64,6 +65,19 @@ _lock = threading.Lock()
 FIELDS = ("api_key", "base_url", "model", "context_window")
 
 
+def _default_auto_compact_percent() -> int:
+    return round(AUTO_COMPACT_RATIO * 100)
+
+
+def _normalize_auto_compact_percent(raw: object) -> int:
+    """只接受配置页提供的整十档位;手改出的脏值回落到默认 40%。"""
+    if isinstance(raw, dict):
+        value = raw.get("auto_compact_percent")
+        if type(value) is int and value in AUTO_COMPACT_PERCENT_OPTIONS:
+            return value
+    return _default_auto_compact_percent()
+
+
 def _normalize(raw: object) -> dict:
     """读出来的原始 JSON → 规范形状(丢掉不认识的服务/字段、类型不对的值)。"""
     if not isinstance(raw, dict):
@@ -71,6 +85,7 @@ def _normalize(raw: object) -> dict:
             "provider": DEFAULT_MODEL_PROVIDER,
             "fallback_provider": "",
             "fallback_enabled": False,
+            "auto_compact_percent": _default_auto_compact_percent(),
             "providers": {},
             "search": {"providers": {}},
         }
@@ -108,6 +123,7 @@ def _normalize(raw: object) -> dict:
         "provider": active,
         "fallback_provider": fallback,
         "fallback_enabled": raw.get("fallback_enabled") is True and bool(fallback),
+        "auto_compact_percent": _normalize_auto_compact_percent(raw),
         "providers": providers,
         "search": _normalize_search(raw.get("search")),
     }
@@ -300,6 +316,28 @@ def context_window(name: str | None = None) -> int:
     if isinstance(saved, int) and saved > 0:
         return saved
     return provider.default_context_window
+
+
+# ------------------------------------------------------------------ 自动压缩(所有会话共用)
+
+def auto_compact_percent() -> int:
+    """当前全局自动压缩阈值(40~90 的整十数),每次读取以便修改后即时生效。"""
+    return _load()["auto_compact_percent"]
+
+
+def auto_compact_ratio() -> float:
+    return auto_compact_percent() / 100
+
+
+def set_auto_compact_percent(percent: int) -> None:
+    """保存全局比例;所有会话共用,不能存成单个 provider 或会话的私有值。"""
+    if type(percent) is not int or percent not in AUTO_COMPACT_PERCENT_OPTIONS:
+        options = " / ".join(f"{each}%" for each in AUTO_COMPACT_PERCENT_OPTIONS)
+        raise ValueError(f"自动压缩比例只支持:{options}")
+    with _lock:
+        data = _load()
+        data["auto_compact_percent"] = percent
+        _save(data)
 
 
 # ------------------------------------------------------------------ 写入

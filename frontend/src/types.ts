@@ -224,6 +224,10 @@ export type ConfigView = {
   provider: string;
   /** 显式配置的临时故障备用服务;不改写会话永久 provider */
   fallback: { enabled: boolean; provider: string };
+  /** 全局自动压缩阈值;所有会话共用,下一次压缩判断即生效 */
+  auto_compact_percent: number;
+  /** 服务端给出的可选百分比,前端不另维护一套档位范围 */
+  auto_compact_percent_options: number[];
   providers: ProviderView[];
   /** 搜索服务(目前只有 DeepSeek 一家) */
   search: { providers: SearchProviderView[] };
