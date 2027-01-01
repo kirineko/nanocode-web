@@ -609,6 +609,24 @@ worker 还要从它读出 reasoning 写进**界面历史流水**)。为什么放
 - `grep`/`glob` 的结果路径仍相对工作区显示;模型若给了工作区之外的绝对路径,会原样显示(不再报错);
 - 命令行模式始终用启动目录(`settings.DEFAULT_CWD`),不参与会话级设置。
 
+## 文件诊断和修复循环
+
+`lsp_check(paths)` 和自动检查共用 `agent/tools/diagnostics.py`。工具 schema 的按需加载不提供权限隔离。原生服务器由应用管理，默认启用。设置 `GRAPHCODE_LSP_ROOTS` 时对显式调用和自动检查同时限制，空值关闭。文件统一经 `target_path` 展开，再解析符号链接并校验归属。这个限制只约束请求的文件，语言服务器本身能读取项目依赖。
+
+写入成功时，`tool_node` 将路径放在 `ToolMessage.artifact`。同一轮工具全部返回后，`lsp_node` 从末尾连续的工具回执提取变更，去重并按语言、最近配置目录分组。独立节点让写入先进入 checkpoint，诊断中途暂停只需重跑检查。结果按消息 id 追加到模型上下文中最近一次成功写入的回执，界面历史保留原始回执。这样既不伪造工具调用，也不把诊断当成系统指令。修复沿用原有模型预算、写工具和审批。提示词要求连续两次未改善时说明阻塞原因，实际硬上限仍由阶段预算控制。
+
+`agent/lsp.py` 每组启动一个短生命周期 stdio 进程。ty 1.5.0 和原生 TypeScript 7.1.2 都支持主动拉取，省去旧 TS 服务端无版本推送的等待和乱序处理。实测原生 TS 要求响应配置监听注册，并且拒绝带 `params: null` 的 shutdown。最后重新核对磁盘内容，外部修改过的结果作废。
+
+### 让安装包自己提供语言服务器
+
+`ty` 是正式依赖，按 Python 安装环境的 scripts 目录定位。微软的 [TypeScript 7](https://devblogs.microsoft.com/typescript/announcing-typescript-7-0/) 用 `tsc --lsp --stdio` 启动。直接调用对应平台的原生程序，不从工作区查找脚本，不依赖 Node.js。编译前端仍使用项目锁定的 TypeScript。
+
+六个平台的原生包压缩后各约 10–12 MB。为避免只写 Python 的用户也下载它们，`agent/tsgo.py` 首次检查 TS 才下载匹配的一份。下载上限 16 MiB，超时 60 秒，与诊断分开计时。先核对固定的 npm SHA-512，再解包到临时目录，保留标准库、LICENSE 和 NOTICE。检查程序的 SHA-256 后原子发布，按版本和平台缓存，每批复用前再验程序。升级需要同步更新版本和六组摘要。
+
+隔离 wheel 安装实测，在 PATH 没有 node、tsc 和 ty 的环境下，两个会话并发首次检查只下载一次。禁止再次下载后，真实图和假模型仍可完成三种文件的修复循环。下载失败只影响 TS 诊断，不将失败当成零错误。
+
+`settings.py` 里整批共用 12 秒预算，最多 12 份 512 KiB 文件，限制多个子项目冷启动和大文件占用。每文件优先展示前 8 条错误或警告。实测用假模型驱动真实图，一批写入 Python、TS 和 TSX 各一处赋值错误，第二轮逐项审批修复，复检中暂停再继续，三个文件均清零且修改时间未变。
+
 ## 项目说明书(AGENTS.md)
 
 工作区根目录放一个 `AGENTS.md`,内容会被注入 **system 提示词**(每轮都带),模型不用自己去翻:
@@ -659,9 +677,9 @@ system 提示词里只有 `- **name**: description` 加一行 SKILL.md 的绝对
 
 ### 可选 tools 元数据与显式工具组激活
 
-在标准 `name` / `description` 之外,graphcode 允许可选 `tools: [research, web, jobs]`。
+在标准 `name` / `description` 之外,graphcode 允许可选 `tools: [research, web, jobs, lsp]`。
 它是**声明**,不是让 SKILL.md 注册 Python 工具或绕过权限:`agent/tools/__init__.py`
-只认这三组,未知组忽略,基础文件/shell 工具不因声明而减少。旧 skill 不写 tools,
+只认这四组,未知组忽略,基础文件/shell 工具不因声明而减少。旧 skill 不写 tools,
 `Skill.tools=()`,行为不变。
 
 声明会显示在渐进披露的元数据里;显式 `/skill-name` 才通过 worker ContextVar 开启
@@ -679,7 +697,7 @@ schema。web 仍受 `config.search_enabled()` 限制,jobs 仍走人工审批,研
 
 `agent/tool_selection.py` 只分析**当前用户消息**和显式 `/skill` 声明,不分析 skill 正文、
 网页或工具结果。文件读写/shell 与轻量 `tool_search` 是基础工具;`research`、`web`、
-`jobs` 组按需加载。明确意图词可直接选组,模型也可先调用 `tool_search` 发现能力。
+`jobs`、`lsp` 组按需加载。明确意图词可直接选组,模型也可先调用 `tool_search` 发现能力。
 
 发现工具返回结构化 `{content, tool_groups}`,由 `tool_node` 写图状态;不能直接依赖
 工具内部 ContextVar,因为 `StructuredTool.invoke` 会恢复它。新工具 schema **下一次

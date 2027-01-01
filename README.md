@@ -112,6 +112,7 @@ Kimi Code 的 key 在 [Kimi Code 控制台](https://www.kimi.com/code/console) �
 
 | 工具 | 作用 |
 |---|---|
+| `lsp_check` | 检查指定 Python、TypeScript、TSX 文件，返回诊断位置和错误码，默认启用 |
 | `research_task` | 把独立调研交给只读子代理，返回紧凑报告与代码/网页证据，每次调研最多调用模型 12 次。长报告保留首尾共 12,000 字符并附完整文件路径 |
 | `bash` | 执行 shell 命令（默认 30s 超时，可传更长，上限 600s） |
 | `ls` / `glob` / `grep` | 列目录 / 按名字找文件 / 用正则搜内容 |
@@ -123,6 +124,20 @@ Kimi Code 的 key 在 [Kimi Code 控制台](https://www.kimi.com/code/console) �
 文件工具支持三个稳定的虚拟根：`/workspace` 是当前会话工作区，`/artifacts` 是当前会话的完整工具输出与压缩历史，`/memories` 是 `~/.graphcode/memories/` 持久笔记。它们可用于读、写、编辑、列目录和搜索；`..` 越界会被拒绝，写操作仍按原有人工审批规则处理。`/memories` 只应保存用户认可的长期信息，不放密钥或临时任务。
 
 输出过长的工具结果会截断显示，完整内容落盘在 `~/.graphcode/artifacts/<会话>/`，结果里会给路径让它自己去读。
+
+### LSP 检查与自动修复
+
+安装 graphcode 后默认启用，无需另外安装语言服务器、Node.js 或 npm。
+
+- Python 使用随 graphcode 安装的 `ty`。
+- TypeScript 和 TSX 使用微软原生 TypeScript 7.1.2。首次检查时会从 `registry.npmjs.org` 下载对应平台的程序和标准库（约 10–12 MB），校验后缓存到 `~/.graphcode/tsgo/`。后续检查可离线运行。下载只请求固定安装包，不上传源码。
+- 原生 TS 包覆盖 macOS、Linux、Windows 的 x64 和 ARM64。项目自己的依赖与类型声明仍需安装。诊断版本固定，与项目构建使用的 TypeScript 版本可能不同。
+
+只在可信项目上使用。要关闭检查，启动时设置 `GRAPHCODE_LSP_ROOTS=""`。要限定到某个工作区，在其根目录运行 `GRAPHCODE_LSP_ROOTS="$PWD" graphcode`。
+
+可以直接说「检查 src/main.tsx 的类型错误」或「修复 app.py 的类型错误并复检」。Agent 用 `write` / `edit` 改完一批 `.py`、`.pyi`、`.ts`、`.tsx` 文件后会自动检查，模型根据结果尝试修复本次引入的问题，修改后再次检查。开启人工审批时，每次修复仍需批准。通过 shell 或外部编辑器改动的文件可点名要求检查。
+
+每批最多 12 个文件，单文件最多 512 KiB。依赖缺失、超时或文件中途变化会标为未确认。文件检查无法覆盖所有调用方，提交前仍应运行项目级类型检查和测试。
 
 ### 轻量任务清单
 
@@ -144,7 +159,7 @@ Kimi Code 的 key 在 [Kimi Code 控制台](https://www.kimi.com/code/console) �
 
 系统提示词里**只列名字和描述**，正文由模型自己用 `read` 去读 —— 所以装一堆技能也不会把上下文撑爆；`SKILL.md` 旁边的脚本和参考文档，技能正文里写相对路径就行。`name` 不合规范只会告警仍然加载，缺 `description` 的技能会被跳过（模型没有别的依据知道什么时候该用它）。
 
-可选的 graphcode 扩展字段 `tools` 可声明技能需要的工具组（目前 `research` / `web` / `jobs`）：
+可选的 graphcode 扩展字段 `tools` 可声明技能需要的工具组（目前 `research` / `web` / `jobs` / `lsp`）：
 
 ```yaml
 ---
@@ -254,6 +269,7 @@ uv publish                         # 需要 UV_PUBLISH_TOKEN
 | `KIMI_API_KEY` | Kimi Code 的 API Key（弹窗里没保存时用它） |
 | `KIMI_API_BASE` | Kimi Code 接口根地址（默认 `https://api.kimi.com/coding`，海外 `https://api.kimi.ai/coding`） |
 | `KIMI_MODEL` | Kimi Code 模型名（默认 `k3.2-flash`） |
+| `GRAPHCODE_LSP_ROOTS` | 未设置时默认启用，空值关闭，指定绝对路径则精确匹配工作区。macOS / Linux 用 `:` 分隔多个路径，修改后重启 |
 | `GRAPHCODE_DB` | 数据库路径（默认 `~/.graphcode/graphcode.db`） |
 | `GRAPHCODE_CONFIG` | 配置文件路径（默认 `~/.graphcode/config.json`） |
 | `GRAPHCODE_NO_BROWSER=1` | 启动时不自动开浏览器 |
