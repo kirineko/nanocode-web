@@ -32,6 +32,7 @@ export const MAX_ATTACHMENTS = 6;
 
 /** 工具图标:工具卡片、过程预览、审批弹窗共用一张表(按名字查,查不到用 ⚙️) */
 export const TOOL_ICONS: Record<string, string> = {
+  code_mode: "🐍",
   bash: "$",
   ls: "📁",
   read: "📄",
@@ -94,6 +95,7 @@ export const DEFAULT_CONTEXT: ContextUsage = {
 
 /** 新会话的默认值(与后端 storage.DEFAULT_APPROVAL / DEFAULT_REASONING_EFFORT 一致) */
 export const NEW_SESSION_APPROVAL = false;
+export const NEW_SESSION_CODE_MODE = false;
 export const NEW_SESSION_EFFORT: ReasoningEffort = "high";
 
 /** 界面模式(精简 / 详细)在 localStorage 里的键;精简是默认模式 */

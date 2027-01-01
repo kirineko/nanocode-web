@@ -255,6 +255,24 @@ def loaded_tool_groups() -> tuple[str, ...]:
 
 
 # ------------------------------------------------------------- 思考强度
+_code_mode: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "graphcode_code_mode", default=False
+)
+
+
+def set_code_mode(enabled: bool) -> contextvars.Token[bool]:
+    return _code_mode.set(bool(enabled))
+
+
+def reset_code_mode(token: contextvars.Token[bool]) -> None:
+    _code_mode.reset(token)
+
+
+def code_mode_enabled() -> bool:
+    """本次运行是否用 code_mode 代替直接的文件与命令工具。"""
+    return _code_mode.get()
+
+
 def set_reasoning_effort(effort: str | None):
     """设置本次运行的思考强度;不认识的值按默认处理。"""
     value = effort if effort in REASONING_EFFORTS else DEFAULT_REASONING_EFFORT

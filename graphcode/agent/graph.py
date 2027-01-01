@@ -2,6 +2,7 @@
 
     START → route_entry ─┬─ compact_node ─(手动→END / 自动→llm_call)
                          └─ llm_call ─┬─ tool_node ⇄ (工具/压缩/模型)
+                                      │    └─ code_node ⟲ (code_mode 脚本,写入处分步)
                                       ├─ limit_node ─ 暂停 → 续期 / 停止
                                       └─ END
 
@@ -19,6 +20,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
 from langgraph.types import Command, interrupt
 
+from graphcode.agent.codemode import code_node, new_script
 from graphcode.agent.compact import compact_node, needs_compaction
 from graphcode.agent.history import pending_tool_call
 from graphcode.agent.llm import llm_call
@@ -31,13 +33,15 @@ from graphcode.common.paths import target_path
 from graphcode.common.runtime import is_cancelled, publish_runtime, should_abandon, workspace
 from graphcode.settings import (
     CANCELLED_TOOL_RESULT,
+    CODE_MODE_MAX_EFFECTS,
     MAX_LLM_CALLS,
     REJECTED_TOOL_RESULT,
 )
 from graphcode.storage import checkpointer
 
 # 与 api.runtime.RECURSION_LIMIT 同源的兜底上限:主控制是 MAX_LLM_CALLS,这里只是保险
-RECURSION_LIMIT = MAX_LLM_CALLS * (2 * len(tools) + 3) + 100
+# code_mode 每个写入/命令调用另占一步。
+RECURSION_LIMIT = MAX_LLM_CALLS * (2 * len(tools) + 3 + CODE_MODE_MAX_EFFECTS) + 100
 
 
 # ---------------------------------------------------------------- 状态
@@ -58,6 +62,8 @@ class MessagesState(TypedDict):
     task_list: dict | None
     # 命令和脚本之间的持久化边界,只存原文引用、退出信息及脚本。
     pending_analysis: dict | None
+    # 执行中的 code_mode 脚本:代码、沙箱快照、待执行调用和记录,见 agent/codemode.py。
+    pending_script: dict | None
 
 
 SKIPPED_TOOL_RESULT = CANCELLED_TOOL_RESULT
@@ -140,6 +146,11 @@ def tool_node(state: dict, config: RunnableConfig | None = None):
                     )
                 ]
             }
+
+    if name == "code_mode":
+        # 脚本内的写入要分步落盘和审批,交给 code_node。
+        code = str(tool_call["args"].get("code") or "")
+        return {"pending_script": new_script(tool_call["id"], code)}
 
     tool = tools_by_name.get(name)
     discovered_groups: list[str] | None = None
@@ -295,12 +306,14 @@ def changed_files(state: MessagesState) -> list[tuple[ToolMessage, str]]:
     for msg in reversed(state["messages"]):
         if not isinstance(msg, ToolMessage):
             break
-        if isinstance(msg.artifact, dict) and (path := msg.artifact.get("changed")):
-            # 工作区外的写入(如 /tmp 临时脚本)本来就查不了,别往回执里塞「未检查」。
-            if Path(path).suffix in LANGUAGES and target_path(path).resolve().is_relative_to(
-                Path(workspace()).resolve()
-            ):
-                changes.append((msg, path))
+        if isinstance(msg.artifact, dict) and (changed := msg.artifact.get("changed")):
+            # write/edit 给一个路径,code_mode 一个脚本可能改多个。
+            for path in dict.fromkeys([changed] if isinstance(changed, str) else changed):
+                # 工作区外的写入(如 /tmp 临时脚本)本来就查不了,别往回执里塞「未检查」。
+                if Path(path).suffix in LANGUAGES and target_path(path).resolve().is_relative_to(
+                    Path(workspace()).resolve()
+                ):
+                    changes.append((msg, path))
     return changes
 
 
@@ -327,8 +340,10 @@ def lsp_node(state: MessagesState):
 
 def after_tool_node(
     state: MessagesState,
-) -> Literal["tool_node", "analysis_node", "lsp_node", "compact_node", "llm_call"]:
+) -> Literal["tool_node", "code_node", "analysis_node", "lsp_node", "compact_node", "llm_call"]:
     """还有未执行的 tool_call 就继续下一个;否则视上下文用量决定压缩或回到模型"""
+    if state.get("pending_script"):
+        return "code_node"
     if state.get("pending_analysis"):
         return "analysis_node"
     if pending_tool_call(state["messages"]) is not None:
@@ -347,6 +362,7 @@ def build_graph():
     builder.add_node("llm_call", llm_call)
     builder.add_node("tool_node", tool_node)
     builder.add_node("analysis_node", analysis_node)
+    builder.add_node("code_node", code_node)
     builder.add_node("lsp_node", lsp_node)
     builder.add_node("limit_node", limit_node)
     builder.add_node("compact_node", compact_node)
@@ -356,11 +372,11 @@ def build_graph():
     builder.add_conditional_edges(
         "llm_call", should_continue, ["tool_node", "limit_node", END]
     )
-    for source in ("tool_node", "analysis_node"):
+    for source in ("tool_node", "analysis_node", "code_node"):
         builder.add_conditional_edges(
             source,
             after_tool_node,
-            ["tool_node", "analysis_node", "lsp_node", "compact_node", "llm_call"],
+            ["tool_node", "code_node", "analysis_node", "lsp_node", "compact_node", "llm_call"],
         )
     builder.add_conditional_edges("lsp_node", route_entry, ["compact_node", "llm_call"])
     builder.add_edge("limit_node", END)

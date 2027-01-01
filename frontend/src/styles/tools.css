@@ -11,6 +11,52 @@
   border-color: var(--accent);
 }
 
+/* code_mode 卡片里脚本实际发生的调用 */
+.script-calls {
+  list-style: none;
+  margin: 0;
+  padding: 2px 12px 6px 14px;
+  font-size: 12px;
+}
+
+.script-calls li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 0;
+  min-width: 0;
+}
+
+.script-call-icon {
+  width: 16px;
+  text-align: center;
+  color: var(--muted);
+}
+
+.script-call-name {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  flex: 0 0 auto;
+}
+
+.script-call-summary {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--muted);
+}
+
+.script-call-meta {
+  flex: 0 0 auto;
+  color: var(--muted);
+}
+
+.script-calls li[data-status="error"] .script-call-meta,
+.script-calls li[data-status="rejected"] .script-call-meta {
+  color: var(--amber, #d29922);
+}
+
 .tool-card.paused {
   border-color: var(--amber, #d29922);
 }

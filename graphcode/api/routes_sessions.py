@@ -8,6 +8,7 @@ from graphcode import config, jobs, storage
 from graphcode.api.runtime import SESSIONS, SESSIONS_LOCK, get_session, queue_snapshot
 from graphcode.api.schemas import (
     ApprovalModeRequest,
+    CodeModeRequest,
     ReasoningEffortRequest,
     SessionProviderRequest,
     WorkspaceRequest,
@@ -59,6 +60,7 @@ def _history_page(
     mark_running: bool = False,
     mark_paused: bool = False,
     awaiting_id: str = "",
+    script_calls: dict[str, list] | None = None,
 ) -> dict:
     """读一页界面历史流水并转成 turns(只查 messages 表,不碰 checkpoint)。
 
@@ -80,6 +82,7 @@ def _history_page(
         mark_running=mark_running,
         mark_paused=mark_paused,
         awaiting_id=awaiting_id,
+        script_calls=script_calls,
     )
     bounds = storage.history.bounds(session_id)
     first_seq = records[0]["seq"] if records else 0
@@ -136,6 +139,7 @@ def session_detail(
         mark_running=running,
         mark_paused=bool(state["can_resume"]),
         awaiting_id=(approval or {}).get("id", ""),
+        script_calls=state["script_calls"],
     )
     return {
         **meta,
@@ -196,6 +200,7 @@ def session_status(session_id: str, after_seq: int = 0):
         mark_running=running,
         mark_paused=bool(state["can_resume"]),
         awaiting_id=(approval or {}).get("id", ""),
+        script_calls=state["script_calls"],
     )
     return {
         "session_id": session_id,
@@ -350,6 +355,18 @@ def approval_mode(req: ApprovalModeRequest):
         "session_id": session_id,
         "approval_required": bool(session.approval_switch.enabled),
     }
+
+
+@router.post("/api/code-mode")
+def code_mode(req: CodeModeRequest):
+    """会话级脚本模式开关:下一轮起生效;已经发起的脚本照常跑完。"""
+    session_id = req.session_id.strip()
+    if not session_id or storage.get_session(session_id) is None:
+        return {"ok": False, "error": "会话不存在"}
+    session_id, session = get_session(session_id)
+    session.code_mode = bool(req.enabled)
+    storage.set_code_mode(session_id, session.code_mode)
+    return {"ok": True, "session_id": session_id, "code_mode": session.code_mode}
 
 
 # ---------------------------------------------------------------- 删除会话的细节

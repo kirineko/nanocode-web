@@ -57,6 +57,10 @@
   color: var(--amber, #d29922);
 }
 
+.approval-toggle.code-mode.on .approval-toggle-track {
+  background: var(--accent);
+}
+
 .approval-toggle:hover:not(:disabled) {
   border-color: var(--accent);
 }
@@ -67,6 +71,11 @@
 
 .approval-toggle.on:hover:not(:disabled) .approval-toggle-label {
   color: var(--amber, #d29922);
+}
+
+.approval-toggle.code-mode.on .approval-toggle-label,
+.approval-toggle.code-mode.on:hover:not(:disabled) .approval-toggle-label {
+  color: var(--accent);
 }
 
 /* 界面模式切换(顶栏):精简(默认)/ 详细 */

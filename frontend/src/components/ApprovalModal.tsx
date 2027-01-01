@@ -108,6 +108,11 @@ export function ApprovalModal({
         </div>
 
         <div className="approval-body">
+          {request.parent_id && (
+            <div className="approval-note">
+              脚本里的第 {request.id.split(":").pop()} 个调用。拒绝会终止整个脚本,之前已执行的操作保留。
+            </div>
+          )}
           {outside && (
             <div className="approval-warning">
               <div className="approval-warning-title">这次操作的目标在工作区之外</div>

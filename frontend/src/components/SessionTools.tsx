@@ -17,6 +17,8 @@ type Props = {
   approvalRequired: boolean;
   onToggleApproval: () => void;
   approvalPending: boolean;
+  codeMode: boolean;
+  onToggleCodeMode: () => void;
   reasoningEffort: ReasoningEffort;
   onChangeReasoning: (effort: ReasoningEffort) => void;
   /** 可选的模型服务(全局配置里的那几家)与这个会话当前绑定的那家 */
@@ -49,6 +51,7 @@ export function SessionTools(props: Props) {
               : "发送第一条消息时会带上当前开关状态"
         }
       />
+      <CodeModeToggle enabled={props.codeMode} onToggle={props.onToggleCodeMode} />
       <ProviderSelect
         providers={props.providers}
         value={props.provider}
@@ -168,6 +171,27 @@ function ApprovalToggle({
         <span className="approval-toggle-knob" />
       </span>
       <span className="approval-toggle-label">{`人工审批 ${enabled ? "开" : "关"}`}</span>
+    </button>
+  );
+}
+
+/** 脚本模式开关:开启后模型通过 Python 脚本读写文件、执行命令 */
+function CodeModeToggle({ enabled, onToggle }: { enabled: boolean; onToggle: () => void }) {
+  return (
+    <button
+      className={`approval-toggle code-mode ${enabled ? "on" : ""}`}
+      onClick={onToggle}
+      title={
+        (enabled
+          ? "已开启:模型写 Python 脚本调用读写和命令,多步任务通常更省 token"
+          : "已关闭:模型逐个调用读写和命令工具") + "\n下一轮生效;审批规则不变"
+      }
+      aria-pressed={enabled}
+    >
+      <span className="approval-toggle-track">
+        <span className="approval-toggle-knob" />
+      </span>
+      <span className="approval-toggle-label">{`脚本模式 ${enabled ? "开" : "关"}`}</span>
     </button>
   );
 }

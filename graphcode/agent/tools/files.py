@@ -17,6 +17,7 @@
 
 import re
 import shutil
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Literal
 
@@ -39,6 +40,74 @@ _GLOB_FLAGS = wcglob.GLOBSTAR | wcglob.BRACE | wcglob.NODIR
 
 # read 的「框架」预留:状态头(约 60 字符)+ 尾部「被字符预算截断」的提示(约 120 字符)
 _READ_FRAME_RESERVE = 300
+
+
+# ---------------------------------------------------------------- 直接工具与 code_mode 共用
+def iter_grep(
+    pattern: str, path: str, include: str, ignore_case: bool
+) -> Iterator[tuple[str, list[tuple[int, str]]]]:
+    """逐个文件产出(显示路径, [(行号, 行)])。路径或正则有问题时抛异常。"""
+    cwd = workspace()
+    root = target_path(path)
+    if not root.exists():
+        raise FileNotFoundError(f"path not found: {path}")
+    try:
+        regex = re.compile(pattern, re.IGNORECASE if ignore_case else 0)
+    except re.error as err:
+        raise ValueError(f"invalid regex: {err}") from err
+    if root.is_file():
+        files = [root]
+    else:
+        files = [
+            f
+            for f in root.rglob(include)
+            if f.is_file() and not should_ignore(Path(rel_path(f, cwd)).parts)
+        ]
+    for file in files:
+        if is_cancelled():
+            return
+        try:
+            text = file.read_text(encoding="utf-8", errors="replace")
+        except Exception:
+            continue  # 跳过二进制/不可读文件
+        hits = [
+            (lineno, line)
+            for lineno, line in enumerate(text.splitlines(), 1)
+            if regex.search(line)
+        ]
+        if hits:
+            yield display_path(file, cwd), hits
+
+
+def find_files(pattern: str, path: str) -> list[str]:
+    """按 mtime 倒序返回匹配的显示路径,不截断。目录或模式有问题时抛异常。"""
+    cwd = workspace()
+    root = target_path(path)
+    if not root.is_dir():
+        raise FileNotFoundError(f"directory not found: {path}")
+    raw = pattern.strip()
+    if not raw:
+        raise ValueError("empty pattern")
+    # /memories/*.md 这类虚拟绝对 pattern:先路由到根,再把模式变为根内相对 pattern。
+    for prefix in ("/workspace", "/artifacts", "/memories"):
+        if raw == prefix or raw.startswith(prefix + "/"):
+            root = target_path(prefix)
+            raw = raw[len(prefix) :].lstrip("/")
+            break
+    if not root.is_dir():
+        raise FileNotFoundError(f"directory not found: {path}")
+    if "/" not in raw:
+        raw = f"**/{raw}"  # 不含 / 的模式:任意深度
+    matches: list[Path] = []
+    for rel in wcglob.glob(raw, flags=_GLOB_FLAGS, root_dir=str(root)):
+        candidate = root / rel
+        if not candidate.is_file():
+            continue
+        if should_ignore(Path(rel_path(candidate, cwd)).parts):
+            continue
+        matches.append(candidate)
+    matches.sort(key=lambda f: f.stat().st_mtime, reverse=True)
+    return [display_path(f, cwd) for f in matches]
 
 
 # ---------------------------------------------------------------- 只读
@@ -191,25 +260,7 @@ def grep(
     """
     if is_cancelled():
         return CANCELLED_TOOL_RESULT
-    cwd = workspace()
-    root = target_path(path)
-    if not root.exists():
-        return f"error: path not found: {path}"
-
-    try:
-        regex = re.compile(pattern, re.IGNORECASE if ignore_case else 0)
-    except re.error as err:
-        return f"error: invalid regex: {err}"
-
     limit = max(1, min(int(max_count), GREP_MAX_MATCHES_LIMIT))
-    if root.is_file():
-        files = [root]
-    else:
-        files = [
-            f
-            for f in root.rglob(include)
-            if f.is_file() and not should_ignore(Path(rel_path(f, cwd)).parts)
-        ]
 
     # 三种输出模式共用一个「结果条目」上限:content 按行,另两种按文件
     content: list[str] = []
@@ -217,39 +268,30 @@ def grep(
     counted: list[str] = []
     stopped_early = False
 
-    for file in files:
-        if is_cancelled():
-            return CANCELLED_TOOL_RESULT
-        shown = display_path(file, cwd)
-        try:
-            text = file.read_text(encoding="utf-8", errors="replace")
-        except Exception:
-            continue  # 跳过二进制/不可读文件
-        hits = [
-            (lineno, line)
-            for lineno, line in enumerate(text.splitlines(), 1)
-            if regex.search(line)
-        ]
-        if not hits:
-            continue
-        if output_mode == "files_with_matches":
-            if len(with_matches) >= limit:
-                stopped_early = True
-                break
-            with_matches.append(shown)
-        elif output_mode == "count":
-            if len(counted) >= limit:
-                stopped_early = True
-                break
-            counted.append(f"{shown}: {len(hits)}")
-        else:
-            for lineno, line in hits:
-                if len(content) >= limit:
+    try:
+        for shown, hits in iter_grep(pattern, path, include, ignore_case):
+            if output_mode == "files_with_matches":
+                if len(with_matches) >= limit:
                     stopped_early = True
                     break
-                content.append(f"{shown}:{lineno}: {line.strip()}")
-            if stopped_early:
-                break
+                with_matches.append(shown)
+            elif output_mode == "count":
+                if len(counted) >= limit:
+                    stopped_early = True
+                    break
+                counted.append(f"{shown}: {len(hits)}")
+            else:
+                for lineno, line in hits:
+                    if len(content) >= limit:
+                        stopped_early = True
+                        break
+                    content.append(f"{shown}:{lineno}: {line.strip()}")
+                if stopped_early:
+                    break
+    except (FileNotFoundError, ValueError) as err:
+        return f"error: {err}"
+    if is_cancelled():
+        return CANCELLED_TOOL_RESULT
 
     rows = (
         with_matches
@@ -285,40 +327,15 @@ def glob(pattern: str, path: str = ".") -> str:
     """
     if is_cancelled():
         return CANCELLED_TOOL_RESULT
-    cwd = workspace()
-    root = target_path(path)
-    if not root.is_dir():
-        return f"error: directory not found: {path}"
-    raw = pattern.strip()
-    if not raw:
-        return "error: empty pattern"
-    # /memories/*.md 这类虚拟绝对 pattern:先路由到根,再把模式变为根内相对 pattern。
-    for prefix in ("/workspace", "/artifacts", "/memories"):
-        if raw == prefix or raw.startswith(prefix + "/"):
-            root = target_path(prefix)
-            raw = raw[len(prefix) :].lstrip("/")
-            break
-    if not root.is_dir():
-        return f"error: directory not found: {path}"
-    if "/" not in raw:
-        raw = f"**/{raw}"  # 不含 / 的模式:任意深度
-
-    found = wcglob.glob(raw, flags=_GLOB_FLAGS, root_dir=str(root))
-    matches: list[Path] = []
-    for rel in found:
-        candidate = root / rel
-        if not candidate.is_file():
-            continue
-        if should_ignore(Path(rel_path(candidate, cwd)).parts):
-            continue
-        matches.append(candidate)
+    try:
+        matches = find_files(pattern, path)
+    except (FileNotFoundError, ValueError) as err:
+        return f"error: {err}"
     if not matches:
         return f"no files match {pattern}"
 
-    matches.sort(key=lambda f: f.stat().st_mtime, reverse=True)
     extra = len(matches) - GLOB_MAX_RESULTS
-    shown = matches[:GLOB_MAX_RESULTS]
-    out = "\n".join(display_path(f, cwd) for f in shown)
+    out = "\n".join(matches[:GLOB_MAX_RESULTS])
     if extra > 0:
         out += f"\n... [{extra} more files; narrow the pattern or path]"
     return truncate_output(out, "glob")

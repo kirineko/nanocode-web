@@ -153,7 +153,8 @@ _conn.execute(
         approval_required INTEGER NOT NULL DEFAULT 0,
         reasoning_effort TEXT NOT NULL DEFAULT 'high',
         workspace  TEXT NOT NULL DEFAULT '',
-        provider   TEXT NOT NULL DEFAULT ''
+        provider   TEXT NOT NULL DEFAULT '',
+        code_mode  INTEGER NOT NULL DEFAULT 0
     )
     """
 )
@@ -164,6 +165,8 @@ _session_columns = {
 }
 if "provider" not in _session_columns:
     _conn.execute("ALTER TABLE sessions ADD COLUMN provider TEXT NOT NULL DEFAULT ''")
+if "code_mode" not in _session_columns:
+    _conn.execute("ALTER TABLE sessions ADD COLUMN code_mode INTEGER NOT NULL DEFAULT 0")
 _conn.execute(
     "CREATE INDEX IF NOT EXISTS idx_sessions_updated_at ON sessions (updated_at DESC)"
 )

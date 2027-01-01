@@ -46,7 +46,8 @@ def research_tools() -> list[Any]:
     # tools.__init__ 注册 research_task 时还在导入本模块,不能顶层反向 import。
     from graphcode.agent.tools import active_tools
 
-    return [each for each in active_tools() if each.name in RESEARCH_TOOL_NAMES]
+    # 子代理固定用直接的只读工具:脚本里能执行命令,不能给它。
+    return [each for each in active_tools(code_mode=False) if each.name in RESEARCH_TOOL_NAMES]
 
 
 def research_model():

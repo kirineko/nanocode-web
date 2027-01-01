@@ -171,6 +171,8 @@ export default function App() {
               sessionId={store.sessionId}
               approvalRequired={store.approvalRequired}
               onToggleApproval={() => void sessions.toggleApproval()}
+              codeMode={store.codeMode}
+              onToggleCodeMode={() => void sessions.toggleCodeMode()}
               approvalPending={store.approval !== null}
               reasoningEffort={store.reasoningEffort}
               onChangeReasoning={(next) => void sessions.changeReasoning(next)}

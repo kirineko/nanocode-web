@@ -19,6 +19,7 @@ import { fetchSession, fetchSessions } from "../api";
 import {
   EMPTY_HISTORY,
   NEW_SESSION_APPROVAL,
+  NEW_SESSION_CODE_MODE,
   NEW_SESSION_EFFORT,
   readCollapsedGroups,
   saveCollapsedGroups,
@@ -85,6 +86,7 @@ export type SessionState = {
   cancellingQueued: Set<string>;
   // 会话级设置(后端 sessions 表里也是按会话存的,所以也进桶)
   approvalRequired: boolean;
+  codeMode: boolean;
   reasoningEffort: ReasoningEffort;
   workspace: string;
   /** 会话绑定的模型服务名(空串 = 还没选过,界面按全局默认显示) */
@@ -112,6 +114,7 @@ const emptyState = (): SessionState => ({
   queued: [],
   cancellingQueued: new Set<string>(),
   approvalRequired: NEW_SESSION_APPROVAL,
+  codeMode: NEW_SESSION_CODE_MODE,
   reasoningEffort: NEW_SESSION_EFFORT,
   workspace: "",
   provider: "",
@@ -167,6 +170,8 @@ export type ChatSlice = {
   setCancellingQueued: Dispatch<SetStateAction<Set<string>>>;
   approvalRequired: boolean;
   setApprovalRequired: Dispatch<SetStateAction<boolean>>;
+  codeMode: boolean;
+  setCodeMode: Dispatch<SetStateAction<boolean>>;
   reasoningEffort: ReasoningEffort;
   setReasoning: Dispatch<SetStateAction<ReasoningEffort>>;
   workspace: string;
@@ -376,6 +381,10 @@ export function useChatStore(): ChatStore {
         return read(k()).approvalRequired;
       },
       setApprovalRequired: field(k, "approvalRequired"),
+      get codeMode() {
+        return read(k()).codeMode;
+      },
+      setCodeMode: field(k, "codeMode"),
       get reasoningEffort() {
         return read(k()).reasoningEffort;
       },
@@ -421,6 +430,7 @@ export function useChatStore(): ChatStore {
           compaction: detail.compaction ?? null,
           taskList: detail.task_list ?? { items: [], done: 0, total: 0 },
           approvalRequired: Boolean(detail.approval_required),
+          codeMode: Boolean(detail.code_mode),
           ...(detail.reasoning_effort ? { reasoningEffort: detail.reasoning_effort } : {}),
           ...(detail.provider ? { provider: detail.provider } : {}),
           // 只在后端没给这个字段(= undefined)时跳过,不能用真值判断:
@@ -619,6 +629,10 @@ export function useChatStore(): ChatStore {
     get queued() {
       return active.queued;
     },
+    get codeMode() {
+      return active.codeMode;
+    },
+    setCodeMode: active.setCodeMode,
     get approvalRequired() {
       return active.approvalRequired;
     },

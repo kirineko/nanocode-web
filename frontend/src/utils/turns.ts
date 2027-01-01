@@ -1,7 +1,7 @@
 /** turns/parts 的纯函数改动:取消、暂停、恢复、待审批、查找工具卡片、增量合并。 */
 
 import { CANCELLED_RESULT } from "../constants";
-import type { Part, ToolPart, ToolResultUpdate, Turn } from "../types";
+import type { Part, ScriptCall, ToolPart, ToolResultUpdate, Turn } from "../types";
 
 /** 把一轮增量(新回合 + 回填到已有卡片的工具结果)合并进已加载的窗口。
  *  没有任何变化时返回 null,调用方据此跳过 setState(轮询大多是空增量)。 */
@@ -25,6 +25,7 @@ export function mergeIncrement(
             return {
               ...part,
               result: update.result,
+              ...(update.calls ? { calls: update.calls } : {}),
               running: false,
               paused: false,
               awaiting: false,
@@ -121,6 +122,30 @@ export function resumePausedTurns(turns: Turn[]): Turn[] {
         : part,
     ),
   }));
+}
+
+/** 按序号插入或覆盖脚本里的一次调用 */
+export function upsertCall(calls: ScriptCall[] | undefined, call: ScriptCall): ScriptCall[] {
+  const rest = (calls ?? []).filter((item) => item.n !== call.n);
+  return [...rest, call].sort((a, b) => a.n - b.n);
+}
+
+/** 不可变地更新某张工具卡片(它可能在更早的回合里) */
+export function updateToolTurns(
+  turns: Turn[],
+  id: string,
+  update: (part: ToolPart) => ToolPart,
+): Turn[] {
+  return turns.map((turn) =>
+    turn.parts.some((part) => part.kind === "tool" && part.id === id)
+      ? {
+          ...turn,
+          parts: turn.parts.map((part) =>
+            part.kind === "tool" && part.id === id ? update(part) : part,
+          ),
+        }
+      : turn,
+  );
 }
 
 export function findToolPart(turns: Turn[], id: string): ToolPart | undefined {

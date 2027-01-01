@@ -8,6 +8,7 @@ import type {
   ModelOption,
   QueuedInput,
   ReasoningEffort,
+  ScriptCall,
   SessionDetail,
   SessionMeta,
   SessionStatus,
@@ -32,7 +33,9 @@ export type AgentEvent =
   /** 思考模式下模型输出的思维链增量 */
   | { type: "reasoning"; content: string }
   | { type: "tool_start"; id: string; name: string; args: Record<string, unknown> }
-  | { type: "tool_end"; id: string; result: string; cancelled?: boolean }
+  | { type: "tool_end"; id: string; result: string; cancelled?: boolean; calls?: ScriptCall[] }
+  /** code_mode 脚本里的一次调用(开始或结束) */
+  | { type: "script_call"; id: string; call: ScriptCall }
   | { type: "context"; context: Partial<ContextUsage>; usage?: SessionUsage }
   | { type: "task_list"; task_list: TaskList }
   /** 语言服务的慢操作提示;text 为空串表示结束 */
@@ -57,6 +60,8 @@ export type AgentEvent =
       rule: ApprovalRule;
       /** rule === "path" 时的解析后绝对路径 */
       target?: string;
+      /** 脚本里的调用:对应的 code_mode 卡片 */
+      parent_id?: string;
     }
   | { type: "budget_limit"; calls: number; budget: number }
   | { type: "stopped"; resumable?: boolean }
@@ -149,6 +154,7 @@ export type ChatPayload = {
   /** 随消息一起发的图片（data URL 列表） */
   images: string[];
   approvalRequired: boolean;
+  codeMode: boolean;
   reasoningEffort: ReasoningEffort;
   /** 工作区目录(绝对路径;空串 = 默认工作区) */
   workspace: string;
@@ -172,6 +178,7 @@ export async function chatStream(
     session_id: payload.sessionId,
     images: payload.images,
     approval_required: payload.approvalRequired,
+    code_mode: payload.codeMode,
     reasoning_effort: payload.reasoningEffort,
     workspace: payload.workspace,
     auto_title: payload.autoTitle,
@@ -419,6 +426,11 @@ export async function listDirs(
 /** 切换会话的人工审批开关(立即生效,本轮也生效) */
 export async function setApprovalMode(sessionId: string, enabled: boolean): Promise<void> {
   await postJson("/api/approval-mode", { session_id: sessionId, enabled });
+}
+
+/** 切换会话的脚本模式(下一轮生效) */
+export async function setCodeMode(sessionId: string, enabled: boolean): Promise<void> {
+  await postJson("/api/code-mode", { session_id: sessionId, enabled });
 }
 
 /** 切换会话的思考强度(none/low/high/max,下一轮生效) */

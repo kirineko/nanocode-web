@@ -35,6 +35,8 @@ class ChatRequest(BaseModel):
     mode: str = Field(default="enqueue", max_length=20)
     # 人工审批开关(可空):新会话第一条消息时一起带上,决定本会话是否弹审批
     approval_required: bool | None = None
+    # 脚本模式开关(可空):同上
+    code_mode: bool | None = None
     # 思考强度(可空):none/low/high/max,同样可在会话上单独切换
     reasoning_effort: str | None = None
     # 随消息一起发的图片:data URL 列表;数量/格式/大小由 validate_images 校验并返回
@@ -85,6 +87,11 @@ class ApproveRequest(BaseModel):
 class ApprovalModeRequest(BaseModel):
     session_id: str = Field(default="", max_length=100)
     enabled: bool = False  # True = 执行 bash/write/edit 前需要人工审批
+
+
+class CodeModeRequest(BaseModel):
+    session_id: str = Field(default="", max_length=100)
+    enabled: bool = False  # True = 用 code_mode 脚本代替直接的文件与命令工具
 
 
 class ReasoningEffortRequest(BaseModel):

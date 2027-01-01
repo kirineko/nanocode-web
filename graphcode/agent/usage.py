@@ -12,12 +12,13 @@ from graphcode.settings import AUTO_COMPACT_RATIO
 
 # 按工具名组合缓存:工具集不再是常量了 —— 开了 DeepSeek Search 才有 web_search / web_fetch
 # (没开时 schema 少那两条,估算也该少算它们)
-_TOOL_SCHEMA_TOKENS: dict[tuple[str, ...], int] = {}
+_TOOL_SCHEMA_TOKENS: dict[tuple[tuple[str, int], ...], int] = {}
 
 
 def tool_schema_tokens() -> int:
     """工具 schema 固定占用的 token(每次请求都会带上,算进上下文占用)"""
-    names = tuple(each.name for each in active_tools())
+    # 带上描述长度:code_mode 开关联网时同名但描述不同。
+    names = tuple((each.name, len(each.description)) for each in active_tools())
     if names not in _TOOL_SCHEMA_TOKENS:
         from langchain_core.utils.function_calling import convert_to_openai_tool
 

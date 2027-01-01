@@ -14,6 +14,8 @@ import {
   markAwaitingTurns,
   pauseRunningParts,
   pauseRunningTurns,
+  updateToolTurns,
+  upsertCall,
 } from "../utils/turns";
 
 // 直接发送与排队交接共用同一渲染路径,纯图片消息也要在历史刷新前显示。
@@ -147,6 +149,7 @@ export function createEventHandler(store: ChatStore, slice: ChatSlice, parts: Pa
         const tool = findOrReplayTool(event.id);
         if (tool) {
           tool.result = event.result;
+          if (event.calls) tool.calls = event.calls;
           tool.running = false;
           tool.paused = false;
           tool.awaiting = false;
@@ -155,16 +158,30 @@ export function createEventHandler(store: ChatStore, slice: ChatSlice, parts: Pa
         }
         break;
       }
+      case "script_call": {
+        const update = (part: ToolPart) => ({ ...part, calls: upsertCall(part.calls, event.call) });
+        const index = parts.findIndex((p) => p.kind === "tool" && p.id === event.id);
+        if (index >= 0) {
+          parts[index] = update(parts[index] as ToolPart);
+          commit();
+        } else {
+          // 批准后续跑时卡片在更早的回合里
+          slice.applyTurns(updateToolTurns(slice.turnsRef.current, event.id, update));
+        }
+        break;
+      }
       case "approval_request": {
-        // 工具被审批闸门挂住:卡片标成待审批(不再转圈),弹出审批窗口
-        const tool = parts.find((p): p is ToolPart => p.kind === "tool" && p.id === event.id);
+        // 工具被审批闸门挂住:卡片标成待审批(不再转圈),弹出审批窗口。
+        // 脚本里的调用挂在脚本那张卡片上。
+        const cardId = event.parent_id ?? event.id;
+        const tool = parts.find((p): p is ToolPart => p.kind === "tool" && p.id === cardId);
         if (tool) {
           tool.running = false;
           tool.paused = false;
           tool.awaiting = true;
           commit();
         } else {
-          slice.applyTurns(markAwaitingTurns(slice.turnsRef.current, event.id));
+          slice.applyTurns(markAwaitingTurns(slice.turnsRef.current, cardId));
         }
         slice.setApproval({
           id: event.id,
@@ -172,6 +189,7 @@ export function createEventHandler(store: ChatStore, slice: ChatSlice, parts: Pa
           args: event.args,
           rule: event.rule,
           target: event.target,
+          parent_id: event.parent_id,
         });
         break;
       }
@@ -373,6 +391,7 @@ export function useChatRun(
           sessionId: isDraftKey(slice.id) ? "" : slice.id,
           images: attached.map((image) => image.url),
           approvalRequired: slice.approvalRequired,
+          codeMode: slice.codeMode,
           reasoningEffort: slice.reasoningEffort,
           workspace: slice.workspace,
           provider: slice.provider,

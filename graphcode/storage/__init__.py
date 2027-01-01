@@ -30,6 +30,7 @@ from graphcode.storage.sessions import (
     get_session,
     list_sessions,
     set_approval_required,
+    set_code_mode,
     set_provider,
     set_reasoning_effort,
     set_title,

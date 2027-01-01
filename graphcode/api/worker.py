@@ -18,7 +18,9 @@ from langgraph.types import Command
 from graphcode import config, storage
 from graphcode.agent import agent as agent_graph
 from graphcode.agent import naming
+from graphcode.agent.codemode import interrupted_receipt
 from graphcode.agent.graph import RECURSION_LIMIT
+from graphcode.agent.history import pending_tool_call
 from graphcode.api.runtime import SESSIONS, SESSIONS_LOCK, EventQueue, Session, config_for, publish_queue
 from graphcode.api.snapshot import (
     approval_payload,
@@ -32,6 +34,7 @@ from graphcode.common.notices import subscribe, unsubscribe
 from graphcode.common.runtime import (
     set_abandon_box,
     set_approval_switch,
+    set_code_mode,
     set_forced_approval,
     set_event_queue,
     set_provider,
@@ -117,14 +120,15 @@ def emit_tool_ends(events: queue.Queue, messages: list[Any]) -> None:
     for msg in messages:
         if isinstance(msg, ToolMessage):
             result = str(msg.content)
-            events.put(
-                {
-                    "type": "tool_end",
-                    "id": msg.tool_call_id,
-                    "result": result,
-                    "cancelled": result == CANCELLED_TOOL_RESULT,
-                }
-            )
+            event = {
+                "type": "tool_end",
+                "id": msg.tool_call_id,
+                "result": result,
+                "cancelled": result == CANCELLED_TOOL_RESULT,
+            }
+            if isinstance(msg.artifact, dict) and msg.artifact.get("calls"):
+                event["calls"] = msg.artifact["calls"]
+            events.put(event)
         elif isinstance(msg, AIMessage):
             text = message_text(msg.content)
             if text:
@@ -179,6 +183,21 @@ def log_messages(session_id: str, messages: list[Any]) -> None:
         pass
 
 
+def abandoned_script(session_id: str) -> list[ToolMessage]:
+    """脚本停在半路时用户发了新消息:补一条回执,说清哪些写入和命令已经生效。
+
+    不补的话 ensure_tool_results 只会填「被中断」,模型可能把已经执行过的命令再跑一遍。
+    """
+    from graphcode.api.snapshot import state_values
+
+    values = state_values(session_id)
+    script = values.get("pending_script")
+    call = pending_tool_call(list(values.get("messages", [])))
+    if not script or call is None or call.get("id") != script["id"]:
+        return []
+    return [interrupted_receipt(script)]
+
+
 # ---------------------------------------------------------------- 跑一遍图
 def run_stream(
     session: Session,
@@ -226,12 +245,17 @@ def run_stream(
         groups = select_tool_groups(user_message)
         set_loaded_tool_groups(groups)
         content = expanded if skill is not None else user_message
+        receipts = abandoned_script(session.session_id)
+        log_messages(session.session_id, receipts)
+        emit_tool_ends(events, receipts)
         input_state = {
             "messages": [
-                HumanMessage(content=user_content(content, images), id=message_id)
+                *receipts,
+                HumanMessage(content=user_content(content, images), id=message_id),
             ],
             # 新用户任务是新的工具选择边界;恢复/压缩不写此字段,沿用 checkpoint。
             "tool_groups": list(groups),
+            "pending_script": None,
         }
         log_messages(
             session.session_id,
@@ -277,7 +301,7 @@ def run_stream(
                         # 压缩只改模型上下文(把旧消息换成摘要),不改界面历史流水
                         emit_compaction(events, update)
                         emit_context(events, session.session_id)
-                    elif node_name in ("tool_node", "analysis_node", "limit_node"):
+                    elif node_name in ("tool_node", "code_node", "analysis_node", "limit_node"):
                         log_messages(session.session_id, new_messages)
                         emit_tool_ends(events, new_messages)
     finally:
@@ -355,6 +379,7 @@ def _run_round(
     set_reasoning_effort(session.reasoning_effort)
     set_workspace(session.workspace)
     set_provider(session.provider)
+    set_code_mode(session.code_mode)
     interrupted_reason = None
     # 第一轮就顺带起个线程让模型命名会话(和本轮生成并行,不占首屏时间)。
     # 命名失败不应阻止正常对话。

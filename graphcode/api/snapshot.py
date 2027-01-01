@@ -6,6 +6,7 @@ from graphcode import config, storage
 from graphcode.agent import agent as agent_graph
 from graphcode.agent.usage import context_usage
 from graphcode.api.runtime import config_for, session_provider
+from graphcode.common.runtime import reset_code_mode, set_code_mode
 from graphcode.settings import CANCELLED_TOOL_RESULT, INTERRUPTED_TOOL_RESULT
 
 
@@ -77,6 +78,10 @@ def approval_payload(value: dict) -> dict:
     target = value.get("target")
     if target:
         data["target"] = str(target)
+    # 脚本里的调用:parent_id 是对话里那张 code_mode 卡片。
+    parent_id = value.get("parent_id")
+    if parent_id:
+        data["parent_id"] = str(parent_id)
     return data
 
 
@@ -99,15 +104,11 @@ def session_state(session_id: str, running: bool = False) -> dict:
     snapshot = get_snapshot(session_id)
     values = (snapshot.values if snapshot and snapshot.values else {}) or {}
     compaction = values.get("compaction")
-    messages = list(values.get("messages", []))
-    # 上下文窗口跟着会话绑定的那家模型服务走(不在 worker 线程里,得现绑一下 provider)
-    with config.bound_provider(session_provider(session_id)):
-        context = context_usage(
-            messages,
-            str(values.get("summary") or ""),
-            compaction,
-        )
+    context = _context_of(session_id, values)
+    script = values.get("pending_script")
     return {
+        # 脚本跑到一半(等审批/已暂停)时历史流水里还没有回执,调用记录从 checkpoint 取。
+        "script_calls": {script["id"]: script["trace"]} if script else {},
         "can_resume": not running and _pending_work(snapshot),
         "pending_approval": _pending_approval(snapshot),
         "pending_budget_limit": _pending_budget_limit(snapshot),
@@ -128,13 +129,22 @@ def load_messages(session_id: str) -> list[BaseMessage]:
 
 def load_context(session_id: str) -> dict:
     """该会话的上下文占用(供 /api/sessions/{id} 与 meta 事件使用)"""
-    values = state_values(session_id)
-    with config.bound_provider(session_provider(session_id)):
-        return context_usage(
-            list(values.get("messages", [])),
-            str(values.get("summary") or ""),
-            values.get("compaction"),
-        )
+    return _context_of(session_id, state_values(session_id))
+
+
+def _context_of(session_id: str, values: dict) -> dict:
+    meta = storage.get_session(session_id) or {}
+    # 工具 schema 和系统提示词都随脚本模式变,估算要按这个会话的开关算。
+    token = set_code_mode(bool(meta.get("code_mode")))
+    try:
+        with config.bound_provider(session_provider(session_id)):
+            return context_usage(
+                list(values.get("messages", [])),
+                str(values.get("summary") or ""),
+                values.get("compaction"),
+            )
+    finally:
+        reset_code_mode(token)
 
 
 def context_brief(context: dict) -> dict:
@@ -155,6 +165,7 @@ def records_to_turns(
     mark_running: bool = False,
     mark_paused: bool = False,
     awaiting_id: str = "",
+    script_calls: dict[str, list] | None = None,
 ) -> tuple[list[dict], list[dict]]:
     """界面历史流水(记录)→ 前端 turns。
 
@@ -240,6 +251,8 @@ def records_to_turns(
             part = tool_parts.get(call_id)
             if part is not None:
                 part["result"] = result
+                if calls := record.get("calls"):
+                    part["calls"] = calls
                 if result == CANCELLED_TOOL_RESULT:
                     part["cancelled"] = True
             else:
@@ -248,12 +261,16 @@ def records_to_turns(
                         "id": call_id,
                         "result": result,
                         "cancelled": result == CANCELLED_TOOL_RESULT,
+                        **({"calls": record["calls"]} if record.get("calls") else {}),
                     }
                 )
     for part in tool_parts.values():
         if "result" in part:
             continue
-        if awaiting_id and part.get("id") == awaiting_id:
+        if calls := (script_calls or {}).get(part["id"]):
+            part["calls"] = calls
+        # 脚本内调用的审批 id 是 "<脚本 id>:<序号>",挂到脚本那张卡片上。
+        if awaiting_id and (awaiting_id == part.get("id") or awaiting_id.startswith(f"{part.get('id')}:")):
             part["awaiting"] = True
         elif mark_running:
             part["running"] = True

@@ -6,7 +6,7 @@ import remarkGfm from "remark-gfm";
 import ReactMarkdown from "react-markdown";
 import "highlight.js/styles/github.css";
 import { FALLBACK_TOOL_ICON, TOOL_ICONS } from "../constants";
-import type { BudgetLimit, QueuedInput, ToolPart, Turn } from "../types";
+import type { BudgetLimit, QueuedInput, ScriptCall, ToolPart, Turn } from "../types";
 import { splitCommand } from "../utils/slashCommands";
 import {
   type Exchange,
@@ -419,6 +419,12 @@ function ReasoningBlock(props: { text: string; live: boolean }) {
 }
 
 function toolArgs(part: ToolPart): string {
+  if (part.name === "code_mode") {
+    const calls = part.calls ?? [];
+    const last = calls[calls.length - 1];
+    if (last) return `${calls.length} 次调用 · ${last.name} ${last.summary}`;
+    return String(part.args.code ?? "").split("\n").find((line) => line.trim()) ?? "";
+  }
   return Object.values(part.args)
     .map((v) => String(v))
     .join(" · ");
@@ -446,6 +452,45 @@ function formatCount(n: number): string {
   return n.toLocaleString("en-US");
 }
 
+/** 脚本里实际发生的调用,以及脚本原文 */
+function ScriptDetails({ part }: { part: ToolPart }) {
+  const calls = part.calls ?? [];
+  return (
+    <>
+      {calls.length > 0 && (
+        <ul className="script-calls">
+          {calls.map((call) => (
+            <li key={call.n} data-status={call.status}>
+              <span className="script-call-icon" aria-hidden>
+                {TOOL_ICONS[call.name] ?? FALLBACK_TOOL_ICON}
+              </span>
+              <span className="script-call-name">{call.name}</span>
+              <span className="script-call-summary" title={call.error ?? call.summary}>
+                {call.summary}
+              </span>
+              <span className="script-call-meta">
+                <CallStatus call={call} live={part.running} />
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+      <details>
+        <summary>脚本</summary>
+        <pre>{String(part.args.code ?? "")}</pre>
+      </details>
+    </>
+  );
+}
+
+function CallStatus({ call, live }: { call: ScriptCall; live: boolean }) {
+  if (call.status === "running") return live ? <span className="spinner" /> : <>未完成</>;
+  if (call.status === "rejected") return <>已拒绝</>;
+  if (call.status === "error") return <>失败</>;
+  if (call.exit_code !== undefined && call.exit_code !== 0) return <>退出码 {call.exit_code}</>;
+  return <>✓</>;
+}
+
 /** 一次工具调用的卡片:图标 + 名称 + 参数 + 状态 + 可展开的输出 */
 function ToolCard({ part }: { part: ToolPart }) {
   const icon = TOOL_ICONS[part.name] ?? FALLBACK_TOOL_ICON;
@@ -463,6 +508,7 @@ function ToolCard({ part }: { part: ToolPart }) {
           <ToolStatus part={part} />
         </span>
       </div>
+      {part.name === "code_mode" && <ScriptDetails part={part} />}
       {part.result !== undefined && (
         <details>
           <summary>输出</summary>

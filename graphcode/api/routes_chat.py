@@ -68,6 +68,7 @@ def spawn_worker_locked(
             reasoning_effort=session.reasoning_effort,
             workspace=session.workspace,
             provider=session.provider,
+            code_mode=session.code_mode,
         )
     thread = threading.Thread(
         target=agent_worker,
@@ -164,6 +165,8 @@ def chat(req: ChatRequest):
                 # 人工审批开关 / 思考强度 / 工作区:请求里带了就以它为准,没有就沿用会话当前值
                 if req.approval_required is not None:
                     session.approval_switch.enabled = bool(req.approval_required)
+                if req.code_mode is not None:
+                    session.code_mode = bool(req.code_mode)
                 if req.reasoning_effort:
                     session.reasoning_effort = (
                         req.reasoning_effort

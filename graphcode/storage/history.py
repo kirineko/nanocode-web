@@ -112,12 +112,16 @@ def serialize(message: BaseMessage) -> dict | None:
             "tool_calls": calls,
         }
     if isinstance(message, ToolMessage):
-        return {
+        record = {
             "kind": TOOL,
             "tool_call_id": message.tool_call_id,
             "name": message.name or "",
             "result": str(message.content),
         }
+        # code_mode 脚本里的调用记录,历史回放时界面照样能列出来。
+        if isinstance(message.artifact, dict) and (calls := message.artifact.get("calls")):
+            record["calls"] = calls
+        return record
     return None
 
 

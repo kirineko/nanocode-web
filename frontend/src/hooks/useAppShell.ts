@@ -132,7 +132,9 @@ export function useAppShell(store: ChatStore) {
           slice.applyStatus(status);
           slice.setCanResume(status.can_resume);
           slice.setApproval(status.pending_approval ?? null);
-          if (status.pending_approval) slice.markAwaiting(status.pending_approval.id);
+          if (status.pending_approval) {
+            slice.markAwaiting(status.pending_approval.parent_id ?? status.pending_approval.id);
+          }
           if (status.status !== "running") {
             slice.setRemoteRunning(false);
             slice.setStopping(false);

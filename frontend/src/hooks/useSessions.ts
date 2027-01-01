@@ -7,6 +7,7 @@ import {
   fetchSession,
   saveWorkspace,
   setApprovalMode,
+  setCodeMode,
   setReasoningEffort,
   setSessionProvider,
 } from "../api";
@@ -186,6 +187,21 @@ export function useSessions(
     }
   };
 
+  /** 切换脚本模式(会话级,下一轮生效;新会话随 /api/chat 带上) */
+  const toggleCodeMode = async () => {
+    const slice = store.slice();
+    const id = slice.sessionId;
+    const next = !slice.codeMode;
+    slice.setCodeMode(next);
+    if (!id) return;
+    try {
+      await setCodeMode(id, next);
+    } catch (err) {
+      slice.setCodeMode(!next);
+      slice.setBanner(`切换脚本模式失败: ${(err as Error).message}`);
+    }
+  };
+
   /** 切换思考强度:会话级,下一轮生效(新会话随 /api/chat 带上) */
   const changeReasoning = async (next: ReasoningEffort) => {
     const slice = store.slice();
@@ -233,6 +249,7 @@ export function useSessions(
     showWorkspace,
     setShowWorkspace,
     toggleApproval,
+    toggleCodeMode,
     changeReasoning,
     changeProvider,
   };

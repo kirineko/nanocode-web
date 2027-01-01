@@ -257,3 +257,19 @@ MONTY_QUEUE_SECONDS = 2.0  # 繁忙时尽快让模型拿到原文引用
 MONTY_REQUEST_SECONDS = 3.0  # 宿主兜底,覆盖沙箱超时和进程间传输
 MONTY_OUTPUT_CHARS = 4_000  # 聚合结果应显著短于普通工具的 30,000 字符预览
 MONTY_ERROR_CHARS = 600  # 失败时仅显示简短错误和原文头尾,可用同一产物重试
+
+# ---- Code Mode(见 agent/codemode.py)
+# 沙箱单段执行时间,宿主执行工具的等待不计入(实测)。快照里也带着这个限制,换进程恢复仍生效。
+CODE_MODE_SECONDS = 2.0
+CODE_MODE_CODE_CHARS = 20_000
+# 实测 74 个脚本平均 4.7 次嵌套调用,「逐个检查几十个文件」可到四十多次;200 只防失控循环。
+# 沙箱自己的 max_suspensions 不跨快照累计(实测),总数必须由宿主数。
+CODE_MODE_MAX_CALLS = 200
+# 每个写入/命令调用单独占一个图步骤,同时参与 RECURSION_LIMIT 的推导。
+CODE_MODE_MAX_EFFECTS = 30
+CODE_MODE_PARALLEL = 8  # 同一批只读调用的并发线程数
+CODE_MODE_LIST_LIMIT = 5_000  # grep/glob 返回给脚本的条数上限,超了报错而不是悄悄截断
+CODE_MODE_OUTPUT_CHARS = 12_000  # 回给模型的上限,超出部分落盘(直接工具是 30,000)
+CODE_MODE_PRINT_BYTES = 1024 * 1024  # 打印超过它,沙箱内抛 MemoryError
+CODE_MODE_FIELD_CHARS = 200_000  # 单条命令输出/网页正文进沙箱的上限,全文另存产物
+CODE_MODE_SNAPSHOT_BYTES = 4 * 1024 * 1024  # 写入前要持久化的快照上限;大小约等于脚本持有的数据

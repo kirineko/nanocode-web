@@ -17,7 +17,7 @@ from graphcode.storage.db import (
 _lock = threading.Lock()
 _COLUMNS = (
     "session_id, title, created_at, updated_at, status, approval_required, "
-    "reasoning_effort, workspace, provider"
+    "reasoning_effort, workspace, provider, code_mode"
 )
 
 
@@ -37,6 +37,7 @@ def touch_session(
     provider: str | None = None,
     reasoning_effort: str | None = None,
     workspace: str | None = None,
+    code_mode: bool | None = None,
 ) -> None:
     """一条语句提交状态和设置,防止启动失败时只写入一半。None 表示保留已有设置。"""
     with _lock, _conn:
@@ -44,11 +45,12 @@ def touch_session(
             """
             INSERT INTO sessions (
                 session_id, title, created_at, updated_at, status, approval_required,
-                provider, reasoning_effort, workspace
+                provider, reasoning_effort, workspace, code_mode
             ) VALUES (
                 :id, :title, :now, :now, COALESCE(:status, :idle),
                 COALESCE(:approval, :default_approval), COALESCE(:provider, ''),
-                COALESCE(:effort, :default_effort), COALESCE(:workspace, '')
+                COALESCE(:effort, :default_effort), COALESCE(:workspace, ''),
+                COALESCE(:code_mode, 0)
             )
             ON CONFLICT(session_id) DO UPDATE SET
                 title = CASE WHEN title = '' THEN :title ELSE title END,
@@ -57,14 +59,15 @@ def touch_session(
                 approval_required = COALESCE(:approval, approval_required),
                 provider = COALESCE(:provider, provider),
                 reasoning_effort = COALESCE(:effort, reasoning_effort),
-                workspace = COALESCE(:workspace, workspace)
+                workspace = COALESCE(:workspace, workspace),
+                code_mode = COALESCE(:code_mode, code_mode)
             """,
             {
                 "id": session_id, "title": derive_title(message or ""), "now": time.time(),
                 "status": status, "idle": STATUS_IDLE, "approval": approval_required,
                 "default_approval": DEFAULT_APPROVAL, "provider": provider,
                 "effort": reasoning_effort, "default_effort": DEFAULT_REASONING_EFFORT,
-                "workspace": workspace,
+                "workspace": workspace, "code_mode": code_mode,
             },
         )
 
@@ -82,6 +85,11 @@ def set_reasoning_effort(session_id: str, effort: str) -> None:
 def set_workspace(session_id: str, workspace: str) -> None:
     """设置会话的工作区(绝对路径;空串 = 用默认工作区)。会话不存在时忽略。"""
     _update(session_id, "workspace", workspace)
+
+
+def set_code_mode(session_id: str, enabled: bool) -> None:
+    """会话是否用 code_mode 脚本代替直接的文件与命令工具。"""
+    _update(session_id, "code_mode", int(bool(enabled)))
 
 
 def set_provider(session_id: str, provider: str) -> None:
@@ -126,6 +134,7 @@ def _session_dict(row: sqlite3.Row) -> dict:
     """sessions 行转字典:approval_required 在库里是 0/1,对外给 bool。"""
     data = dict(row)
     data["approval_required"] = bool(data.get("approval_required"))
+    data["code_mode"] = bool(data.get("code_mode"))
     return data
 
 

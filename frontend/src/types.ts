@@ -20,6 +20,19 @@ export type ToolPart = {
   cancelled?: boolean;
   /** 等待人工审批(尚未批准,工具还没执行) */
   awaiting?: boolean;
+  /** code_mode 脚本里实际发生的调用 */
+  calls?: ScriptCall[];
+};
+
+export type ScriptCall = {
+  /** 脚本内第几个调用(从 1 开始),同一个序号后到的覆盖先到的 */
+  n: number;
+  name: string;
+  summary: string;
+  status: "running" | "done" | "error" | "rejected";
+  ms?: number;
+  exit_code?: number;
+  error?: string;
 };
 
 /** 哪条规则触发了这次审批:"tool" = 会话的人工审批开关;"path" = 路径级守卫(目标在工作区外) */
@@ -41,6 +54,8 @@ export type ApprovalRequest = {
   rule: ApprovalRule;
   /** rule === "path" 时:解析后的工作区外绝对路径 */
   target?: string;
+  /** 脚本里的调用:对话里那张 code_mode 卡片的 tool_call_id */
+  parent_id?: string;
 };
 
 /** 后台事件等系统事实;独立 part,不能混进助手 Markdown 或用户消息 */
@@ -102,6 +117,7 @@ export type ToolResultUpdate = {
   id: string;
   result: string;
   cancelled?: boolean;
+  calls?: ScriptCall[];
 };
 
 /** 轻量轮询的结果(/api/sessions/{id}/status):状态 + 增量消息,不含整个历史 */
@@ -228,6 +244,8 @@ export type SessionMeta = {
   status: "idle" | "running" | "stopped";
   /** 人工审批开关:true = 执行 bash/write/edit 前需要批准 */
   approval_required: boolean;
+  /** 脚本模式:用 code_mode 代替直接的文件与命令工具 */
+  code_mode: boolean;
   /** 思考强度(none = 关闭思考) */
   reasoning_effort: ReasoningEffort;
   /** 工作区目录(绝对路径;空串 = 用默认工作区) */

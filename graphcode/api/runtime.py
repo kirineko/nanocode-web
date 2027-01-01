@@ -34,6 +34,8 @@ class Session:
     workspace: str = ""
     # 这个会话绑定的模型服务(provider 名;空串 = 回落到全局默认那家)
     provider: str = ""
+    # 用 code_mode 脚本代替直接的文件与命令工具(下一轮生效)
+    code_mode: bool = False
     # 运行期间用户发来、还没被消费的消息(插队 interrupt / 排队 enqueue):
     # 待消费队列与交接批次分离:批次一旦交给 worker 就不可撤销,新消息只能进下一批。
     # 所有条目按入队先后 FIFO 消费;interrupt 只加速整个批次,不重排、不饿死排队消息。
@@ -119,6 +121,7 @@ def get_session(session_id: str) -> tuple[str, Session]:
                 )
                 session.workspace = str(meta.get("workspace") or "")
                 session.provider = str(meta.get("provider") or "")
+                session.code_mode = bool(meta.get("code_mode"))
             SESSIONS[session_id] = session
         return session_id, session
 
