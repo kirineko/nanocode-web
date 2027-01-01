@@ -1450,6 +1450,29 @@ API Key(就是 DeepSeek 那一份,状态行写着 `已保存 sk-…d250 · 与�
 - 删除会话会连带停掉该会话的 job;会话归属靠 `jobs` 的 ContextVar(worker 线程按会话设置),所以不同会话互相看不到对方的 job;
 - `job_start` 在 `settings.APPROVAL_TOOLS` 里:打开人工审批开关后,启动服务前也要用户点头(和 `bash` 一致)。
 
+### 后台状态通知与中途指令
+
+`common/notices.py` 给每个会话保留最多 32 条待消费状态,先缓存、再尽力推当前活流。
+job 的读线程不继承 worker 的 ContextVar,因此 routes_chat 在流开始时按 session_id
+订阅,读线程直接推 `job_notice`;断流只解绑订阅,待消费事实不丢。自然完成、非零退出、
+手动停止分别通知,手动停止不会再追加一条「失败退出」。启动探针存活 + 猜到端口时
+通知「可能就绪」,**不等于 HTTP 健康检查已通过**。
+
+下一次 `llm_call` 把通知变成带 `graphcode_notice` 的 SystemMessage:不是用户发言,
+不进入 user_input FIFO。失败只带最多 12 行 / 4000 字符末尾日志,完整日志仍按需
+`job_logs`。模型失败或取消导致节点 update 丢弃时归还通知;成功写 checkpoint 后不重复
+消费。界面历史新增只追加 `notice` 记录,回放为独立 system 回合,实时事件按同一 id
+去重;精简模式的问答分组跳过系统回合。
+
+**不会为通知自动另起模型请求**:避免服务反复退出造成无人值守 token 消耗。正在运行的
+Agent 在下一次模型调用前感知;空闲会话在用户下一次提问/继续时感知。用户自己的中途
+指令仍走已实现的「插队 / 稍后处理」FIFO,不另造通知队列。worker 的 ContextVar token
+改为命名恢复,修掉新增 event_queue 后按数字 reset 导致 stop/workspace 恢复错的风险。
+
+验证(临时 DB + 真实 job + 假模型):成功/失败/手动停止/可能就绪、跨线程实时事件、
+日志摘要、会话隔离去重、主图工具循环注入、notice 历史幂等回放、取消归还均通过;
+ty/tsc/build 通过。
+
 Web 端(顶栏「▶ 服务」按钮 + 右侧抽屉):
 
 | 接口 | 说明 |
