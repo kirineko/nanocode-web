@@ -1699,14 +1699,57 @@ API Key(就是 DeepSeek 那一份,状态行写着 `已保存 sk-…d250 · 与�
 
 - **`__init__.py` 放开 `F401`**:`agent/`、`storage/`、`jobs/` 的包入口只做统一出口
   (见各自 docstring),import 是故意「不用」的,否则每个文件都得维护 `__all__`;
-- **`tests/` 还在补**:`ci.yml` 的 pytest 那步先判 `[ -d tests ]`,目录还没落地时跳过,
-  不让 CI 假红;测试补完这段判断可以删;
 - **`uv sync --locked`**:`uv.lock` 与 `pyproject.toml` 不一致时 CI 直接失败,不允许
   runner 上偷偷重锁;
 - **ruff / pytest 在 `dev` 依赖组**(`uv sync` 默认装),版本由 `uv.lock` 锁死,本地与
   CI 用同一个 ruff 版本,不会出现「本地新规则、CI 旧规则」的差异;
 - **`uv` 自己按 `.python-version` 装 Python 3.14**(硬门槛,见 README),CI 不用再
   `setup-python`;前端 job 用 Node 24,与开发机一致(vite 7 要求 ≥20.19 或 ≥22.12)。
+
+## 测试层(`tests/`)
+
+以前验证全靠 `/tmp/verify_*.py` 一次性脚本,跑完就删 —— 问题不是没法测,是**测过的
+不变量没沉淀**:删某个 `if` 之前没人能跑一遍「这个分支以前踩过坑」。现在把这些
+不变量钉成 285 个 pytest 用例(全部在本机 3 秒内跑完,不联网、不碰 `~/.graphcode/`)。
+
+**隔离(`tests/conftest.py`)**:
+
+- `GRAPHCODE_DB` / `GRAPHCODE_CONFIG` / `GRAPHCODE_LSP_ROOTS` 在 conftest **模块顶层**
+  就设到临时目录 —— `storage/db.py` 在 import 时就按 env 建库开连接、`config.CONFIG_PATH`
+  也是 import 时算的,fixture 里再改已经晚了。整个会话共用一个临时 SQLite(用例间用
+  `sid` fixture 拿唯一会话 id,不撞号),会话结束 `pytest_sessionfinish` 删掉临时根目录。
+- autouse `isolated` fixture:把 `HOME`、`config.DATA_DIR`、`artifacts.ARTIFACT_DIR`、
+  配置路径指到 `tmp_path`,清掉真实 API Key 环境变量(否则测试会读到你本机凭据),
+  重置全部运行时 ContextVar(工作区/会话 id/审批开关/停止信号/code mode/工具组…),
+  清空通知。每个测试拿到 `isolated["workspace"]`(临时工作区)与 `sid`。
+- `use_model` fixture:替掉 `agent.llm.model_for_effort`,返回按脚本吐
+  `AIMessageChunk` 的假模型(`conftest.text_chunks` / `tool_chunks`),**不真调接口**;
+  `make_graph` fixture:`build_graph().compile(checkpointer=InMemorySaver())`,组一份
+  真图 + 内存 checkpointer,支持 `interrupt` / `Command(resume=...)`。
+
+**覆盖的不变量**(按模块):
+
+| 文件 | 钉住的「为什么」 |
+|---|---|
+| `test_permissions.py` | 路径级守卫(越界必定拦、`/tmp` 与 artifacts/memories 豁免、符号链接逃逸、`..` 逃逸)、工具名级开关、`forced_approval` 只认那一个 `tool_call_id`、path 规则优先于 tool |
+| `test_paths.py` | `target_path` 先展开 `~` 再拼工作区(踩过的坑)、三种虚拟根与 `..` / `~` 拒绝、grep/glob 回显虚拟路径 |
+| `test_history.py` | `ensure_tool_results` 补齐/清理(少一条 ToolMessage 就 400)、`invalid_tool_calls` 补 MALFORMED、`repair_empty_assistant` 占位、`pending_tool_call`、`group_messages` 不拆调用与结果、`split_history` 不切半组、旧参数截短/旧结果替身 |
+| `test_text_and_tasks.py` | 截断/落盘 artifact 引用、图片 content-block 解析、token 估算、任务清单校验与渲染 |
+| `test_config.py` | 脏配置归一化、saved > env > default 优先级、`fallback` 规则(同名/未启用忽略、与默认同名拒绝)、自动压缩比例只收整十档位、`fetch_models` 各家字段归一 + 按 id 去重取大窗口 |
+| `test_storage.py` | 会话元数据/去重键幂等追加(节点重放不重复写流水)、按 turns 分页、zlib payload、用量累计(命中率)、`strip_reasoning_content` 只保当前 turn、checkpoint 只留最新 3 个 |
+| `test_artifacts_images.py` | 内容寻址 idempotent、artifact_id 白名单防遍历/跨会话、登记后篡改拒绝、PNG/GIF/JPEG/WebP 头解析、图片按会话授权、符号链接不跟随 |
+| `test_runtime_retry_notices.py` | `StopSignal` manual 与 queue_interrupt 分开撤销、`should_abandon` 只 True 一次、审批开关活对象、`resolve_workspace`、可重试错误分类、**吐过 chunk 后不重试**、通知去重/有界/归还顺序 |
+| `test_skills_and_instructions.py` | frontmatter 冒号兜底、缺 description 跳过、同名来源优先级、斜杠命令展开/放行、渐进披露(正文不进提示词)、AGENTS.md 剥注释但保留代码围栏 |
+| `test_tool_selection_and_usage.py` | 意图选组不误开、已加载组粘住、code_mode 替换直接工具但保留 delete、web 组受 key 开关控制;`context_usage` 优先用真实 usage 锚点、压缩边界后的旧锚点作废 |
+| `test_graph_flow.py` | 用假模型跑真图:工具调用往返、审批中断→批准/拒绝、批量调用逐个弹窗、路径守卫关着也拦、停止中断、`user_input` 插队并清空、历史悬空工具调用先修复、空回复占位、步数预算暂停→继续/停止 |
+| `test_compact.py` | `needs_compaction` 手动/自动阈值、`split_history` 完整组切分、压缩后 `RemoveMessage` + 保留段 + 摘要 + 历史落盘 + task_list 保留、摘要空内容报错 |
+| `test_codemode.py` | Monty 沙箱真跑短脚本(读目录/读文件)、脚本里的写入单独一步并弹审批、拒绝后脚本停住且打印不出现、调用预算上限、host 函数与 stub 一一对应 |
+| `test_snapshot.py` | `approval_payload` 白名单(不漏多余字段)、挂起识别、`records_to_turns` 的取消/暂停/运行中标记、worker 事件翻译去重 |
+| `test_smoke.py` | 隔离本身:数据库/配置都在临时目录 |
+
+**取舍**:不追求行覆盖率,只钉「改错就会坏、手动复现很贵」的边界(路径守卫、工具配对、
+审批闸门、压缩切点、重试语义)。依赖真实模型/网络的路径(真接口、tsgo 下载)不在
+单测里,仍用假模型图测 + 一次性脚本兜底。
 
 ## 界面模式(精简 / 详细)
 
