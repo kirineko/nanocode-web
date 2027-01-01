@@ -38,6 +38,12 @@ cd frontend && npm run typecheck                 # 只查类型,不构建(tsgo,�
 2. 前端改动:`cd frontend && npm run typecheck`(tsgo,TypeScript 原生编译器);
 3. 用临时脚本驱动真实函数/真实图跑一遍(见下)。
 
+**前端交付前必须构建(硬要求)**:只要动了 `frontend/`,除了 `typecheck`,还必须跑
+`cd frontend && npm run build`,并确认退出码为 0。不能只报「类型检查通过」就交付:
+后端生产页面直接托管 `frontend/dist`,不是 dev server 里的源码,漏构建会让用户重启后
+仍看不到新界面。改了后端时也要重启服务;最后打开真实页面(强制刷新,避免旧 JS 缓存)
+验证用户可见的改动。`dist/` 是生成物,构建后仍不要提交。
+
 写验证脚本的规矩:
 
 - 放 `/tmp/`(如 `/tmp/verify_xxx.py`),因为 `/tmp` 在路径级审批的豁免根里

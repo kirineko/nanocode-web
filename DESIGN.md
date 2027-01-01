@@ -527,7 +527,7 @@ checkpoint(连同它们的 `writes` 记录),删掉的都是不会再被读的旧
 
 效果:一次实测把 4.2GB 的库缩到 ~50MB(4.2GB → 删掉 3106 份旧快照 → `VACUUM` 0.2 秒)。
 长会话仍在增长的部分是**当前状态本身**(消息越多每份快照越大),这部分由上下文压缩
-(`settings.AUTO_COMPACT_RATIO`)控制。
+(`config.auto_compact_ratio()` 的全局阈值)控制。
 
 ### 写 checkpoint 前剥掉思考内容(`reasoning_content`)
 
@@ -962,8 +962,17 @@ DeepSeek 的缓存按前缀匹配(见「DeepSeek 前缀缓存」),这样连打�
 - `tool_node → after_tool_node`:每批工具执行完也检查一次,因为一次 `bash`/`read` 的输出就可能顶掉几万 token。
 
 阈值由 `config.context_window()`(当前模型的上下文窗口:选模型时从 `/v1/models` 带回来的
-值,兜底 DeepSeek 1M / 本地 128K,见「模型列表与上下文窗口」)与 `settings.AUTO_COMPACT_RATIO`
-(0.4)决定 —— DeepSeek 约 400K,本地 Qwen4-35B 约 51K,export 约 13K。压缩后继续本轮对话,不需要用户干预。
+值,兜底 DeepSeek 1M / 本地 128K,见「模型列表与上下文窗口」)与 `config.auto_compact_ratio()`
+决定。比例在「配置 → 辅助功能」全局设置,可选 **40% / 50% / 60% / 70% / 80% / 90%**,
+未配置时保持 40%。默认 40% 下,DeepSeek 约 400K、本地 Qwen4-35B 约 51K、export 约 13K
+时触发。压缩后继续本轮对话,不需要用户干预。
+
+比例以整数百分比 `auto_compact_percent` 存在 `config.json` 顶层,由 `POST
+/api/config/auto-compact` 修改;它不是 provider 字段,也不进 sessions 表,因此换模型只改变
+窗口,不会把比例重置,所有会话共用同一档。后端只接受上述 6 个整十档位(脏配置回落 40%),
+不能绕过界面存 45%。`needs_compaction` 与 `context_usage` 都现读配置,不用模块导入时复制
+常量,所以修改后下一次压缩判断与下一次界面快照就生效,无需重启或新开 session;正在生成
+摘要的那次不会回头改阈值。顶栏竖线同用这份配置,不会出现界面标 70%、实际仍按 40% 压缩。
 
 ### 主动压缩
 
@@ -1294,7 +1303,7 @@ DeepSeek 的**上下文硬盘缓存**对所有请求默认开启,规则和 Anthr
 「provider 不是当前那家或 key 不一样就清」,多会话并行时会把别家正在用的客户端清掉)。
 
 **换家以后相关配置跟着切**:模型名、上下文窗口、自动压缩阈值(`context_window() *
-AUTO_COMPACT_RATIO`)、`split_history` 的保留段预算(`keep_tokens = min(KEEP_RECENT_TOKENS,
+config.auto_compact_ratio()`,比例为全局配置)、`split_history` 的保留段预算(`keep_tokens = min(KEEP_RECENT_TOKENS,
 窗口 × 0.25)`)全部按新那家重算;`POST /api/provider` 与 `/api/chat` 都会把按新 provider
 算好的上下文占用带回来,前端立刻刷新用量条(实测:切成 `local` 后用量条从
 `6.1K / 1.00M` 变成 `6.1K / 128K`,百分比 0.6% → 4.7%)。思考强度仍是会话自己那份
@@ -1448,7 +1457,7 @@ omlx 里 Qwen4-35B 报的 `max_model_len` 只有 **128000**,`export` 只有 **32
 local 128K,kimi 1048576);**按会话绑定的那家算**(见「会话绑定的模型服务」),三处跟着它走:
 
 - 用量条:`context_usage()` 的 `window` / `percent`(顶栏显示成 `5.9K / 128K`);
-- 自动压缩:`needs_compaction` 的阈值 `context_window() * AUTO_COMPACT_RATIO`;
+- 自动压缩:`needs_compaction` 的阈值 `context_window() * config.auto_compact_ratio()`;
 - 保留段预算:`split_history` 里 `keep_tokens = min(KEEP_RECENT_TOKENS, 窗口 × 0.25)`
   —— 小窗口模型不能按 40K 保留,那比整个窗口还大,会把全部历史当成保留段、返回空的
   可压缩部分(自动压缩于是「一直触发、每次跳过」)。32K → 8K、128K → 32K、DeepSeek 1M 不变。
@@ -1518,8 +1527,10 @@ API Key(就是 DeepSeek 那一份,状态行写着 `已保存 sk-…d250 · 与�
 
 刻意做得很素 —— 默认值已经在 placeholder 里,配置路径属于排错信息。两个**界面辅助**
 开关(输入框补全 / 自动命名会话标题,默认都开,存在 localStorage,见「AI 辅助」一节)
-在独立「辅助功能」页,不与服务商配置混在一起。左栏底部说明用 `.config-nav-note`
-单独收口(细分隔线、弱化小字、沉底),窄屏隐藏,不能与导航项一样用普通正文展示。
+与全局**自动压缩上下文**比例下拉(默认 40%,40~90% 每 10% 一档,存服务端 `config.json`)
+都在独立「辅助功能」页,不与服务商配置混在一起。前两项只管当前浏览器,比例则跨会话、
+跨浏览器共用。左栏底部说明用 `.config-nav-note` 单独收口(细分隔线、弱化小字、沉底),
+窄屏隐藏,不能与导航项一样用普通正文展示。
 
 响应式:≤640px 缩小留白,≤480px 左栏改为顶部横向分类导航、内容全宽;不再保留
 148px 侧栏挤压表单。顺带修复两个窄屏底层问题:关闭的 jobs 抽屉 `display:none`
