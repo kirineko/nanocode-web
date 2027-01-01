@@ -216,7 +216,9 @@ def llm_call(state: dict, config: RunnableConfig | None = None):
     # 自己消费流式 chunk:每个 chunk 之间检查停止信号,用户暂停时立即关闭流并 interrupt,
     # 不会继续跑完整个模型输出;累积出的消息保留流式 chunk 的 id,避免重复发送 token。
     # 思考强度按本次运行设置取(默认不传 reasoning_effort,即 DeepSeek 的默认 high)。
-    stream = model_for_effort(current_reasoning_effort()).stream(prompt)
+    from graphcode.agent.retry import stream_with_retry
+
+    stream = stream_with_retry(lambda: model_for_effort(current_reasoning_effort()).stream(prompt))
     full: Any = None
     try:
         for chunk in stream:

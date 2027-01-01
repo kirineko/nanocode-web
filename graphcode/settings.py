@@ -96,6 +96,10 @@ CACHE_WARM_RATIO = 0.5
 WEB_TIMEOUT = 60  # 单次请求超时(秒)
 WEB_RETRIES = 2  # 408/429/5xx 的重试次数
 WEB_RETRY_BACKOFF = 1.5  # 重试退避基数(秒),第 n 次等 BACKOFF * 2**n
+# 模型流的临时故障:最多额外重试 2 次;首个 chunk 之后绝不重开流,避免重复 token/工具调用。
+MODEL_RETRIES = 2
+MODEL_RETRY_BACKOFF = 0.5
+MODEL_RETRY_JITTER = 0.2  # 随机抖动上限(秒),避免多会话同时撞 429/服务恢复
 
 # Agent loop:工具循环步数上限(按 LLM 调用次数计,不用 LangGraph 的 recursion_limit 兜底)
 MAX_LLM_CALLS = 200

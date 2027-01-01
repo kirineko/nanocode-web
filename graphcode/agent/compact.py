@@ -220,7 +220,9 @@ def summarize(
         ]
 
     # 摘要是一次较长的模型调用:自己消费流式 chunk 以便随时响应停止
-    stream = summary_model().stream(prompt)
+    from graphcode.agent.retry import stream_with_retry
+
+    stream = stream_with_retry(lambda: summary_model().stream(prompt))
     full: Any = None
     try:
         for chunk in stream:

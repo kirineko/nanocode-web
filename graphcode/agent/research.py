@@ -67,7 +67,9 @@ def research_llm_call(state: MessagesState, config: RunnableConfig | None = None
         }
     messages = [SystemMessage(content=RESEARCH_PROMPT), *state["messages"]]
     full: Any = None
-    stream = research_model().stream(messages)
+    from graphcode.agent.retry import stream_with_retry
+
+    stream = stream_with_retry(lambda: research_model().stream(messages))
     try:
         for chunk in stream:
             full = chunk if full is None else full + chunk
