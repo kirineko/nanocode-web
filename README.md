@@ -117,6 +117,7 @@ Kimi Code 的 key 在 [Kimi Code 控制台](https://www.kimi.com/code/console) �
 |---|---|
 | `lsp_check` | 检查指定 Python、TypeScript、TSX 文件，返回诊断位置和错误码，默认启用 |
 | `research_task` | 把独立调研交给只读子代理，返回紧凑报告与代码/网页证据，每次调研最多调用模型 12 次。长报告保留首尾共 12,000 字符并附完整文件路径 |
+| `analyze_artifact` | 用 Monty 对本会话已保存的工具输出做只读分析 |
 | `bash` | 执行 shell 命令（默认 30s 超时，可传更长，上限 600s） |
 | `ls` / `glob` / `grep` | 列目录 / 按名字找文件 / 用正则搜内容 |
 | `read` | 读文本文件（分页，第一行给出当前行范围与下一页的 offset） |
@@ -127,6 +128,16 @@ Kimi Code 的 key 在 [Kimi Code 控制台](https://www.kimi.com/code/console) �
 文件工具支持三个稳定的虚拟根：`/workspace` 是当前会话工作区，`/artifacts` 是当前会话的完整工具输出与压缩历史，`/memories` 是 `~/.graphcode/memories/` 持久笔记。它们可用于读、写、编辑、列目录和搜索；`..` 越界会被拒绝，写操作仍按原有人工审批规则处理。`/memories` 只应保存用户认可的长期信息，不放密钥或临时任务。
 
 输出过长的工具结果会截断显示，完整内容落盘在 `~/.graphcode/artifacts/<会话>/`，结果里会给路径让它自己去读。
+
+### 用 Monty 分析长输出
+
+Monty 随 graphcode 安装，无需单独启动。你可以说「运行测试，只列出失败用例，按错误类型计数」或「用刚才那份日志，按请求 ID 去重，不要重跑命令」。
+
+- **新命令**。模型可以给 `bash` 加上 `result_code`。命令仍在本机执行，开启审批时能看到命令和处理脚本。系统会把命令的合并输出保存到当前会话，即使输出很短也会保存。模型收到退出码、`artifact_id` 和分析结果。未传脚本时保持原有行为。
+- **已有输出**。模型可用 `analyze_artifact(artifact_id, code)` 重新统计或筛选。脚本失败时保留原文引用，可修改脚本后再次分析。只支持升级后登记的本会话工具产物，不支持任意路径、压缩历史或其他会话的文件。
+- **脚本范围**。沙箱只接收文本变量 `data`，例如 `data.count("ERROR")`，最后一个表达式作为结果。脚本不能访问宿主目录、网络或项目依赖。每次最多读取 2 MiB，执行 1 秒，结果过长会截断。更大文件可用 `grep` 或分段 `read` 查看。
+
+只有输出处理脚本在沙箱内执行。请照常审查 Shell 命令，注意原文可能包含敏感信息。删除会话时会一并删除该会话的产物。
 
 ### LSP 检查与自动修复
 
@@ -162,7 +173,7 @@ Kimi Code 的 key 在 [Kimi Code 控制台](https://www.kimi.com/code/console) �
 
 系统提示词里**只列名字和描述**，正文由模型自己用 `read` 去读 —— 所以装一堆技能也不会把上下文撑爆；`SKILL.md` 旁边的脚本和参考文档，技能正文里写相对路径就行。`name` 不合规范只会告警仍然加载，缺 `description` 的技能会被跳过（模型没有别的依据知道什么时候该用它）。
 
-可选的 graphcode 扩展字段 `tools` 可声明技能需要的工具组（目前 `research` / `web` / `jobs` / `lsp`）：
+可选的 graphcode 扩展字段 `tools` 可声明技能需要的工具组（目前 `research` / `web` / `jobs` / `lsp` / `artifacts`）：
 
 ```yaml
 ---
@@ -218,7 +229,7 @@ tools: [research, jobs]
 |---|---|
 | `~/.graphcode/graphcode.db` | 会话、聊天历史、模型上下文与中断点、用量统计 |
 | `~/.graphcode/config.json` | API Key（权限 600） |
-| `~/.graphcode/artifacts/<会话>/` | 超大工具输出的落盘文件、压缩前的历史全文 |
+| `~/.graphcode/artifacts/<会话>/` | 超长工具输出、请求分析的命令输出和压缩前的历史全文 |
 | `~/.graphcode/AGENTS.md` | 全局项目说明书（可选，对所有工作区生效） |
 | `~/.graphcode/skills/` | 全局技能（可选，也可以放 `~/.agents/skills/`） |
 

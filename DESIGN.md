@@ -692,9 +692,9 @@ system 提示词里只有 `- **name**: description` 加一行 SKILL.md 的绝对
 
 ### 可选 tools 元数据与显式工具组激活
 
-在标准 `name` / `description` 之外,graphcode 允许可选 `tools: [research, web, jobs, lsp]`。
+在标准 `name` / `description` 之外,graphcode 允许可选 `tools: [research, web, jobs, lsp, artifacts]`。
 它是**声明**,不是让 SKILL.md 注册 Python 工具或绕过权限:`agent/tools/__init__.py`
-只认这四组,未知组忽略,基础文件/shell 工具不因声明而减少。旧 skill 不写 tools,
+只认这五组,未知组忽略,基础文件/shell 工具不因声明而减少。旧 skill 不写 tools,
 `Skill.tools=()`,行为不变。
 
 声明会显示在渐进披露的元数据里;显式 `/skill-name` 才通过 worker ContextVar 开启
@@ -712,7 +712,7 @@ schema。web 仍受 `config.search_enabled()` 限制,jobs 仍走人工审批,研
 
 `agent/tool_selection.py` 只分析**当前用户消息**和显式 `/skill` 声明,不分析 skill 正文、
 网页或工具结果。文件读写/shell 与轻量 `tool_search` 是基础工具;`research`、`web`、
-`jobs`、`lsp` 组按需加载。明确意图词可直接选组,模型也可先调用 `tool_search` 发现能力。
+`jobs`、`lsp`、`artifacts` 组按需加载。明确意图词可直接选组,模型也可先调用 `tool_search` 发现能力。
 
 发现工具返回结构化 `{content, tool_groups}`,由 `tool_node` 写图状态;不能直接依赖
 工具内部 ContextVar,因为 `StructuredTool.invoke` 会恢复它。新工具 schema **下一次
@@ -1102,6 +1102,16 @@ DeepSeek,修之前 400、修之后 200;另测 Kimi / local 的 payload 里没有
 
 不用改代码的两条临时绕过(当时告诉用户的):把「思考」切到**关**(`none` 不要求回传),
 或者在输入框直接**发一条消息**(新 user 把旧 turn 封口,旧 turn 的 assistant 不再受约束)。
+
+### Monty 产物分析与命令后处理
+
+`analyze_artifact` 和 `bash(result_code=...)` 共用 `agent/tools/analysis.py`。前者处理已保存的文本，后者在输出进入模型前聚合。实测 188,341 字节的模拟日志，普通头尾预览约 9,260 token，按错误码去重的结果与引用约 43 token（不含脚本、消息封装和退出信息）。简单计数直接用 grep 即可。
+
+`artifacts.save_ref` 原子发布原文，用 `tool_artifacts` 表登记会话、文件名和完整 SHA-256。短哈希只用于文件名。分析入口只认文件名和 `/artifacts/` 引用，不接受能指向任意位置的通用路径。读取前检查登记，打开后验证普通文件、链接数、大小和摘要。历史文件和升级前未登记的旧文件不自动授权。CLI 切换线程时也切换产物会话。删除会话清理登记和文件。
+
+命令通过原审批后，`tool_node` 只执行一次命令，把退出信息、引用、脚本和调用 ID 写入 `pending_analysis`。独立的 `analysis_node` 读取产物并产生配对的 bash 回执。分析阶段暂停后只重试脚本，插队时保留命令已执行的事实，不把整条调用当作未执行。这个保证从回执进 checkpoint 后开始，不能消除命令执行中途进程崩溃的风险。
+
+两个 worker 按需启动，每次 checkout 使用新会话，不挂载目录或暴露宿主回调。输入限制 2 MiB，代码 8,000 字符，堆 64 MiB，沙箱执行 1 秒，排队 2 秒，宿主请求兜底 3 秒。打印单独限制 4,000 字节，返回文本限制 4,000 字符，错误与预览各保留约 600 字符。限额集中在 `settings.py`。失败不调用宿主 Python 兜底。
 
 ### 工具输出落盘与「旧结果替身」
 
