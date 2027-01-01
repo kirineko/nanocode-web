@@ -287,7 +287,10 @@ def build_system_prompt(summary: str = "", history_path: str = "") -> str:
     prompt += (
         "For long-running processes (dev servers, watchers: npm run dev, vite, uvicorn, ...)\n"
         "use job_start instead of bash — bash waits for the command and times out after\n"
-        f"{BASH_TIMEOUT}s. Manage them with job_list / job_logs / job_stop."
+        f"{BASH_TIMEOUT}s. Manage them with job_list / job_logs / job_stop.\n"
+        "For research that needs several reads or web searches, delegate a focused question to\n"
+        "research_task. It is read-only and returns a compact report with evidence; keep\n"
+        "implementation, edits and shell commands in the main agent."
     )
     instructions = load_instructions()
     if instructions:

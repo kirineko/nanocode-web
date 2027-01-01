@@ -99,6 +99,10 @@ WEB_RETRY_BACKOFF = 1.5  # 重试退避基数(秒),第 n 次等 BACKOFF * 2**n
 
 # Agent loop:工具循环步数上限(按 LLM 调用次数计,不用 LangGraph 的 recursion_limit 兜底)
 MAX_LLM_CALLS = 200
+# 只读研究子代理的独立预算:比主 Agent 小,避免大量网页/代码原文反向灌进主上下文。
+RESEARCH_MAX_LLM_CALLS = 12
+RESEARCH_TIMEOUT = 120  # 单次子代理模型调用上限(秒);总体还受主会话停止信号控制
+RESEARCH_MAX_OUTPUT = 12_000  # 报告再长就落 artifacts,主上下文只留头尾与路径
 
 # 人工审批:这些工具会改文件或执行命令,可以要求用户批准后才执行
 APPROVAL_TOOLS = {"bash", "write", "edit", "delete", "job_start"}

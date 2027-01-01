@@ -32,6 +32,7 @@ from graphcode.common.runtime import (
     reset_provider,
     reset_abandon_box,
     reset_reasoning_effort,
+    reset_session_id,
     reset_stop_event,
     reset_workspace,
     set_abandon_box,
@@ -39,6 +40,7 @@ from graphcode.common.runtime import (
     set_forced_approval,
     set_provider,
     set_reasoning_effort,
+    set_session_id,
     set_stop_event,
     set_workspace,
 )
@@ -347,6 +349,7 @@ def agent_worker(
     # 消费 resume 值。以前这里是「有挂起就把开关整个强制打开」——批完一次之后这条会话
     # 所有工具调用都要审批,用户明明关着开关也逃不掉。
     tokens = [
+        set_session_id(session.session_id),
         set_stop_event(session.stop_signal.event),
         set_approval_switch(session.approval_switch),
         set_forced_approval(pending_approval(session.session_id)),
@@ -408,6 +411,7 @@ def agent_worker(
             storage.prune_checkpoints(session.session_id)
         except Exception:
             pass  # 清理只是省空间,不能因此把后面的收尾(尤其是 done 事件)一起带走
+        reset_session_id(tokens[-1])
         reset_stop_event(tokens[0])
         reset_approval_switch(tokens[1])
         reset_forced_approval(tokens[2])

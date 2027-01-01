@@ -7,6 +7,7 @@
 """
 
 from graphcode import config
+from graphcode.agent.research import research_task
 from graphcode.agent.tools.background import job_list, job_logs, job_start, job_stop
 from graphcode.agent.tools.files import delete, edit, glob, grep, ls, read, write
 from graphcode.agent.tools.shell import bash
@@ -16,6 +17,7 @@ from graphcode.agent.tools.web import web_fetch, web_search
 WEB_TOOLS = [web_search, web_fetch]
 
 tools = [
+    research_task,
     bash,
     ls,
     read,

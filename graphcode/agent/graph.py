@@ -12,6 +12,7 @@
 from typing import Annotated, Literal, TypedDict
 
 from langchain.messages import AIMessage, AnyMessage, ToolMessage
+from langchain_core.runnables import RunnableConfig
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
 from langgraph.types import interrupt
@@ -76,7 +77,7 @@ def _cancelled_tool_result(state: dict) -> dict:
     }
 
 
-def tool_node(state: dict):
+def tool_node(state: dict, config: RunnableConfig | None = None):
     """执行下一个尚未完成的工具调用;每个 superstep 只执行一个,便于暂停/续跑不重复已完成项。"""
 
     # 已请求暂停:在执行工具前 interrupt,保证不会产生副作用,resume 后从这里继续。
@@ -134,7 +135,8 @@ def tool_node(state: dict):
         observation = f"error: unknown tool: {name}"
     else:
         try:
-            observation = tool.invoke(tool_call["args"])
+            # 传运行配置:research_task 据此隔离子图 thread_id 并累计本会话用量。
+            observation = tool.invoke(tool_call["args"], config=config)
         except Exception as err:
             # 单个工具失败也必须返回 ToolMessage,否则历史会缺少配对结果
             observation = f"error: tool {name} failed: {type(err).__name__}: {err}"

@@ -11,6 +11,23 @@ from pathlib import Path
 
 from graphcode.settings import DEFAULT_CWD, DEFAULT_REASONING_EFFORT, REASONING_EFFORTS
 
+# 当前会话 id:工具需要把子任务用量记到同一个会话,同时给子图一个隔离的 thread 前缀。
+# 用 ContextVar 而不是工具参数,避免模型伪造 thread_id,也不需要把内部 id 暴露进 schema。
+_session_id: contextvars.ContextVar[str] = contextvars.ContextVar("graphcode_session_id", default="cli")
+
+
+def set_session_id(value: str | None):
+    return _session_id.set(value or "cli")
+
+
+def reset_session_id(token) -> None:
+    _session_id.reset(token)
+
+
+def current_session_id() -> str:
+    return _session_id.get()
+
+
 # 停止信号:工具执行期间轮询它,从而实现真正的取消;CLI 不设置(始终为 None)
 _stop_event: contextvars.ContextVar[threading.Event | None] = contextvars.ContextVar(
     "graphcode_stop_event", default=None
