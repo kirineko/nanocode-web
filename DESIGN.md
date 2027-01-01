@@ -920,7 +920,24 @@ DeepSeek 的缓存按前缀匹配(见「DeepSeek 前缀缓存」),这样连打�
 
 其他细节:
 
-- 摘要调用是独立的模型调用(`agent.llm.summary_model`,`max_tokens=settings.SUMMARY_MAX_TOKENS=4000`),不走 `llm_call`,因此不计入 `MAX_LLM_CALLS` 步数预算,也不会把摘要文本推给前端当 token;
+- 摘要调用是独立的模型调用(`agent.llm.summary_model`,`max_tokens=settings.SUMMARY_MAX_TOKENS=12000`),不走 `llm_call`,因此不计入 `MAX_LLM_CALLS` 步数预算,也不会把摘要文本推给前端当 token;
+- **这份 `max_tokens` 里含思考,所以不能按纯正文估**(踩过的坑):`SummaryAttempt` 之前只回一个字符串,
+  空内容一律报「模型返回空内容」,看不出原因。真实案例:会话「LangChain 调研」(1398 条待压缩消息,
+  渲染成 24 万字符)用 Kimi Code(`k3.1-pro-highspeed`,思考 high)自动压缩,`SUMMARY_MAX_TOKENS=4000`
+  时 `output_tokens=4000` **全是 reasoning**(思维链写到 18686 字符还没想完)、`finish_reason=length`、
+  正文空串 → 压缩直接失败、会话卡在 `compact_node`。Kimi 的思维链和正文共用这一份额度;放宽到
+  12000 后同一输入正常完成(输出 8497,其中思考 3922,摘要 10254 字符,`finish_reason=stop`)。
+  现在的降级链(`compact_node`,最多各一次):
+  1. 首次 `summarize`(`fork` 按缓存命中率定);
+  2. `finish_reason=length`(空内容 = 思考吃光预算,有半截正文 = 摘要被切断)→ 原样重试,
+     `max_tokens=SUMMARY_RETRY_MAX_TOKENS=24000` 且 `disable_thinking=True`(关思考把预算让给正文)。
+     这两个参数都不进前缀(实测换 `max_tokens` 仍命中 95.8%),分叉路径照旧吃缓存;
+  3. 还是没正文、或者模型跑去调了工具(`tool_calls`,它写的常只是一句开场白)→ 退回截断渲染
+     (`fork=False`,**不绑 tools**、同样 24K + 关思考)再要一次;
+  4. 都不行才报错,错误信息带上诊断:`finish_reason` / 思考字数 / 工具调用次数。
+  非分叉路径现在不绑 tools:换了 system 提示词前缀本来就 100% 未命中,绑着只会白送 1668 token
+  的 schema,还容易诱发模型去调工具(实测 Kimi 会真的调 `ls` 而不是写摘要);`tool_choice="none"`
+  解决不了(它把 tools 整个删掉,一样 0% 命中);
 - **压缩掉的历史原文会落盘**:`_offload_history` 把这次被摘要替换的消息追加进
   `~/.graphcode/artifacts/<session>/conversation_history.md`(每次压缩一段),`compaction.history_path`
   记下路径,`llm_call` 把它拼进 system prompt 的 `## Compacted history (full text)` 段 —— 摘要是有损的,
@@ -1050,7 +1067,9 @@ DeepSeek 的**上下文硬盘缓存**对所有请求默认开启,规则和 Anthr
    为此 `agent.llm.summary_model()` 也要**绑上同一套 tools / 思考强度**——前缀必须逐字节一样。
    `fork` 只在「前缀还热」时用(`compact.cache_hit_ratio(messages) >= settings.CACHE_WARM_RATIO=0.5`,
    看最近一次调用的 usage);冷缓存(新会话、隔天回来手动压缩)仍走旧的截断渲染,送的 token 少,更划算。
-   分叉那条路万一模型去调工具、没写正文(返回空),会自动退回截断渲染再要一次。
+   分叉那条路万一模型去调工具、没写正文(返回空正文,或只写一句开场白 + `tool_calls`),
+   会自动退回截断渲染(不绑 tools)再要一次;`finish_reason=length`(思考把预算吃光)导致的空内容
+   则先放大 `max_tokens` 并关思考重试一次(详见上面「压缩怎么做」里的降级链)。
 2. **把保留段压小**:`KEEP_RECENT_TOKENS` 150K → **40K**,并给「往前找用户消息」加 20K 预算。
    压缩后第一次调用的未命中大小 ≈ 保留段大小,实测从 161K/238K/195K 降到 **42K/59K/40K**
    (压缩周期也变长:留着 40K + 摘要,要再攒 360K 才触发下一次,原来只攒 250K)。
