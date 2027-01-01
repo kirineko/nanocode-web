@@ -5,6 +5,7 @@ from typing import cast
 from langchain.messages import AIMessage, AnyMessage, HumanMessage, ToolMessage
 
 from graphcode import config
+from graphcode.common.runtime import current_session_id
 from graphcode.common.text import (
     estimate_message_tokens,
     estimate_text_tokens,
@@ -133,9 +134,8 @@ def _evict_stub(text: str, label: str) -> str:
     """一条工具结果的替身:头尾预览 + 完整内容的落盘路径。落盘失败就只留预览。"""
     try:
         from graphcode.common import artifacts
-        from graphcode.jobs import current_session
 
-        path = artifacts.save(text, label, current_session())
+        path = artifacts.save(text, label, current_session_id())
         where = (
             f"full output saved to {path} — "
             f"use read(path, offset, limit) or grep to inspect it"

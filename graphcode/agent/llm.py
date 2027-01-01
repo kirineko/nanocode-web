@@ -1,11 +1,11 @@
 """模型客户端、系统提示词与 llm_call 节点。"""
 
 import threading
-from typing import Any, cast
+from typing import Any, cast, override
 
 from langchain.chat_models import init_chat_model
 from langchain.messages import AIMessage, HumanMessage, SystemMessage
-from langchain_core.messages import AIMessageChunk
+from langchain_core.messages import message_chunk_to_message
 from langchain_core.runnables import RunnableConfig
 from langchain_deepseek import ChatDeepSeek
 from langgraph.types import interrupt
@@ -64,12 +64,10 @@ def _echo_reasoning_content(payload: dict, messages: list[Any]) -> None:
     out = payload.get("messages")
     if not isinstance(out, list) or len(out) != len(messages):
         return
-    # 当前 turn 的起点:最后一个 user 消息之后(没有 user 消息就是整段)
-    start = 0
-    for i, msg in enumerate(messages):
-        if getattr(msg, "type", None) == "human":
-            start = i + 1
-    for src, dst in zip(messages[start:], out[start:]):
+    # 从尾部回溯到最新用户消息,不扫描和复制已经结束的回合。
+    for src, dst in zip(reversed(messages), reversed(out), strict=True):
+        if getattr(src, "type", None) == "human":
+            break
         if not isinstance(src, AIMessage) or not isinstance(dst, dict):
             continue
         if dst.get("role") != "assistant":
@@ -94,6 +92,7 @@ class _ReasoningEchoChat(ChatDeepSeek):
 
     graphcode_provider: str = ""
 
+    @override
     def _get_request_payload(self, input_: Any, *, stop: Any = None, **kwargs: Any) -> dict:  # noqa: ANN401
         payload = super()._get_request_payload(input_, stop=stop, **kwargs)
         if self.graphcode_provider != "deepseek":
@@ -227,11 +226,8 @@ def stream_model_with_fallback(model_factory):
                 "reason": f"{type(primary_error).__name__}: {primary_error}",
             }
             publish_runtime(switch_event)
-            token = config.runtime.set_provider(fallback)
-        try:
+        with config.bound_provider(fallback):
             yield from stream_with_retry(model_factory)
-        finally:
-            config.runtime.reset_provider(token)
 
     return fallback_stream()
 
@@ -454,19 +450,10 @@ def llm_call(state: dict, config: RunnableConfig | None = None):
     if full is None:
         response = AIMessage(content="")
     else:
-        acc = cast(AIMessageChunk, full)
-        response = AIMessage(
-            content=acc.content,
-            tool_calls=acc.tool_calls,
-            invalid_tool_calls=acc.invalid_tool_calls,
-            id=acc.id,
-            additional_kwargs=acc.additional_kwargs,
-            response_metadata=acc.response_metadata,
-            # usage 必须带上:上下文占用用它作锚点(真实的提示词 token 数)
-            usage_metadata=acc.usage_metadata,
-        )
+        # 由 LangChain 去掉流式专用字段,保留工具调用、思考内容和用量锚点。
+        response = cast(AIMessage, message_chunk_to_message(full))
         # 累计进会话用量:界面的「本会话缓存命中率」用它(旧消息的 usage 会被压缩删掉)
-        record_usage(config, acc.usage_metadata)
+        record_usage(config, response.usage_metadata)
 
     # 模型只写了思考、正文和工具调用都空(实测 Kimi 把自家聊天模板的调用标记写进了
     # reasoning_content,content 就是空串;流里一个 chunk 都没有时也走到这里):这样一条空

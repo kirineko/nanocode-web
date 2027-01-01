@@ -31,11 +31,10 @@
 收紧到 600(只有当前用户可读)。
 """
 
-import contextlib
 import json
 import os
 import threading
-from typing import Generator
+from contextvars import Token
 
 import httpx
 
@@ -168,18 +167,13 @@ def _name(name: str | None) -> str:
     return name or runtime.current_provider() or active_name()
 
 
-@contextlib.contextmanager
-def bound_provider(name: str | None) -> Generator[None]:
+def bound_provider(name: str | None) -> Token[str]:
     """临时把「默认 provider」绑到某一家。
 
     给在 worker 线程外读某会话数据的调用用(快照算上下文窗口、AI 补全):它们不在
     会话的运行上下文里,ContextVar 得现设。空值 = 不绑(回落到全局默认)。
     """
-    token = runtime.set_provider(name)
-    try:
-        yield
-    finally:
-        runtime.reset_provider(token)
+    return runtime.set_provider(name)
 
 
 def active_provider() -> Provider:

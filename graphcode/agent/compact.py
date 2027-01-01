@@ -5,8 +5,9 @@
 
 import json
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any, Mapping
+from typing import Any
 
 from langchain.messages import (
     AIMessage,
@@ -24,7 +25,7 @@ from graphcode import config
 from graphcode.agent.history import ensure_tool_results, repair_empty_assistant, split_history
 from graphcode.agent.llm import build_system_prompt, record_usage, summary_model
 from graphcode.agent.usage import context_usage
-from graphcode.common.runtime import is_cancelled, set_loaded_tool_groups
+from graphcode.common.runtime import current_session_id, is_cancelled, set_loaded_tool_groups
 from graphcode.common.text import image_blocks, message_text, middle_truncate
 from graphcode.settings import (
     AUTO_COMPACT_RATIO,
@@ -98,32 +99,37 @@ FORK_NOTE = (
 
 
 # ---------------------------------------------------------------- 调模型写摘要
+def _render_message(msg: AnyMessage, limit: int | None = None) -> str:
+    """摘要和落盘共用角色与工具格式,只有给模型的副本需要截短。"""
+    text = message_text(msg.content)
+    images = len(image_blocks(msg.content))
+    if images:
+        # 图片本身进不了摘要文本,留个占位让摘要知道这里有过图
+        note = f"[{images} 张图片]"
+        text = f"{text} {note}".strip() if text else note
+    if isinstance(msg, HumanMessage):
+        role = "User"
+    elif isinstance(msg, AIMessage):
+        role = "Assistant"
+        if msg.tool_calls:
+            calls = "\n".join(
+                f"- {call['name']}({json.dumps(call['args'], ensure_ascii=False)})"
+                for call in msg.tool_calls
+            )
+            text = f"{text}\n[tool calls]\n{calls}" if text else f"[tool calls]\n{calls}"
+    elif isinstance(msg, ToolMessage):
+        role = f"Tool result ({msg.name or 'tool'})"
+    else:
+        role = "Message"
+    body = text.strip()
+    if limit is not None:
+        body = middle_truncate(body, limit)
+    return f"### {role}\n{body or '(empty)'}"
+
+
 def render_for_summary(messages: list[AnyMessage]) -> str:
     """把要压缩的消息渲染成给摘要模型看的文本(每条按 SUMMARY_MSG_MAX_CHARS 截断)"""
-    chunks: list[str] = []
-    for msg in messages:
-        text = message_text(msg.content)
-        images = len(image_blocks(msg.content))
-        if images:
-            # 图片本身进不了摘要文本,留个占位让摘要知道这里有过图
-            note = f"[{images} 张图片]"
-            text = f"{text} {note}".strip() if text else note
-        if isinstance(msg, HumanMessage):
-            role = "User"
-        elif isinstance(msg, AIMessage):
-            role = "Assistant"
-            if msg.tool_calls:
-                calls = "\n".join(
-                    f"- {call['name']}({json.dumps(call['args'], ensure_ascii=False)})"
-                    for call in msg.tool_calls
-                )
-                text = f"{text}\n[tool calls]\n{calls}" if text else f"[tool calls]\n{calls}"
-        elif isinstance(msg, ToolMessage):
-            role = f"Tool result ({msg.name or 'tool'})"
-        else:
-            role = "Message"
-        body = middle_truncate(text.strip(), SUMMARY_MSG_MAX_CHARS) or "(empty)"
-        chunks.append(f"### {role}\n{body}")
+    chunks = (_render_message(msg, SUMMARY_MSG_MAX_CHARS) for msg in messages)
     return middle_truncate("\n\n".join(chunks), SUMMARY_INPUT_MAX_CHARS)
 
 
@@ -133,43 +139,21 @@ def render_history(messages: list[AnyMessage], summary: str) -> str:
     和 `render_for_summary` 的区别:**这里不截断** —— 落盘就是让人/模型以后能翻回原文,
     再截一遍就白存了(工具参数与结果在落盘前已经被前面那两层缩过一次,体积可控)。
     """
-    parts: list[str] = []
-    for msg in messages:
-        text = message_text(msg.content)
-        images = len(image_blocks(msg.content))
-        if images:
-            note = f"[{images} 张图片]"
-            text = f"{text} {note}".strip() if text else note
-        if isinstance(msg, HumanMessage):
-            role = "User"
-        elif isinstance(msg, AIMessage):
-            role = "Assistant"
-            if msg.tool_calls:
-                calls = "\n".join(
-                    f"- {call['name']}({json.dumps(call['args'], ensure_ascii=False)})"
-                    for call in msg.tool_calls
-                )
-                text = f"{text}\n[tool calls]\n{calls}" if text else f"[tool calls]\n{calls}"
-        elif isinstance(msg, ToolMessage):
-            role = f"Tool result ({msg.name or 'tool'})"
-        else:
-            role = "Message"
-        parts.append(f"### {role}\n{text.strip() or '(empty)'}")
+    parts = (_render_message(msg) for msg in messages)
     stamp = time.strftime("%Y-%m-%d %H:%M:%S")
     header = f"## Compacted at {stamp} — {len(messages)} messages"
     if summary:
         header += " (merged into the summary; the previous summary is kept below)"
-    return f"{header}\n\n" + "\n\n".join(parts) + "\n\n"
+    return f"{header}\n\n{'\n\n'.join(parts)}\n\n"
 
 
 def _offload_history(messages: list[AnyMessage], summary: str) -> str:
     """把这次被压缩掉的消息追加到会话的历史文件,返回路径。失败返回空串(不影响压缩)。"""
     try:
         from graphcode.common import artifacts
-        from graphcode.jobs import current_session
 
         return artifacts.append_history(
-            current_session(), render_history(messages, summary)
+            current_session_id(), render_history(messages, summary)
         )
     except Exception:
         return ""
