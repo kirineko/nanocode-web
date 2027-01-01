@@ -117,6 +117,30 @@ export function saveCompactMode(compact: boolean): void {
   }
 }
 
+// ---------------------------------------------------------------- 侧栏
+
+/** 宽屏下侧栏是否收起 */
+export const SIDEBAR_HIDDEN_KEY = "graphcode.ui.sidebarHidden";
+/** 收起的工作区分组({路径: true}):刷新后不用重新收一遍 */
+const COLLAPSED_GROUPS_KEY = "graphcode.ui.collapsedGroups";
+
+export function readCollapsedGroups(): Record<string, boolean> {
+  try {
+    const value = JSON.parse(localStorage.getItem(COLLAPSED_GROUPS_KEY) ?? "{}");
+    return value && typeof value === "object" ? value : {};
+  } catch {
+    return {};
+  }
+}
+
+export function saveCollapsedGroups(value: Record<string, boolean>): void {
+  try {
+    localStorage.setItem(COLLAPSED_GROUPS_KEY, JSON.stringify(value));
+  } catch {
+    // 忽略
+  }
+}
+
 // ---------------------------------------------------------------- AI 辅助功能的开关
 
 /** 输入框幽灵补全(默认开):关掉后就不再请求 /api/suggest */

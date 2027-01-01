@@ -13,10 +13,16 @@
  *  固定数量的 useState;流式 token 每秒几十次,走 reducer 也绕不出这个结构。
  */
 
-import { useReducer, useRef, useState } from "react";
+import { useEffect, useReducer, useRef, useState } from "react";
 import type { Dispatch, SetStateAction } from "react";
 import { fetchSession, fetchSessions } from "../api";
-import { EMPTY_HISTORY, NEW_SESSION_APPROVAL, NEW_SESSION_EFFORT } from "../constants";
+import {
+  EMPTY_HISTORY,
+  NEW_SESSION_APPROVAL,
+  NEW_SESSION_EFFORT,
+  readCollapsedGroups,
+  saveCollapsedGroups,
+} from "../constants";
 import { markAwaitingTurns, mergeIncrement } from "../utils/turns";
 import type {
   ApprovalRequest,
@@ -203,8 +209,9 @@ export type ChatStore = ChatSlice & {
   activeKey: string;
   /** 切到某个会话(真实 id 或草稿 key):只换激活的桶,不碰任何流 */
   setActive: (key: string) => void;
-  /** 切到空草稿(优先复用没发出去的那个,打过的字不丢),返回它的 key */
-  newDraft: () => string;
+  /** 切到空草稿(优先复用没发出去的那个,打过的字不丢),返回它的 key。
+   *  不传工作区 = 沿用当前会话的 */
+  newDraft: (workspace?: string) => string;
   /** 当前没看着的草稿里是否有打了一半的字(「新会话」按钮上标出来) */
   hasUnsentDraft: () => boolean;
   /** 取一个桶的句柄:不传 key = 取当前激活那个(固定在调用这一刻) */
@@ -232,7 +239,8 @@ export function useChatStore(): ChatStore {
   const [, force] = useReducer((n: number) => n + 1, 0);
 
   const [sessions, setSessions] = useState<SessionMeta[]>([]);
-  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
+  const [collapsedGroups, setCollapsedGroups] = useState(readCollapsedGroups);
+  useEffect(() => saveCollapsedGroups(collapsedGroups), [collapsedGroups]);
 
   /** 读桶(没有就建一个空的) */
   const read = (key: string): SessionState => {
@@ -508,11 +516,11 @@ export function useChatStore(): ChatStore {
       ([key, state]) => isDraft(key) && state.turns.length === 0 && !state.streaming,
     );
 
-  const newDraft = () => {
+  const newDraft = (target?: string) => {
     // 新会话沿用当前工作区(在"工作区 A"里点新会话,新会话就在 A 里);
     // **模型服务不跟着走**:新会话用配置面板里设的「新会话默认」那家(provider 留空 =
     // 后端按全局默认解析,发完第一条消息后 meta 事件会把实际用的那家写回桶里)
-    const workspace = read(activeKeyRef.current).workspace;
+    const workspace = target ?? read(activeKeyRef.current).workspace;
     let key = blankDrafts().pop()?.[0];
     if (!key) {
       draftSeqRef.current += 1;

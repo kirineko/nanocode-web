@@ -7,6 +7,10 @@ import { PROCESS_LABEL_DONE } from "../constants";
 import type { ContextUsage, SessionUsage } from "../types";
 
 type Props = {
+  sidebarOpen: boolean;
+  onToggleSidebar: () => void;
+  /** 侧栏里有要处理的事(别的会话在等审批):收起时在开关上点一个圆点 */
+  sidebarAlert: boolean;
   /** 这个会话要用的那家模型服务的 key 是否缺:缺就弹红色提示(点它开配置弹窗) */
   missingKey: boolean;
   /** 这个会话用的那家名字(提示里写清是哪家) */
@@ -28,6 +32,22 @@ export function HeaderBar(props: Props) {
   return (
     <header className="header">
       <div className="header-title">
+        <button
+          className="sidebar-toggle"
+          onClick={props.onToggleSidebar}
+          aria-expanded={props.sidebarOpen}
+          aria-controls="sidebar"
+          aria-label={props.sidebarOpen ? "收起侧栏" : "展开侧栏"}
+          title={props.sidebarOpen ? "收起侧栏" : "展开侧栏"}
+        >
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true">
+            <rect x="2" y="2.5" width="12" height="11" rx="2" />
+            <path d="M6.5 2.5v11" />
+          </svg>
+          {!props.sidebarOpen && props.sidebarAlert && (
+            <span className="sidebar-toggle-dot" role="img" aria-label="有会话等待审批" />
+          )}
+        </button>
         <span className="brand">
           <Logo size={22} />
           <span className="brand-name">graphcode</span>

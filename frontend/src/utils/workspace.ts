@@ -4,7 +4,7 @@ import type { SessionMeta } from "../types";
 export type WorkspaceGroup = {
   /** 绝对路径(空串代表默认工作区) */
   path: string;
-  /** 短名字(路径最后一段) */
+  /** 短名字(路径最后一段;重名时往前多带几段) */
   label: string;
   sessions: SessionMeta[];
 };
@@ -13,6 +13,31 @@ export type WorkspaceGroup = {
 export function workspaceLabel(path: string): string {
   const parts = path.split("/").filter(Boolean);
   return parts.length ? parts[parts.length - 1] : path || "默认工作区";
+}
+
+/** 重名目录往前多带几级,直到分得开(两个项目都叫 frontend 很常见) */
+function uniqueLabels(paths: string[]): Map<string, string> {
+  const split = paths.map((path) => path.split("/").filter(Boolean));
+  return new Map(
+    paths.map((path, i) => {
+      const parts = split[i];
+      const tail = (list: string[], depth: number) => list.slice(-depth).join("/");
+      let depth = 1;
+      while (
+        depth < parts.length &&
+        split.some((other, j) => j !== i && tail(other, depth) === tail(parts, depth))
+      ) {
+        depth += 1;
+      }
+      return [path, parts.length ? tail(parts, depth) : workspaceLabel(path)];
+    }),
+  );
+}
+
+/** 最近用过的工作区,按最近活动排(给工作区选择器一键直达) */
+export function recentWorkspaces(sessions: SessionMeta[], limit = 5): string[] {
+  const paths = sessions.map((s) => s.workspace).filter(Boolean);
+  return [...new Set(paths)].slice(0, limit);
 }
 
 /** 把会话按工作区归拢,组间按最近活动时间排。
@@ -36,10 +61,11 @@ export function groupByWorkspace(
   if (current && !groups.has(current)) groups.set(current, []);
   // 后端已按 updated_at 倒序,组内第一条就是该组最新的会话
   const latest = (group: WorkspaceGroup) => group.sessions[0]?.updated_at ?? Number.MAX_SAFE_INTEGER;
+  const labels = uniqueLabels([...groups.keys()]);
   return [...groups.entries()]
     .map(([path, items]) => ({
       path,
-      label: workspaceLabel(path),
+      label: labels.get(path) ?? workspaceLabel(path),
       sessions: items,
     }))
     .sort((a, b) => latest(b) - latest(a));

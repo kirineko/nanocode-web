@@ -73,13 +73,8 @@ body {
   text-align: left;
 }
 
-.workspace-pick:hover:not(:disabled) {
+.workspace-pick:hover {
   border-color: var(--accent);
-}
-
-.workspace-pick:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
 }
 
 .workspace-pick-icon {
@@ -113,7 +108,7 @@ body {
   white-space: nowrap;
 }
 
-.workspace-pick:hover:not(:disabled) .workspace-pick-name {
+.workspace-pick:hover .workspace-pick-name {
   color: var(--accent);
 }
 
@@ -123,33 +118,25 @@ body {
   flex-shrink: 0;
 }
 
-/* 新会话:一个明确的主操作(虚线边框 + 悬停变实线/主色) */
+/* 新会话:侧栏里唯一的实心主按钮 */
 .new-chat-btn {
   display: flex;
   align-items: center;
   justify-content: center;
   gap: 5px;
-  background: transparent;
-  border: 1px dashed var(--border);
+  background: var(--accent);
+  border: 1px solid var(--accent);
   border-radius: 8px;
   padding: 7px 10px;
   cursor: pointer;
   font-size: 12.5px;
-  text-align: center;
-  color: var(--muted);
-  transition: border-color 0.12s ease, color 0.12s ease, background 0.12s ease;
+  font-weight: 600;
+  color: #fff;
+  transition: background 0.12s ease;
 }
 
-.new-chat-btn:hover:not(:disabled) {
-  border-style: solid;
-  border-color: var(--accent);
-  background: var(--bg);
-  color: var(--accent);
-}
-
-.new-chat-btn:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
+.new-chat-btn:hover {
+  background: #0757b3;
 }
 
 .new-chat-plus {
@@ -166,6 +153,21 @@ body {
   color: #7a4e00;
 }
 
+.session-search {
+  width: 100%;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 6px 10px;
+  font-size: 12.5px;
+}
+
+.session-search:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
 /* 会话按工作区分组 */
 .workspace-group {
   display: flex;
@@ -179,11 +181,36 @@ body {
   border-top: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
 }
 
+.workspace-group-bar {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.group-new {
+  flex-shrink: 0;
+  width: 22px;
+  height: 22px;
+  background: none;
+  border: none;
+  border-radius: 5px;
+  color: var(--muted);
+  cursor: pointer;
+  font-size: 13px;
+  line-height: 1;
+}
+
+.group-new:hover {
+  background: #eaeef2;
+  color: var(--accent);
+}
+
 .workspace-group-head {
   display: flex;
   align-items: center;
   gap: 5px;
-  width: 100%;
+  flex: 1;
+  min-width: 0;
   background: none;
   border: none;
   border-radius: 6px;
@@ -280,12 +307,12 @@ body {
   opacity: 0.8;
 }
 
-/* 会话卡片:左边 2px 竖线是「当前会话」的标记(不占额外高度) */
+/* 会话条目:左边 2px 竖线是「当前会话」的标记 */
 .session-item {
   position: relative;
+  display: flex;
+  flex-shrink: 0;
   border-radius: 6px;
-  padding: 7px 8px 7px 10px;
-  cursor: pointer;
   border: 1px solid transparent;
   transition: background 0.12s ease;
 }
@@ -314,10 +341,20 @@ body {
   background: var(--accent);
 }
 
-.session-row {
+.session-main {
+  flex: 1;
+  min-width: 0;
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 6px;
+  padding: 6px 8px 6px 10px;
+  background: none;
+  border: none;
+  border-radius: 6px;
+  cursor: pointer;
+  text-align: left;
+  font: inherit;
+  color: inherit;
 }
 
 .session-title {
@@ -332,15 +369,6 @@ body {
 
 .session-item.active .session-title {
   font-weight: 600;
-}
-
-.session-meta {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin-top: 3px;
-  font-size: 11px;
-  color: var(--muted);
 }
 
 /* 运行中 / 待恢复:小圆点(比文字标签轻,列表扫得快) */
@@ -380,6 +408,9 @@ body {
 }
 
 .session-time {
+  flex-shrink: 0;
+  font-size: 11px;
+  color: var(--muted);
   font-variant-numeric: tabular-nums;
 }
 
@@ -411,34 +442,137 @@ body {
   }
 }
 
+/* 删除按钮盖在时间上:悬停或键盘焦点进到这一条时才出现 */
 .session-del {
-  flex-shrink: 0;
+  position: absolute;
+  top: 50%;
+  right: 5px;
+  transform: translateY(-50%);
+  width: 22px;
+  height: 22px;
   background: none;
   border: none;
   color: var(--muted);
   cursor: pointer;
   font-size: 15px;
   line-height: 1;
-  padding: 0 3px;
   border-radius: 4px;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.session-item:hover .session-del,
+.session-item:focus-within .session-del {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.session-item:hover .session-time,
+.session-item:focus-within .session-time {
   visibility: hidden;
 }
 
-/* 平时不占视觉;悬停 / 当前会话 / 键盘聚焦时才露出来 */
-.session-item:hover .session-del,
-.session-item.active .session-del,
-.session-del:focus-visible {
-  visibility: visible;
+/* 触屏没有悬停:当前会话上常驻删除按钮 */
+@media (hover: none) {
+  .session-item.active .session-del {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  .session-item.active .session-time {
+    visibility: hidden;
+  }
 }
 
-.session-item:hover .session-del:hover:not(:disabled) {
+.session-del:hover:not(:disabled) {
   color: var(--red);
   background: color-mix(in srgb, var(--red) 10%, transparent);
 }
 
-.session-del:disabled {
+.session-item:hover .session-del:disabled,
+.session-item:focus-within .session-del:disabled {
   opacity: 0.4;
   cursor: not-allowed;
+}
+
+/* 侧栏开合 */
+.app.sidebar-closed:not(.narrow) .sidebar {
+  display: none;
+}
+
+.app.narrow .sidebar {
+  position: fixed;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 40;
+  width: min(300px, 85vw);
+  box-shadow: 0 0 24px rgba(31, 35, 40, 0.24);
+  /* 展开时不过渡 visibility:过渡起点仍算 hidden,移焦点进来会落空 */
+  transition: transform 0.18s ease;
+}
+
+.app.narrow.sidebar-closed .sidebar {
+  transform: translateX(-100%);
+  visibility: hidden;
+  box-shadow: none;
+  transition:
+    transform 0.18s ease,
+    visibility 0.18s;
+}
+
+.sidebar:focus {
+  outline: none;
+}
+
+/* 窄屏顶栏放不下品牌字样,留 logo 即可 */
+.app.narrow .brand-name {
+  display: none;
+}
+
+.sidebar-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 39;
+  background: rgba(31, 35, 40, 0.4);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .app.narrow .sidebar,
+  .app.narrow.sidebar-closed .sidebar {
+    transition: none;
+  }
+}
+
+.sidebar-toggle {
+  position: relative;
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  background: none;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.sidebar-toggle:hover {
+  background: var(--panel);
+  border-color: var(--border);
+  color: var(--text);
+}
+
+.sidebar-toggle-dot {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #d29922;
 }
 
 /* 主区域 */
@@ -2672,6 +2806,36 @@ body {
   cursor: not-allowed;
 }
 
+.workspace-recent {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--border);
+}
+
+.workspace-recent-label {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.workspace-chip {
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 2px 10px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.workspace-chip:hover,
+.workspace-chip.active {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
 .workspace-list {
   flex: 1;
   overflow-y: auto;
@@ -2712,6 +2876,8 @@ body {
 
 .workspace-footer {
   display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   align-items: center;
   gap: 8px;
   padding: 10px 16px;
@@ -2720,7 +2886,7 @@ body {
 }
 
 .workspace-current {
-  flex: 1;
+  flex: 1 1 100%;
   min-width: 0;
   font-size: 11px;
   color: var(--muted);

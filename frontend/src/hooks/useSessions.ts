@@ -36,10 +36,12 @@ export function useSessions(
    *
    *  别的会话(包括还在流式接收的)完全不碰:它们的桶和流都还在,切回去接着看。
    */
-  const newSession = async () => {
+  const newSession = async (workspace?: string) => {
     const before = store.activeKey;
     // 附件是全局的(不属于某个会话):换了会话时清掉,免得串到别的会话里发出去
-    if (store.newDraft() !== before) clearImages();
+    if (store.newDraft(workspace) !== before) clearImages();
+    // 发出首条消息后会话会出现在这个分组里:分组收着的话就看不见它
+    if (workspace) store.setCollapsedGroups((cur) => ({ ...cur, [workspace]: false }));
     scrollToBottom();
     // 上一个会话可能还在后台跑:刷新列表让侧栏的运行圆点出现
     void store.refreshSessions();

@@ -17,10 +17,11 @@ import { cancelQueued, useChatRun } from "./hooks/useChatRun";
 import { useChatStore } from "./hooks/useChatStore";
 import { useRunControl } from "./hooks/useRunControl";
 import { useSessions } from "./hooks/useSessions";
+import { useSidebar } from "./hooks/useSidebar";
 import { useSuggestions } from "./hooks/useSuggestions";
 import { useSlashCommands } from "./hooks/useSlashCommands";
 import { hasOlderHistory } from "./constants";
-import { groupByWorkspace } from "./utils/workspace";
+import { groupByWorkspace, recentWorkspaces } from "./utils/workspace";
 
 export default function App() {
   const store = useChatStore();
@@ -40,6 +41,8 @@ export default function App() {
   const suggest = useSuggestions(store, shell.suggestEnabled, composingRef);
   // 输入框的斜杠命令(技能)菜单:候选按当前工作区取(项目级 skill 随工作区变)
   const slash = useSlashCommands(store.input, store.setInput, shell.currentWorkspace);
+
+  const sidebar = useSidebar();
 
   // 后台任务(服务)抽屉:开关 + 角标计数(总数/运行中)
   const [showJobs, setShowJobs] = useState(false);
@@ -61,33 +64,55 @@ export default function App() {
   const toggleGroup = (path: string) =>
     store.setCollapsedGroups((cur) => ({ ...cur, [path]: !cur[path] }));
 
+  // 侧栏收起时,别的会话卡在审批上只能靠顶栏开关上的圆点发现
+  const pendingApprovals = store.pendingApprovals();
+
   return (
-    <div className="app">
+    <div
+      className={`app ${sidebar.narrow ? "narrow" : ""} ${sidebar.open ? "" : "sidebar-closed"}`}
+    >
       <Sidebar
         groups={groups}
         sessionsCount={store.sessions.length}
         currentWorkspace={shell.currentWorkspace}
         sessionId={store.sessionId}
-        streaming={store.streaming}
-        remoteRunning={store.remoteRunning}
         // 后台会话等着人工审批时列表里要标出来(它自己不会跑到前台来)
-        pendingApprovals={store.pendingApprovals()}
+        pendingApprovals={pendingApprovals}
         // 删除按钮按会话判断:只有这个会话自己有流在跑时才不让删
         streamingIds={store.streamingSessions()}
         collapsedGroups={store.collapsedGroups}
         onToggleGroup={toggleGroup}
-        onOpenWorkspace={() => sessions.setShowWorkspace(true)}
-        onNewSession={() => void sessions.newSession()}
+        onOpenWorkspace={() => {
+          sidebar.closeDrawer();
+          sessions.setShowWorkspace(true);
+        }}
+        onNewSession={(workspace) => {
+          sidebar.closeDrawer();
+          void sessions.newSession(workspace);
+        }}
         hasDraft={store.hasUnsentDraft()}
-        onOpenSession={(id) => void sessions.openSession(id)}
+        onOpenSession={(id) => {
+          sidebar.closeDrawer();
+          void sessions.openSession(id);
+        }}
         onRemoveSession={(id) => void sessions.removeSession(id)}
         config={shell.config}
-        onOpenConfig={() => shell.setShowConfig(true)}
+        onOpenConfig={() => {
+          sidebar.closeDrawer();
+          shell.setShowConfig(true);
+        }}
         provider={providerView}
+        autoFocus={sidebar.drawerOpen}
       />
+      {sidebar.drawerOpen && (
+        <div className="sidebar-backdrop" onClick={sidebar.closeDrawer} />
+      )}
 
-      <div className="main">
+      <div className="main" inert={sidebar.drawerOpen}>
         <HeaderBar
+          sidebarOpen={sidebar.open}
+          onToggleSidebar={sidebar.toggle}
+          sidebarAlert={pendingApprovals.some((id) => id !== store.sessionId)}
           missingKey={missingKey}
           providerLabel={providerView?.label ?? ""}
           onOpenConfig={() => shell.setShowConfig(true)}
@@ -191,7 +216,12 @@ export default function App() {
           defaultPath={shell.defaultWorkspace}
           target={store.sessionId ? "session" : "new"}
           busy={store.streaming || store.remoteRunning}
+          recent={recentWorkspaces(store.sessions)}
           onPick={(path) => void sessions.pickWorkspace(path)}
+          onNewHere={(path) => {
+            sessions.setShowWorkspace(false);
+            void sessions.newSession(path);
+          }}
           onClose={() => sessions.setShowWorkspace(false)}
         />
       )}

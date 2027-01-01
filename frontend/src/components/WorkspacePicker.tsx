@@ -2,7 +2,8 @@ import { useCallback, useEffect, useState } from "react";
 import { listDirs } from "../api";
 import type { DirEntry } from "../api";
 
-/** 选择工作区:逐级浏览目录,选中后作为该会话(或下一个新会话)的工作区 */
+/** 选择工作区:从最近用过的里挑,或逐级浏览目录。打开着某个会话时,
+ *  可以在所选目录新建会话,也可以把当前会话切过去。 */
 export function WorkspacePicker({
   /** 当前工作区(绝对路径),作为选择器的起始目录 */
   current,
@@ -11,14 +12,21 @@ export function WorkspacePicker({
   /** 选定后应用到哪里(用于提示文案) */
   target,
   busy,
+  recent,
   onPick,
+  onNewHere,
   onClose,
 }: {
   current: string;
   defaultPath: string;
   target: "session" | "new";
   busy: boolean;
+  /** 最近用过的工作区 */
+  recent: string[];
+  /** 应用到当前会话 / 草稿 */
   onPick: (path: string) => void;
+  /** 保留当前会话,在这个目录另开一个 */
+  onNewHere: (path: string) => void;
   onClose: () => void;
 }) {
   const [path, setPath] = useState(current || defaultPath);
@@ -50,6 +58,9 @@ export function WorkspacePicker({
     // 只在弹窗打开时加载一次起始目录
   }, [load, current, defaultPath]);
 
+  // 正在运行的会话不能换目录(本轮的读写还按旧目录走);另开会话不受影响
+  const locked = target === "session" && busy;
+
   const submitTyped = () => {
     const target = typed.trim();
     if (target) void load(target);
@@ -66,9 +77,11 @@ export function WorkspacePicker({
         <div className="workspace-header">
           <span className="workspace-title">选择工作区</span>
           <span className="workspace-hint">
-            {target === "session"
-              ? "切换后这个会话的下一轮就在新目录里读写了"
-              : "新会话将在这个目录里工作"}
+            {locked
+              ? "当前会话运行中，暂时不能切换它的目录"
+              : target === "session"
+                ? "切换当前会话从下一轮生效"
+                : "新会话将在这个目录里工作"}
           </span>
         </div>
 
@@ -104,6 +117,22 @@ export function WorkspacePicker({
           </button>
         </div>
 
+        {recent.length > 0 && (
+          <div className="workspace-recent" aria-label="最近使用">
+            <span className="workspace-recent-label">最近使用</span>
+            {recent.map((item) => (
+              <button
+                key={item}
+                className={`workspace-chip ${item === path ? "active" : ""}`}
+                onClick={() => void load(item)}
+                title={item}
+              >
+                {item.split("/").filter(Boolean).slice(-2).join("/")}
+              </button>
+            ))}
+          </div>
+        )}
+
         <div className="workspace-list">
           {error && <div className="workspace-error">{error}</div>}
           {loading && <div className="workspace-empty">读取中…</div>}
@@ -130,21 +159,40 @@ export function WorkspacePicker({
           <button
             className="workspace-btn"
             onClick={() => onPick(defaultPath)}
-            disabled={loading || busy}
+            disabled={loading || locked}
             title={`用默认工作区: ${defaultPath}`}
           >
             用默认
           </button>
-          <button className="workspace-btn" onClick={onClose} disabled={busy}>
+          <button className="workspace-btn" onClick={onClose}>
             取消
           </button>
-          <button
-            className="workspace-btn primary"
-            onClick={() => onPick(path)}
-            disabled={loading || busy || !path}
-          >
-            选这个目录
-          </button>
+          {target === "session" ? (
+            <>
+              <button
+                className="workspace-btn"
+                onClick={() => onPick(path)}
+                disabled={loading || locked || !path}
+              >
+                切换当前会话
+              </button>
+              <button
+                className="workspace-btn primary"
+                onClick={() => onNewHere(path)}
+                disabled={loading || !path}
+              >
+                在此新建会话
+              </button>
+            </>
+          ) : (
+            <button
+              className="workspace-btn primary"
+              onClick={() => onPick(path)}
+              disabled={loading || !path}
+            >
+              选这个目录
+            </button>
+          )}
         </div>
       </div>
     </div>
