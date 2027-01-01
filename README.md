@@ -28,22 +28,11 @@ graphcode                       # 启动:随机空闲端口 + 自动打开浏览
 ```
 
 > PyPI 上的分发名是 **`graphcode-cli`**（`graphcode` 已被占用），装完后的命令仍然是 `graphcode`。
-
-> **要求 Python ≥ 3.14，这是硬门槛**：包元数据里写了 `requires-python >=3.14`，在 3.13 及更早的
-> 解释器上安装会直接报 `No solution found ... does not satisfy Python>=3.14` 并拒绝安装。本机默认
-> `python3` 版本偏低时，安装时显式指定即可（uv 会自己下载所需解释器）：
+> 要求 **Python ≥ 3.14**；本机默认解释器版本偏低时加 `--python 3.14`（uv 会自己下载），
+> 装完用 `graphcode version` 确认版本与解释器。
 >
-> ```bash
-> uv tool install graphcode-cli --python 3.14
-> ```
-
-> **升级**：`uv tool upgrade` 沿用工具原来的解释器、不会换版本。若原来是 3.13 环境，新版要求 3.14
-> 时它会输出 `Nothing to upgrade`（不报错，只是找不到兼容版本），这时用下面的命令重建环境：
->
-> ```bash
-> uv tool install graphcode-cli --force --python 3.14
-> graphcode version    # 确认版本、代码位置与解释器
-> ```
+> 0.1.0 ~ 0.2.1 已在 PyPI 上标记为 yanked（有未修复的缺陷），正常安装不会拿到；
+> 若从国内镜像装到旧版，加 `--default-index https://pypi.org/simple` 绕开镜像缓存。
 
 常用参数：
 
