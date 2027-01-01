@@ -1470,6 +1470,7 @@ Web 端(顶栏「▶ 服务」按钮 + 右侧抽屉):
 
 | 工具 | 作用 | 关键参数 |
 |---|---|---|
+| `research_task(task)` | 只读研究子代理 | 独立上下文,只返回报告与证据;不写主会话 checkpoint |
 | `bash(cmd, timeout=30)` | 执行 shell 命令 | `timeout` 默认 30s、上限 600s;输出超 `MAX_OUTPUT` 落盘 |
 | `ls(path=".")` | 列目录(目录名带 `/`) | |
 | `read(path, offset=1, limit=2000)` | 读文本文件 | 第一行是状态头 `@@ lines A-B of TOTAL \| next offset N @@`;一页还受 `MAX_OUTPUT` 字符预算限制 |
@@ -1480,6 +1481,25 @@ Web 端(顶栏「▶ 服务」按钮 + 右侧抽屉):
 | `glob(pattern, path=".")` | 按名字找文件(按 mtime 倒序) | 不含 `/` 的模式匹配**任意深度**;支持 `{a,b}` |
 | `web_search` / `web_fetch` | 见下文「联网工具」 | |
 | `job_start` / `job_list` / `job_logs` / `job_stop` | 见下文「后台任务(服务)」 | |
+
+### 只读研究子代理(research_task)
+
+借鉴 DeepAgents「子图作为工具 / 上下文隔离」,但**不替换主图**。`agent/research.py`
+编一个不带 checkpointer 的小图,主 Agent 通过普通工具调用启动它;子图只拿
+`ls/read/grep/glob/web_search/web_fetch` 白名单,拿不到 write/edit/delete/bash/jobs,
+也不能审批或修改文件。子代理只返回紧凑报告(代码给路径行号、外部资料给 URL),
+其全部搜索/读取原文不进主会话历史或界面流水;报告超过 `RESEARCH_MAX_OUTPUT`
+仍走 artifacts 落盘。
+
+为什么不用 `create_deep_agent`:主图已有 FIFO 队列、审批、路径守卫、流式事件、
+缓存灯等业务逻辑,整体替换的回归面大于收益。子图模型用量通过
+`common.runtime.current_session_id()` 记回主会话 `session_usage`,但 thread_id 使用
+`<session>:research:<uuid>` 隔离,避免污染 checkpoint。`tool_node` 现在把
+RunnableConfig 传给工具,便于后续运行时上下文扩展;worker 设置/恢复 session ContextVar。
+
+验证(临时 SQLite + 假模型):只读白名单、真实子图工具循环、主图调用 research_task、
+主上下文只有报告、子图无 checkpoint、模型 usage 累计均通过;`uv run ty check graphcode`
+通过。
 
 几个刻意的设计(用真实会话的数据定下来的):
 

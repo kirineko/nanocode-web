@@ -109,6 +109,7 @@ Kimi Code 的 key 在 [Kimi Code 控制台](https://www.kimi.com/code/console) �
 
 | 工具 | 作用 |
 |---|---|
+| `research_task` | 把独立调研交给只读子代理，返回紧凑报告与代码/网页证据，不继承大量搜索原文 |
 | `bash` | 执行 shell 命令（默认 30s 超时，可传更长，上限 600s） |
 | `ls` / `glob` / `grep` | 列目录 / 按名字找文件 / 用正则搜内容 |
 | `read` | 读文本文件（分页，第一行给出当前行范围与下一页的 offset） |
