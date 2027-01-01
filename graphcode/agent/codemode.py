@@ -242,7 +242,8 @@ def _run_reads(script: dict, call_ids: list[int]) -> dict:
         futures = [pool.submit(copy_context().run, _invoke, call) for call in calls]
         outcomes = [future.result() for future in futures]
     replies = {}
-    for call_id, call, (reply, extra) in zip(call_ids, calls, outcomes):
+    # 三者同长(都由 call_ids 派生),strict=True 让长度不一致时立刻报错而不是静默截断
+    for call_id, call, (reply, extra) in zip(call_ids, calls, outcomes, strict=True):
         replies[call_id] = reply
         _record(script, call, "error" if "error" in extra else "done", **extra)
     return replies
@@ -333,9 +334,10 @@ def code_node(state: dict) -> dict:
     call = pending_tool_call(state["messages"])
     if call is None or call.get("id") != script["id"]:
         return {"pending_script": None}  # 对应的调用已经用别的方式收尾了
-    if is_cancelled() or should_abandon():
-        if interrupt({"reason": "stopped by user", "node": "code_node"}) == "interrupt":
-            return _stop(script, CANCELLED_TOOL_RESULT)
+    if (is_cancelled() or should_abandon()) and (
+        interrupt({"reason": "stopped by user", "node": "code_node"}) == "interrupt"
+    ):
+        return _stop(script, CANCELLED_TOOL_RESULT)
     try:
         if script["effect"] is not None:
             return _run_effect(script)

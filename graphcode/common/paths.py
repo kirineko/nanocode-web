@@ -15,7 +15,6 @@ from graphcode import config
 from graphcode.common.artifacts import session_dir
 from graphcode.common.runtime import current_session_id, workspace
 
-
 VIRTUAL_ROOTS = ("/workspace", "/artifacts", "/memories")
 
 

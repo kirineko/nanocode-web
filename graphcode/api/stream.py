@@ -3,8 +3,8 @@
 import json
 import queue
 
-from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import JSONResponse, StreamingResponse
 
 from graphcode import config
 from graphcode.api.runtime import SHUTDOWN, EventQueue, session_provider, session_workspace

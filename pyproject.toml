@@ -40,3 +40,46 @@ packages = ["graphcode"]
 # 发版前先 `cd frontend && npm run build`(见 README「开发者」一节)。
 [tool.hatch.build.targets.wheel.force-include]
 "frontend/dist" = "graphcode/web"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "ruff>=0.17.8",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+# 与 .python-version 对齐(3.14),只扫 Python 源码;frontend/ 是 TypeScript,dist/ 是构建产物
+target-version = "py314"
+line-length = 120
+extend-exclude = ["frontend", "dist"]
+
+[tool.ruff.lint]
+# 在默认的 E4/E7/E9 + F 之外补上 import 排序(I)、bugbear(B)、pyupgrade(UP)、
+# 简化(SIM)、ruff 自带规则(RUF)。故意不启用:
+#   ANN —— 全仓补类型注解是另一件事,先做会把 70 个文件的改动混进「加 lint」这一笔;
+#   BLE —— 清理/收尾路径上故意 catch Exception(写日志、关进程失败都不能打断主流程)。
+select = ["E", "F", "I", "B", "UP", "SIM", "RUF"]
+ignore = [
+    # 中文注释和提示语必须用全角标点,不能当成「易混淆字符」改掉
+    "RUF001",
+    "RUF002",
+    "RUF003",
+    # 系统提示词与 codemode 的工具说明是逐行写在字符串里的(见 agent/llm.py、agent/tools/codemode.py),
+    # 中文注释也常是一整句「为什么」;硬折行只会让 diff 更吵,所以不卡 120 列(其余规则照旧)
+    "E501",
+    # try/except/pass 的 except 里要写「为什么忽略这个异常」,换成 suppress() 就没地方写注释了
+    "SIM105",
+]
+
+[tool.ruff.lint.isort]
+# `from x import a as b` 合进同一个括号块里再排序,别把一组别名拆成三行(见 jobs/__init__.py)
+combine-as-imports = true
+
+[tool.ruff.lint.per-file-ignores]
+# 包的 __init__.py 只做统一出口(见各文件 docstring),里面的 import 是故意「不用」的
+"**/__init__.py" = ["F401"]
+

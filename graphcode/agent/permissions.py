@@ -37,6 +37,7 @@ from graphcode.settings import (
     PATH_GUARD_TOOLS,
 )
 
+
 def allowed_roots() -> list[Path]:
     """可以不经批准就写入的根(全部 resolve 成真实路径再比较)。"""
     raw = [

@@ -1,0 +1,54 @@
+name: CI
+
+# 什么时候跑:推主分支、任何 PR,以及手动触发(workflow_dispatch 便于本地验 CI 配置)
+# 推别的分支不跑,避免同一提交在分支和 PR 上各烧一遍 runner。
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+# 同一分支连着推时取消上一次未跑完的:结论只看最新提交
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  python:
+    name: Python(ruff + ty + pytest)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      # uv 自己会按 .python-version 装 Python 3.14(硬门槛,见 README),不用额外 setup-python
+      - uses: astral-sh/setup-uv@v10
+        with:
+          enable-cache: true
+      # --locked:uv.lock 和 pyproject.toml 不一致时直接失败,别让 CI 偷偷改锁文件
+      - run: uv sync --locked
+      - run: uv run ruff check
+      - run: uv run ty check graphcode
+      - name: pytest
+        # tests/ 还在补(另一条工作线);目录还没落地时跳过,别让 CI 假红
+        run: |
+          if [ -d tests ]; then
+            uv run pytest
+          else
+            echo "tests/ 不存在,跳过 pytest"
+          fi
+
+  frontend:
+    name: 前端(tsgo 类型检查 + vite 构建)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          # 跟开发机一致的 Node 24(vite 7 要求 >=20.19 或 >=22.12)
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+        working-directory: frontend
+      # build = tsgo --noEmit && vite build:类型不过就构建失败,和本地交付前必跑的那条一致
+      - run: npm run build
+        working-directory: frontend

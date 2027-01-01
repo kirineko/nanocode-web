@@ -12,13 +12,12 @@ from contextvars import Context
 from typing import Any, cast
 
 from langchain.messages import AIMessage, HumanMessage, ToolMessage
-from langgraph.graph import START
 from langgraph.errors import GraphRecursionError
+from langgraph.graph import START
 from langgraph.types import Command
 
 from graphcode import config, storage
-from graphcode.agent import agent as agent_graph
-from graphcode.agent import naming
+from graphcode.agent import agent as agent_graph, naming
 from graphcode.agent.codemode import interrupted_receipt
 from graphcode.agent.graph import RECURSION_LIMIT
 from graphcode.agent.history import pending_tool_call
@@ -34,16 +33,16 @@ from graphcode.api.snapshot import (
 from graphcode.common.capture import ImageCapture
 from graphcode.common.notices import subscribe, unsubscribe
 from graphcode.common.runtime import (
+    image_capture,
     set_abandon_box,
     set_approval_switch,
     set_code_mode,
-    set_forced_approval,
-    image_capture,
     set_event_queue,
+    set_forced_approval,
     set_image_capture,
+    set_loaded_tool_groups,
     set_provider,
     set_reasoning_effort,
-    set_loaded_tool_groups,
     set_session_id,
     set_skill_tools,
     set_stop_event,
@@ -53,7 +52,6 @@ from graphcode.common.runtime import (
 from graphcode.common.skills import expand_command, strip_command
 from graphcode.common.text import image_urls, message_text, user_content
 from graphcode.settings import AUTO_TITLE_JOIN_TIMEOUT, CANCELLED_TOOL_RESULT
-
 
 logger = logging.getLogger(__name__)
 

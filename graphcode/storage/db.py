@@ -132,7 +132,7 @@ class ReasoningFreeSqliteSaver(SqliteSaver):
     """
 
     @override
-    def put(self, config, checkpoint, metadata, new_versions):  # noqa: ANN001
+    def put(self, config, checkpoint, metadata, new_versions):
         return super().put(config, strip_checkpoint(checkpoint), metadata, new_versions)
 
 

@@ -82,15 +82,14 @@ async def download(key: str, archive: Path) -> None:
     url = f"https://registry.npmjs.org/@typescript/{package}/-/{package}-{VERSION}.tgz"
     digest = hashlib.sha512()
     timeout = httpx.Timeout(TSGO_DOWNLOAD_TIMEOUT, connect=TSGO_CONNECT_TIMEOUT)
-    async with httpx.AsyncClient(timeout=timeout) as client:
-        async with client.stream("GET", url) as response:
-            response.raise_for_status()
-            with archive.open("wb") as stream:
-                async for chunk in response.aiter_bytes():
-                    if stream.tell() + len(chunk) > TSGO_DOWNLOAD_BYTES:
-                        raise ValueError("TypeScript 安装包超出大小限制")
-                    stream.write(chunk)
-                    digest.update(chunk)
+    async with httpx.AsyncClient(timeout=timeout) as client, client.stream("GET", url) as response:
+        response.raise_for_status()
+        with archive.open("wb") as stream:
+            async for chunk in response.aiter_bytes():
+                if stream.tell() + len(chunk) > TSGO_DOWNLOAD_BYTES:
+                    raise ValueError("TypeScript 安装包超出大小限制")
+                stream.write(chunk)
+                digest.update(chunk)
     if digest.digest() != base64.b64decode(_HASHES[key][0]):
         raise ValueError("TypeScript 安装包校验失败")
 

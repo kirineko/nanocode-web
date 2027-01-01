@@ -185,10 +185,8 @@ def update_provider(name: str, req: ProviderPatchRequest):
         )
         if verdict is False:
             return {"ok": False, "error": message}
-        if not verdict:
-            warning = message
-        else:
-            warning = ""
+        # verdict 为 None(网络不通,验不了)时照样保存,但要带一句 warning;明确 False 上面已拒绝
+        warning = message if not verdict else ""
         patch["api_key"] = api_key
     else:
         warning = ""

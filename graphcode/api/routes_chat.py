@@ -17,7 +17,6 @@ from graphcode.api.runtime import (
     publish_queue,
     queue_snapshot,
 )
-from graphcode.providers import MODEL_PROVIDERS
 from graphcode.api.schemas import (
     ApproveRequest,
     ChatRequest,
@@ -33,6 +32,7 @@ from graphcode.api.worker import agent_worker
 from graphcode.common.runtime import resolve_workspace
 from graphcode.common.skills import strip_command
 from graphcode.common.text import user_content
+from graphcode.providers import MODEL_PROVIDERS
 from graphcode.settings import DEFAULT_CWD, REASONING_EFFORTS
 
 router = APIRouter()

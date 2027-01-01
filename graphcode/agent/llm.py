@@ -20,17 +20,17 @@ from graphcode.agent.history import (
 from graphcode.agent.tools import active_tools, tools_for_groups
 from graphcode.agent.tools.diagnostics import lsp_enabled
 from graphcode.common.instructions import load_instructions
-from graphcode.common.skills import skills_prompt
 from graphcode.common.runtime import (
+    code_mode_enabled,
     current_reasoning_effort,
     is_cancelled,
-    code_mode_enabled,
     loaded_tool_groups,
+    publish_runtime,
     set_loaded_tool_groups,
     should_abandon,
     workspace,
-    publish_runtime,
 )
+from graphcode.common.skills import skills_prompt
 from graphcode.settings import (
     AUX_REASONING_EFFORT,
     BASH_TIMEOUT,
@@ -95,13 +95,13 @@ class _ReasoningEchoChat(ChatDeepSeek):
     graphcode_provider: str = ""
 
     @override
-    def _get_request_payload(self, input_: Any, *, stop: Any = None, **kwargs: Any) -> dict:  # noqa: ANN401
+    def _get_request_payload(self, input_: Any, *, stop: Any = None, **kwargs: Any) -> dict:
         payload = super()._get_request_payload(input_, stop=stop, **kwargs)
         if self.graphcode_provider != "deepseek":
             return payload
         try:
             messages = self._convert_input(input_).to_messages()
-        except Exception:  # noqa: BLE001
+        except Exception:
             return payload  # 转不出消息就原样发(让上游报它自己的错)
         _echo_reasoning_content(payload, messages)
         return payload
@@ -365,9 +365,9 @@ def llm_call(state: dict, config: RunnableConfig | None = None):
         )
 
     # 后台任务通知只进运行时 SystemMessage,不伪装成用户消息,也不改变 FIFO 用户队列。
+    from graphcode.api.worker import log_messages
     from graphcode.common.notices import restore, take
     from graphcode.common.runtime import current_session_id
-    from graphcode.api.worker import log_messages
     from graphcode.common.text import message_text
 
     notice_input: list[SystemMessage] = []
@@ -419,10 +419,9 @@ def llm_call(state: dict, config: RunnableConfig | None = None):
     # 压缩时落盘的历史原文路径(上一次压缩留下的):写进 system 提示词,模型可以自己翻回细节
     history_path = str((state.get("compaction") or {}).get("history_path") or "")
     prompt = [
-        SystemMessage(
-            content=build_system_prompt(state.get("summary") or "", history_path)
-        )
-    ] + messages
+        SystemMessage(content=build_system_prompt(state.get("summary") or "", history_path)),
+        *messages,
+    ]
 
     # 自己消费流式 chunk:每个 chunk 之间检查停止信号,用户暂停时立即关闭流并 interrupt,
     # 不会继续跑完整个模型输出;累积出的消息保留流式 chunk 的 id,避免重复发送 token。
@@ -461,9 +460,12 @@ def llm_call(state: dict, config: RunnableConfig | None = None):
     # reasoning_content,content 就是空串;流里一个 chunk 都没有时也走到这里):这样一条空
     # assistant 消息写进 checkpoint 就是毒,下一次请求 Kimi 直接 400、会话永久卡死。
     # 在落库这一步就填上占位文案:用户看得见「这轮模型什么都没说」,历史也合法。
-    if not response.tool_calls and not response.invalid_tool_calls:
-        if not message_text(response.content).strip():
-            response = response.model_copy(update={"content": EMPTY_REPLY_PLACEHOLDER})
+    if (
+        not response.tool_calls
+        and not response.invalid_tool_calls
+        and not message_text(response.content).strip()
+    ):
+        response = response.model_copy(update={"content": EMPTY_REPLY_PLACEHOLDER})
 
     # 改动过的消息与 response 一起写回:同 id 的消息原位替换,新回复追加在末尾。
     # 插队/排队的用户消息也要写回(它们得留在历史里),同时把 user_input 清空 ——

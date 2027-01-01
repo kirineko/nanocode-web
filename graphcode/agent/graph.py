@@ -99,9 +99,10 @@ def tool_node(state: dict, config: RunnableConfig | None = None):
     # - is_cancelled():用户按了停止 / 插队,挂起点留在这里;
     # - should_abandon():这次续跑是来消费插队消息的(api/worker.py),把挂起的 interrupt
     #   用 resume 值 "interrupt" 顶回去,再把那个工具调用作废(不重新执行它)。
-    if is_cancelled() or should_abandon():
-        if interrupt({"reason": "stopped by user", "node": "tool_node"}) == "interrupt":
-            return _cancelled_tool_result(state)
+    if (is_cancelled() or should_abandon()) and (
+        interrupt({"reason": "stopped by user", "node": "tool_node"}) == "interrupt"
+    ):
+        return _cancelled_tool_result(state)
 
     tool_call = pending_tool_call(state["messages"])
     if tool_call is None:
