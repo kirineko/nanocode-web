@@ -1714,7 +1714,7 @@ API Key(就是 DeepSeek 那一份,状态行写着 `已保存 sk-…d250 · 与�
 
 以前验证全靠 `/tmp/verify_*.py` 一次性脚本,跑完就删 —— 问题不是没法测,是**测过的
 不变量没沉淀**:删某个 `if` 之前没人能跑一遍「这个分支以前踩过坑」。现在把这些
-不变量钉成 285 个 pytest 用例(全部在本机 3 秒内跑完,不联网、不碰 `~/.graphcode/`)。
+不变量钉成 310 个 pytest 用例(不联网、不碰 `~/.graphcode/`)。
 
 **隔离(`tests/conftest.py`)**:
 
@@ -1750,10 +1750,86 @@ API Key(就是 DeepSeek 那一份,状态行写着 `已保存 sk-…d250 · 与�
 | `test_codemode.py` | Monty 沙箱真跑短脚本(读目录/读文件)、脚本里的写入单独一步并弹审批、拒绝后脚本停住且打印不出现、调用预算上限、host 函数与 stub 一一对应 |
 | `test_snapshot.py` | `approval_payload` 白名单(不漏多余字段)、挂起识别、`records_to_turns` 的取消/暂停/运行中标记、worker 事件翻译去重 |
 | `test_smoke.py` | 隔离本身:数据库/配置都在临时目录 |
+| `test_observability.py` | 日志落到 `<DATA_DIR>/logs/graphcode.log` 并带 `[会话/run]` 前缀、幂等 setup、默认只收 INFO/终端只收 WARNING、`GRAPHCODE_LOG_LEVEL=debug` 放开、模型/工具/审批/压缩/HTTP 请求都在日志里留痕、**密钥与用户消息原文不进日志** |
 
 **取舍**:不追求行覆盖率,只钉「改错就会坏、手动复现很贵」的边界(路径守卫、工具配对、
 审批闸门、压缩切点、重试语义)。依赖真实模型/网络的路径(真接口、tsgo 下载)不在
 单测里,仍用假模型图测 + 一次性脚本兜底。
+
+## 可观测性(日志)
+
+**为什么要有**:用户报「这轮怎么没回」「工具怎么卡住」「为什么忽然压了上下文」时,进程里
+谁也不说话 —— 终端关掉、服务重启,现场就没了。以前只有三处 `logger.warning`(skills /
+capture / worker 提示图片失败),没有 handler 配置,等于把线索扔进虚空。现在统一落到
+`<DATA_DIR>/logs/graphcode.log`(默认 `~/.graphcode/logs/graphcode.log`),一个文件就能按
+`[会话/run]` 把一轮里的模型调用、工具执行、压缩、审批串起来。
+
+**配置只在入口**(`common/logging_setup.py: setup_logging`):`launch.serve`、`cli.main`、
+`api/app.py` 的 lifespan(`uvicorn graphcode.api.app:app` 直起也走这里)。库代码只
+`logging.getLogger(__name__)`,不配 handler —— 否则同一进程里重复配置会每行打多遍。
+`setup_logging` 幂等:摘掉自己上次加的 handler(close 掉句柄)再装新的,返回日志文件路径
+(启动时打进终端)。
+
+**格式与级别**:
+
+```
+2027-01-01 17:54:51,685 INFO    [sess-abc/9f3a2b] graphcode.agent.llm: 模型回复 1.2s: 输入 12000 / 缓存命中 9000 / 输出 850, 工具 read, grep
+```
+
+- `[会话/run]` 来自 `runtime.log_context()`:`session` 是 worker 线程里 `set_session_id` 设的
+  会话 id;`run` 是 `_run_round` 每轮新生成的 6 位 run id(一次图执行一个)。两者都是
+  ContextVar,**在写日志那一刻求值**(handler 上的 filter),取不到就写 `-` —— HTTP 请求
+  线程没有会话,不能把 `current_session_id()` 的默认值 `cli` 当成真会话记进去(所以
+  `_session_id` 的默认值从 `"cli"` 改成了空串,`current_session_id()` 对外行为不变)。
+- 文件收 `INFO` 及以上(handler 自己不限,由 logger 级别过滤);**终端只收 WARNING 及以上**
+  —— 终端是给用户看回答的,每条模型调用/工具都往上打会盖住结果。`GRAPHCODE_LOG_LEVEL=debug`
+  让两边都放开(含 `logger.debug` 的清理失败、脚本错误细节)。
+- 轮转 `LOG_MAX_BYTES`(2MB)× `LOG_BACKUPS`(3 份):正常一周使用不到几百 KB,轮转只为
+  防某个循环刷日志把磁盘写满。`log_file()` 跟着 `config.DATA_DIR` 走(测试指到临时目录)。
+
+多个 Web 和 CLI 进程共用文件。单进程的轮转锁无法协调其他进程,实测轮转后另一个进程
+仍向 `graphcode.log.1` 追加。现在每条记录都先锁定同目录的 `graphcode.log.lock`,再打开
+当前文件、检查大小、按需轮转并写入,关文件后释放锁。锁文件始终保留,避免轮转改名时锁住
+不同文件。启动时建目录或打开文件失败会提示并降级到终端,不影响启动。
+
+CLI 每条输入(含手动压缩)分配独立 run id。普通工具按约定的错误和取消回执区分结果,
+Shell 和脚本内命令记录真实退出码,避免把命令打印的文本当成状态。HTTP 中间件在 ASGI
+最后一块响应体发送成功后计时,中途断流单独记录,避免响应头刚发出就记录成功。
+
+**记什么**(全在 `graphcode.*` logger 下,中文消息):
+
+| 位置 | 事件 | 为什么值得记 |
+|---|---|---|
+| `api/worker.py` | `worker 启动: 审批/思考/工作区/模型服务/code_mode`、`本轮开始(新消息/恢复/压缩)`、`本轮结束 … 耗时 / 挂起原因`、`本轮执行出错`(带异常类型和调用位置)、`worker 出错`、`排队/插队消息入队` | 一次用户消息到哪去了、卡在哪个挂起点、耗时多少,这几行就够 |
+| `agent/llm.py` | `模型回复 耗时: 输入 / 缓存命中 / 输出, 工具 名字…`;备用服务接管时 `首选 X 临时故障…切换到备用 Y` | 判断「为什么慢、为什么压缩」「是不是一直在烧未命中缓存」;fallback 用户不一定盯着界面提示 |
+| `agent/retry.py` | `临时故障,第 N/M 次重试: 异常类型、HTTP 状态码` | 卡顿到底是限流、断网还是超时;重试默认静默 |
+| `agent/graph.py` | `工具 <name> <ms> 完成/失败/取消`、`工具 <name> 抛错`、`审批通过/被拒绝/未决: <tool> rule=tool|path target=…` | 工具耗时;审批是审计记录(谁被什么规则放行/拒绝) |
+| `agent/codemode.py` | `脚本内调用 <name> <ms> 完成/失败`、`脚本被拒绝(未执行)`、`脚本执行失败`、脚本内审批结论 | 脚本是黑盒,出问题时按这行对齐步骤边界 |
+| `agent/compact.py` | `压缩完成(手动/自动, fork=是/否): 前→后 tokens, 摘要 N 条, 保留 M 条`、`压缩跳过`、`压缩失败: 摘要为空(诊断)` | 压缩换掉整个前缀(缓存必冷),压了多少必须留痕 |
+| `api/app.py` 中间件 | `POST /api/... → 200 12ms`(写操作与 ≥400 的响应用 INFO,其余 GET 用 DEBUG);未捕获异常 `请求出错` + 异常类型、调用位置 | 前端每 1.5s 轮询一次状态/历史,全记会把有用的行埋掉;FastAPI 默认 500 不留日志 |
+| `storage/*`、`jobs/*`、`notices.py`、`shell.py` | 以前 `except Exception: pass` 的地方:关键路径(收尾写状态、写界面流水、启动清理、清会话目录、停止后台任务失败)给 WARNING;预期内的清理/统计失败给 DEBUG(`exc_info=True`) | 静默吞掉的问题以前只能靠猜 |
+
+**不记什么**(日志文件是明文躺在 `~/.graphcode` 下的,`config.json` 的 Key 权限 600,日志不能倒过来泄露):
+
+- API Key、`Authorization` 头、配置值;
+- 用户消息正文、提示词、思考内容、工具参数与结果原文 —— 只记长度 / 计数 / 工具名 / 路径 / 规则。
+- 异常正文、异常链与源码。Pydantic 报错会回显参数,Monty 异常可能包含脚本内容。
+  日志过滤器在格式化之前仅保留异常类型、数字状态码和调用栈文件名与行号。
+  重试、备用服务和脚本拒绝也不拼接异常原文,避免脱敏前就把原文写进消息。)
+
+**边界**:日志只在本地文件,不经网络上报;没有日志面板/接口(要看就 `tail -F` 或 `grep
+'\[sess-abc/'`)。不引入第三方日志库(structlog / OpenTelemetry),标准库够用且零依赖。
+
+**怎么用**:用户手上报问题时按顺序看 —— ① 终端提示的日志路径或 `~/.graphcode/logs/graphcode.log`;
+② `grep '\[<session_id>/'` 拿到那一轮的 本轮开始/结束、模型回复、工具、审批、压缩;
+③ 需要更多细节时 `GRAPHCODE_LOG_LEVEL=debug` 重启再看。
+
+**验证**(`tests/test_observability.py`,24 个用例):日志落盘路径与格式、`[会话/run]` 前缀、
+幂等 setup 不重复输出、handler 级别与轮转参数、`GRAPHCODE_LOG_LEVEL=debug` 放开、默认
+INFO 看不到 debug;假模型 + 真图跑一遍,断言 `模型回复` / `工具 write` / `审批通过` /
+`审批被拒绝` 都在文件里;压缩日志带前后 token;`_run_round` 的 本轮开始/结束 行共用同一个
+run id;TestClient 打两个请求验证中间件(404 走 INFO、200 GET 只在 DEBUG、lifespan 记
+`服务就绪`);另测双进程轮转、终端降级、异常脱敏、工具状态、断流和 CLI 分轮。ruff / ty(graphcode + tests)/ pytest 全部通过。
 
 ## 界面模式(精简 / 详细)
 

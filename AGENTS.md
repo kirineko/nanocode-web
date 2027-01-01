@@ -35,6 +35,11 @@ build),推 `main` 或开 PR 时自动触发;**本地跑过再推**,别指望 CI 
 - 改系统提示词只改 `agent/llm.py: build_system_prompt` 一处:`llm_call`、分叉摘要
   (`compact.summarize`)、用量估算(`usage.context_usage`)都调它,三处自动一致。
 - 上下文压缩会动 checkpoint 里的消息,**界面历史流水(`messages` 表)只追加、不要删**。
+- 日志走 `logging.getLogger(__name__)`,**不要 `print`**;handler 只在入口配
+  (`common/logging_setup.py: setup_logging`,已被 `launch.serve` / `cli.main` / app 的
+  lifespan 调用)。**不把 API Key、用户消息正文、提示词、工具参数/结果原文写进日志**
+  (明文文件),只写长度、计数、工具名、路径与审批规则;`except Exception` 吞异常前先想
+  该记 WARNING 还是 DEBUG(见 `logging_setup.py` 的纪律)。
 - lint 规则集中在 `pyproject.toml` 的 `[tool.ruff]` / `[tool.ruff.lint]`:加规则要么先把
   存量改完再开,要么进 `ignore` 并写明为什么不开(实测数量、取舍)。别用 `# noqa` 悄悄绕过,
   被忽略的规则会记在 `RUF100` 里还要再删一遍。`**/__init__.py` 的 `F401` 已放开:那些包

@@ -263,8 +263,20 @@ tools: [research, jobs]
 | `~/.graphcode/artifacts/<会话>/` | 超长工具输出、请求分析的命令输出和压缩前的历史全文 |
 | `~/.graphcode/AGENTS.md` | 全局项目说明书（可选，对所有工作区生效） |
 | `~/.graphcode/skills/` | 全局技能（可选，也可以放 `~/.agents/skills/`） |
+| `~/.graphcode/logs/graphcode.log` | 运行日志（排查用，按 2MB 轮转留 3 份） |
 
 数据在用户目录里，跟项目目录无关：换工作区、重装、重新 clone 都不会丢。删除会话会连带清掉它的落盘文件和后台服务。
+
+### 出问题时看日志
+
+用 `graphcode` 启动 Web 服务时，终端会打印日志文件路径（默认 `~/.graphcode/logs/graphcode.log`）。如果无法创建日志文件，程序会提示原因并继续向终端输出日志。日志里每个条目都带 `[会话 id/run id]` 前缀，同一轮的模型调用、工具执行、上下文压缩、人工审批能用它串起来：
+
+```bash
+tail -F ~/.graphcode/logs/graphcode.log
+GRAPHCODE_LOG_LEVEL=debug graphcode   # 重启后连细节（含清理失败、重试原因）一起记
+```
+
+日志里**不写** API Key、用户消息正文、提示词与工具输出原文。异常只记录类型、数字状态码和调用位置。多个 Web 服务和命令行会话共用同一份日志，使用 `tail -F` 可在轮转后继续跟踪当前文件。
 
 ## 开发者:下载源码并本地启动
 
@@ -319,6 +331,7 @@ uv publish                         # 需要 UV_PUBLISH_TOKEN
 | `KIMI_API_BASE` | Kimi Code 接口根地址（默认 `https://api.kimi.com/coding`，海外 `https://api.kimi.ai/coding`） |
 | `KIMI_MODEL` | Kimi Code 模型名（默认 `k3.2-flash`） |
 | `GRAPHCODE_LSP_ROOTS` | 未设置时默认启用，空值关闭，指定绝对路径则精确匹配工作区。macOS / Linux 用 `:` 分隔多个路径，修改后重启 |
+| `GRAPHCODE_LOG_LEVEL` | 日志级别（默认 `info`，文件收 INFO 及以上、终端只收 WARNING；设 `debug` 两边都放开） |
 | `GRAPHCODE_DB` | 数据库路径（默认 `~/.graphcode/graphcode.db`） |
 | `GRAPHCODE_CONFIG` | 配置文件路径（默认 `~/.graphcode/config.json`） |
 | `GRAPHCODE_NO_BROWSER=1` | 启动时不自动开浏览器 |
