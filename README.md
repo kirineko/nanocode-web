@@ -119,6 +119,8 @@ Kimi Code 的 key 在 [Kimi Code 控制台](https://www.kimi.com/code/console) �
 | `web_search` / `web_fetch` | 联网搜索 / 抓网页正文（只在「配置 → 搜索」开了联网时才有） |
 | `job_start` / `job_list` / `job_logs` / `job_stop` | 起后台常驻进程、看列表、看日志、停止 |
 
+文件工具支持三个稳定的虚拟根：`/workspace` 是当前会话工作区，`/artifacts` 是当前会话的完整工具输出与压缩历史，`/memories` 是 `~/.graphcode/memories/` 持久笔记。它们可用于读、写、编辑、列目录和搜索；`..` 越界会被拒绝，写操作仍按原有人工审批规则处理。`/memories` 只应保存用户认可的长期信息，不放密钥或临时任务。
+
 输出过长的工具结果会截断显示，完整内容落盘在 `~/.graphcode/artifacts/<会话>/`，结果里会给路径让它自己去读。
 
 ### 技能（Skills）

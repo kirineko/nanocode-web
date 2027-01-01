@@ -1493,6 +1493,28 @@ Key 明确报错。主图与研究子代理共用模型流策略;摘要属于辅
 验证(隔离 config/db + 假模型):显式开关、首选耗尽后切换、事件、永久配置不变、
 首片后禁切换、备用缺 Key 报错、API 非法服务/未选择服务均通过;ty/tsc/build 通过。
 
+## 虚拟文件路由(workspace / artifacts / memories)
+
+借鉴 DeepAgents `CompositeBackend` 的前缀路由,但**仍只有一个本地后端**。所有文件工具
+和 `agent/permissions.py` 本来就共用 `common.paths.target_path`,虚拟根只在这里加一次:
+
+| 虚拟根 | 实际目录 | 会话边界 |
+|---|---|---|
+| `/workspace` | `runtime.workspace()` | 当前会话工作区 |
+| `/artifacts` | `artifacts.session_dir(current_session_id())` | 每个会话隔离 |
+| `/memories` | `config.DATA_DIR/memories` | 用户级长期笔记 |
+
+虚拟根下的 `..` / `~` 直接拒绝,防止「看着在根内、实际越界」;真实符号链接仍由
+`outside_workspace().resolve()` 与原有审批处理。`/artifacts` 和 `/memories` 加入免审批
+根,**不代表整个 ~/.graphcode 都可写**(配置、数据库不在豁免里)。grep/glob 回显虚拟
+路径,支持 `glob("/memories/*.md")`,模型下次能用同一路径读取。
+
+这不是允许模型自由写长期记忆:系统提示词明确只存用户认可的持久事实,不存密钥或临时
+任务。没有自动记忆检索、向量库或每轮自动更新。
+
+验证(临时 DATA_DIR/工作区 + 真实文件工具/审批):三种根读写、grep/glob、虚拟回显、
+A/B 会话 artifacts 隔离、越界拒绝、审批一致、普通相对/绝对/~ 路径回归均通过;ty 通过。
+
 ## 工具
 
 `graphcode/agent/tools/`:
