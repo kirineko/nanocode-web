@@ -41,11 +41,15 @@ export type Part = TextPart | ImagePart | ReasoningPart | ToolPart;
 
 /** 运行中发出的、还在后端队列里等着被消费的消息(界面先画个「排队中」的占位气泡) */
 export type QueuedInput = {
-  /** 后端 202 返回的排队 id(只是前端用来做 key) */
+  /** 后端生成的队列 id:撤销必须按 id,相同文本可能排多次 */
   id: string;
   text: string;
-  /** enqueue = 排队(等这轮跑完)/ interrupt = 插队(尽快停下当前执行) */
+  /** enqueue = 普通等待 / interrupt = 请求加速整批;两者都保持 FIFO */
   mode: "enqueue" | "interrupt";
+  /** waiting = 可撤销 / handoff = 已交给 worker,不能再撤回 */
+  status: "waiting" | "handoff";
+  /** 在当前批次中的处理顺序(从 1 开始) */
+  position: number;
 };
 
 export type Turn = {
@@ -77,6 +81,7 @@ export type SessionStatus = {
   session_id: string;
   status: SessionMeta["status"];
   can_resume: boolean;
+  queued_messages: QueuedInput[];
   pending_approval?: ApprovalRequest | null;
   context: ContextUsage;
   summary: string;
@@ -201,6 +206,7 @@ export type SessionMeta = {
 
 /** 单个会话详情:元数据 + 一页对话历史(默认最新一页,history 说明窗口范围) */
 export type SessionDetail = SessionMeta & {
+  queued_messages: QueuedInput[];
   turns: Turn[];
   history: HistoryWindow;
   can_resume: boolean;

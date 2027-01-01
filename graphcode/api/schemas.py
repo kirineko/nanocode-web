@@ -60,6 +60,11 @@ class SessionRequest(BaseModel):
     session_id: str = Field(default="", max_length=100)
 
 
+class QueuedMessageRequest(SessionRequest):
+    # 用服务端生成的 id 撤销,不能用文本匹配:相同内容可以连续排多次。
+    queued_id: str = Field(min_length=1, max_length=100)
+
+
 class CompactRequest(BaseModel):
     session_id: str = Field(default="", max_length=100)
     focus: str = Field(default="", max_length=2000)  # 压缩重点提示(可空)

@@ -1132,6 +1132,26 @@ body {
   border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
 }
 
+.queued-cancel {
+  border: none;
+  border-radius: 5px;
+  padding: 1px 6px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.queued-cancel:hover:not(:disabled) {
+  background: var(--panel);
+  color: var(--red);
+}
+
+.queued-cancel:disabled {
+  cursor: wait;
+  opacity: 0.6;
+}
+
 
 @media (prefers-reduced-motion: no-preference) {
   .turn.user.queued {

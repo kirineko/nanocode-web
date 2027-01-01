@@ -22,6 +22,8 @@ type Props = {
   turns: Turn[];
   /** 运行中发出、还在后端队列里的消息(占位气泡) */
   queued: QueuedInput[];
+  cancellingQueued: Set<string>;
+  onCancelQueued: (id: string) => void;
   streaming: boolean;
   canResume: boolean;
   remoteRunning: boolean;
@@ -97,7 +99,23 @@ export function ChatArea(props: Props) {
           </div>
           <div className="queued-tag" role="status">
             <span className="queued-dot" aria-hidden="true" />
-            {item.mode === "interrupt" ? "已插队 · 正在交接，马上处理" : "已排队 · 等待当前回复完成"}
+            <span>
+              {item.status === "handoff"
+                ? `第 ${item.position} 条 · 正在交接，无法撤销`
+                : item.mode === "interrupt"
+                  ? `第 ${item.position} 条 · 将随整批优先处理`
+                  : `第 ${item.position} 条 · 等待当前回复完成`}
+            </span>
+            {item.status === "waiting" && (
+              <button
+                className="queued-cancel"
+                onClick={() => props.onCancelQueued(item.id)}
+                disabled={props.cancellingQueued.has(item.id)}
+                aria-label={`撤销第 ${item.position} 条等待消息`}
+              >
+                {props.cancellingQueued.has(item.id) ? "撤销中…" : "撤销"}
+              </button>
+            )}
           </div>
         </div>
       ))}

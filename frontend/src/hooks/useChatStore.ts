@@ -72,6 +72,7 @@ export type SessionState = {
   suggestion: string;
   /** 运行中发出的、还在后端队列里的消息(界面画「排队中」占位气泡,消费后自动消失) */
   queued: QueuedInput[];
+  cancellingQueued: Set<string>;
   // 会话级设置(后端 sessions 表里也是按会话存的,所以也进桶)
   approvalRequired: boolean;
   reasoningEffort: ReasoningEffort;
@@ -97,6 +98,7 @@ const emptyState = (): SessionState => ({
   input: "",
   suggestion: "",
   queued: [],
+  cancellingQueued: new Set<string>(),
   approvalRequired: NEW_SESSION_APPROVAL,
   reasoningEffort: NEW_SESSION_EFFORT,
   workspace: "",
@@ -144,6 +146,9 @@ export type ChatSlice = {
   /** 运行中发出、还在后端队列里的消息(占位气泡;进入历史流水后自动清掉) */
   queued: QueuedInput[];
   setQueued: Dispatch<SetStateAction<QueuedInput[]>>;
+  /** 等待消息撤销中:按 id 禁用按钮,不阻塞其他消息的撤销 */
+  cancellingQueued: Set<string>;
+  setCancellingQueued: Dispatch<SetStateAction<Set<string>>>;
   approvalRequired: boolean;
   setApprovalRequired: Dispatch<SetStateAction<boolean>>;
   reasoningEffort: ReasoningEffort;
@@ -166,6 +171,7 @@ export type ChatSlice = {
   applyDetail: (detail: SessionDetail) => void;
   /** 轮询返回的状态里和上下文相关的那部分(不含历史与设置) */
   applyStatus: (status: {
+    queued_messages: QueuedInput[];
     context: ContextUsage;
     summary: string;
     compaction: CompactionInfo | null;
@@ -332,6 +338,10 @@ export function useChatStore(): ChatStore {
         return read(k()).queued;
       },
       setQueued: field(k, "queued"),
+      get cancellingQueued() {
+        return read(k()).cancellingQueued;
+      },
+      setCancellingQueued: field(k, "cancellingQueued"),
       get approvalRequired() {
         return read(k()).approvalRequired;
       },
@@ -379,6 +389,7 @@ export function useChatStore(): ChatStore {
       },
       applyDetail: (detail) => {
         write(k(), {
+          queued: detail.queued_messages,
           context: detail.context ?? null,
           usage: detail.usage ?? null,
           summary: detail.summary ?? "",
@@ -394,6 +405,7 @@ export function useChatStore(): ChatStore {
       },
       applyStatus: (status) => {
         write(k(), {
+          queued: status.queued_messages,
           context: status.context ?? null,
           summary: status.summary ?? "",
           compaction: status.compaction ?? null,
@@ -591,6 +603,8 @@ export function useChatStore(): ChatStore {
     setInput: active.setInput,
     setSuggestion: active.setSuggestion,
     setQueued: active.setQueued,
+    setCancellingQueued: active.setCancellingQueued,
+    cancellingQueued: active.cancellingQueued,
     setApprovalRequired: active.setApprovalRequired,
     setReasoning: active.setReasoning,
     setWorkspacePath: active.setWorkspacePath,

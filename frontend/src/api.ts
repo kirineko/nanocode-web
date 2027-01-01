@@ -6,6 +6,7 @@ import type {
   HistoryPage,
   JobInfo,
   ModelOption,
+  QueuedInput,
   ReasoningEffort,
   SessionDetail,
   SessionMeta,
@@ -48,6 +49,8 @@ export type AgentEvent =
   | { type: "error"; content: string }
   /** 模型给会话自动起好了标题(侧栏里那一行直接换掉,不用等列表刷新) */
   | { type: "title"; session_id: string; title: string }
+  /** 队列快照:入队、撤销、交接都发同一份,前端不自行推断处理顺序 */
+  | { type: "queue_updated"; items: QueuedInput[] }
   /** 运行中排队/插队的消息被消费了:前端把「排队中」占位换成正式回合 */
   | { type: "queue_consumed"; items: { id: string; text: string }[] }
   | { type: "done" };
@@ -102,6 +105,8 @@ export type QueuedAck = {
   mode: "interrupt" | "enqueue";
   id: string;
   session_id: string;
+  position: number;
+  items: QueuedInput[];
 };
 
 /** 普通 JSON GET(非 2xx 抛错) */
@@ -276,6 +281,24 @@ export async function stopRun(sessionId: string): Promise<void> {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ session_id: sessionId }),
   });
+}
+
+/** 撤销仍在等待的消息。409 表示已交接/已撤销,返回最新快照供界面原位更新。 */
+export async function cancelQueuedMessage(
+  sessionId: string,
+  queuedId: string,
+): Promise<{ ok: boolean; items: QueuedInput[]; error?: string }> {
+  const res = await fetch("/api/chat/queued/cancel", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ session_id: sessionId, queued_id: queuedId }),
+  });
+  const data = (await res.json()) as { items?: QueuedInput[]; error?: string };
+  return {
+    ok: res.ok,
+    items: data.items ?? [],
+    error: res.ok ? undefined : data.error || `HTTP ${res.status}`,
+  };
 }
 
 // ------------------------------------------------------------------ 会话

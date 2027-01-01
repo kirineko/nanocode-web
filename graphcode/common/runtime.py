@@ -6,6 +6,7 @@ CLI 不设置就走默认值。这样同一个进程能同时跑多个会话而�
 
 import contextvars
 import threading
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from graphcode.settings import DEFAULT_CWD, DEFAULT_REASONING_EFFORT, REASONING_EFFORTS
@@ -60,6 +61,59 @@ def set_stop_event(event: threading.Event | None):
 
 def reset_stop_event(token) -> None:
     _stop_event.reset(token)
+
+
+@dataclass
+class StopSignal:
+    """手动停止与插队加速共用一个取消通道,但分别记录请求来源。
+
+    撤销最后一条插队时只撤销 queue_interrupt;若用户已经点了「停止」,manual 仍为
+    True,不能把那次停止一起吃掉。锁同时覆盖查询、置位和收尾清理,避免清掉检查之后
+    刚到的停止请求。
+    """
+
+    manual: bool = False
+    queue_interrupt: bool = False
+    event: threading.Event = field(default_factory=threading.Event)
+    lock: threading.Lock = field(default_factory=threading.Lock)
+
+    def request(self, source: str) -> None:
+        with self.lock:
+            if source == "manual":
+                self.manual = True
+            elif source == "queue_interrupt":
+                self.queue_interrupt = True
+            else:
+                raise ValueError(f"未知停止来源: {source}")
+            self.event.set()
+
+    def cancel_queue_interrupt(self) -> None:
+        with self.lock:
+            self.queue_interrupt = False
+            if not self.manual:
+                self.event.clear()
+
+    def clear_queue_interrupt(self) -> None:
+        """消费整批消息时撤销它的加速请求,手动停止信号保持不动。"""
+        self.cancel_queue_interrupt()
+
+    def requested(self) -> bool:
+        with self.lock:
+            return self.manual or self.queue_interrupt
+
+    def manual_requested(self) -> bool:
+        with self.lock:
+            return self.manual
+
+    def queue_requested(self) -> bool:
+        with self.lock:
+            return self.queue_interrupt
+
+    def clear(self) -> None:
+        with self.lock:
+            self.manual = False
+            self.queue_interrupt = False
+            self.event.clear()
 
 
 def is_cancelled() -> bool:

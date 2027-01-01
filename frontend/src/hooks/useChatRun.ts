@@ -1,6 +1,6 @@
 /** 跑一轮对话:把后端流式事件增量应用到当前助手回合(发消息也在这里)。 */
 
-import { chatStream } from "../api";
+import { cancelQueuedMessage, chatStream } from "../api";
 import type { AgentEvent, QueuedAck } from "../api";
 import { AUTO_TITLE_KEY, CANCELLED_RESULT, DEFAULT_CONTEXT, TOKEN_FLUSH_MS, readFlag } from "../constants";
 import { isDraftKey } from "./useChatStore";
@@ -26,6 +26,9 @@ import {
  * `refreshSessions` 走 store。
  */
 export function createEventHandler(store: ChatStore, slice: ChatSlice, parts: Part[]) {
+  // queue_consumed 之前的入队快照可能稍后才被前端处理;已被正式消费的消息不能
+  // 因那份旧快照重新出现。只过滤本批 id,不掩掉交接期间新来的下一批消息。
+  const consumedIds = new Set<string>();
   const commit = () => {
     const prev = slice.turnsRef.current;
     slice.applyTurns([...prev.slice(0, -1), { role: "assistant", parts: [...parts] }]);
@@ -190,6 +193,9 @@ export function createEventHandler(store: ChatStore, slice: ChatSlice, parts: Pa
           ),
         );
         break;
+      case "queue_updated":
+        slice.setQueued(event.items.filter((item) => !consumedIds.has(item.id)));
+        break;
       case "queue_consumed": {
         // 排队/插队的消息轮到被处理了:撤掉「排队中」占位气泡,把这几条用户消息
         // 正式放回对话里,再另起一个空的助手回合接后续 token —— 不另起的话
@@ -197,6 +203,7 @@ export function createEventHandler(store: ChatStore, slice: ChatSlice, parts: Pa
         flushTokens();
         const prev = slice.turnsRef.current;
         const items = event.items;
+        for (const item of items) consumedIds.add(item.id);
         slice.setQueued((cur) => cur.filter((q) => !items.some((i) => i.id === q.id)));
         slice.applyTurns([
           ...prev,
@@ -214,6 +221,31 @@ export function createEventHandler(store: ChatStore, slice: ChatSlice, parts: Pa
         break;
     }
   };
+}
+
+/** 撤销等待中的消息:先等后端确认;交接竞态下保留气泡并同步为处理中。 */
+export async function cancelQueued(store: ChatStore, queuedId: string) {
+  const slice = store.slice();
+  const sessionId = slice.sessionId;
+  if (!sessionId || slice.cancellingQueued.has(queuedId)) return;
+  slice.setCancellingQueued((cur) => new Set(cur).add(queuedId));
+  try {
+    const result = await cancelQueuedMessage(sessionId, queuedId);
+    // 成功和 409 都会带回最新队列:后者说明已开始处理,不能假装撤回。
+    slice.setQueued(result.items);
+    if (!result.ok) {
+      slice.setBanner(result.error || "消息已开始处理，无法撤销");
+      await slice.syncFromServer();
+    }
+  } catch (err) {
+    slice.setBanner(`撤销失败: ${(err as Error).message}`);
+  } finally {
+    slice.setCancellingQueued((cur) => {
+      const next = new Set(cur);
+      next.delete(queuedId);
+      return next;
+    });
+  }
 }
 
 /** 建出 send(mode):乐观追加回合 → 流式接收事件 → 收尾对齐 checkpoint。
@@ -324,7 +356,7 @@ export function useChatRun(
       if (!alreadyRunning) slice.applyTurns(before);
       // 但要在界面上看得见「我已经发了」:记进排队占位列表,由 ChatArea 画成
       // 带「排队中 / 插队中」标记的气泡;等它进了历史流水(消费掉)自动撤掉
-      slice.setQueued((cur) => [...cur, { id: ack.id, text: message, mode: ack.mode }]);
+      slice.setQueued(ack.items);
       // 受理结果直接写在气泡下面:不再复用红色错误横幅(正常排队不是错误)。
       // React 提交后再滚一次,否则这里量到的 scrollHeight 还没有新气泡的高度。
       if (alreadyRunning) {

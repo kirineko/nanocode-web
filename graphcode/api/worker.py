@@ -17,7 +17,7 @@ from graphcode import config, jobs, storage
 from graphcode.agent import agent as agent_graph
 from graphcode.agent import naming
 from graphcode.agent.graph import RECURSION_LIMIT
-from graphcode.api.runtime import SESSIONS, SESSIONS_LOCK, Session, config_for
+from graphcode.api.runtime import SESSIONS, SESSIONS_LOCK, Session, config_for, publish_queue
 from graphcode.api.snapshot import (
     approval_payload,
     context_brief,
@@ -347,7 +347,7 @@ def agent_worker(
     # 消费 resume 值。以前这里是「有挂起就把开关整个强制打开」——批完一次之后这条会话
     # 所有工具调用都要审批,用户明明关着开关也逃不掉。
     tokens = [
-        set_stop_event(session.stop_event),
+        set_stop_event(session.stop_signal.event),
         set_approval_switch(session.approval_switch),
         set_forced_approval(pending_approval(session.session_id)),
         set_reasoning_effort(session.reasoning_effort),
@@ -389,10 +389,12 @@ def agent_worker(
         # 也让「流结束后前端刷新会话列表」能拿到新标题(超时就先收尾,标题下次刷新再出现)
         if title_thread is not None:
             title_thread.join(timeout=AUTO_TITLE_JOIN_TIMEOUT)
-        # 「本轮是否被停止/插队打断」必须在下面清 stop_event **之前**取:
-        # 清晚了的话,运行中收到的插队消息(interrupt 模式置的 stop_event)会被
-        # 当成「自然跑完」,插队语义丢失(实测:插队后续跑没把消息并进历史)
-        stopped = session.stop_event.is_set()
+        # 只把「手动停止」记为 stopped:插队只是加速交接,不是用户取消整个任务。
+        # 必须在清 stop_event 之前取,清晚了手动停止会被当成自然跑完。
+        stopped = session.stop_signal.manual_requested()
+        # 本轮的交接批次已写入 checkpoint;清空内部标记,避免下一轮把它当成待处理消息。
+        # 自然排队批次不会经过 handing_off,这里只会清掉本轮已完成交接的那一份。
+        discard_queued_batch(session)
         # 清掉本轮的停止信号:用户按停止 / 插队 interrupt 置的位不能带给下一轮 ——
         # 图里的 is_cancelled() 读的是 worker 线程 ContextVar 绑定的那个 Event 对象,
         # 收尾续跑(handoff)继承的也是它,stop_event 还置着的话,续跑会在节点入口
@@ -400,7 +402,7 @@ def agent_worker(
         # stopped)。ContextVar 绑定由上面的 reset_stop_event 恢复,清的是 Event 对象
         # 本身。正常路径由 spawn_worker_locked 的 clear 兜着,但收尾续跑不走那条路,
         # 必须在这里清。
-        session.stop_event.clear()
+        session.stop_signal.clear()
         # 每轮结束清掉该会话较早的 checkpoint(每步都存整份状态,留着会涨到几 GB)
         try:
             storage.prune_checkpoints(session.session_id)
@@ -417,34 +419,29 @@ def agent_worker(
         # routes_chat.chat):接着自动续跑一轮消费它们。插队(被打断)和排队(自然跑完)
         # 走同一条路,区别只在「有没有把当前这轮打断」:那种情况不重发 stopped 事件,
         # 前端看到的是一条无缝衔接的流。
-        with session.queued_lock:
-            pending_msgs, session.queued = list(session.queued), []
+        if session.deleted:
+            # 删除优先于交接:已删会话不能再写历史或启动下一条 worker。
+            discard_queued_batch(session)
+            pending_msgs = []
+        else:
+            pending_msgs = take_queued_batch(session)
         seamless = False
         live = session.run_events
         if pending_msgs and not session.deleted and live is not None:
-            seamless = enqueue_queued(
-                session, live, pending_msgs, interrupted=stopped or interrupted
-            )
+            seamless = enqueue_queued(session, live)
         elif pending_msgs:
-            # 前端已经断开(切会话 / 关标签页):没人读的流不该再烧模型调用,
-            # 消息放回队列,等用户下次发消息或点「继续」时一起消费
-            with session.queued_lock:
-                session.queued = pending_msgs + session.queued
+            # 没有活着的流时不烧模型调用,原批次退回等待队列,仍可撤销。
+            restore_queued_batch(session)
         pending = finish_session(session, following=seamless)
         if not seamless:
-            # 放锁之后再确认一次:消息可能是在「上面取完队列之后、放锁之前」进来的
-            # (chat() 那时还拿不到锁,只能入队)。这一次不接着处理它,它就搁在队列里
-            # 没人管 —— 界面上的「排队中」占位也一直挂着不消失。
-            with session.queued_lock:
-                late, session.queued = list(session.queued), []
+            # 放锁之后再确认一次:消息可能是在「取完批次之后、放锁之前」进来的。
+            # 不续跑会让它永远停在前端队列里。
+            late = take_queued_batch(session)
             live_after = session.run_events
             if late and not session.deleted and live_after is not None:
-                seamless = enqueue_queued(
-                    session, live_after, late, interrupted=stopped or interrupted
-                )
+                seamless = enqueue_queued(session, live_after)
             elif late:
-                with session.queued_lock:
-                    session.queued = late + session.queued
+                restore_queued_batch(session)
         if not seamless:
             # 接上了续跑的话,这条流的 done/None 由续跑那一轮收尾时发:现在发的话
             # 前端收到 None 就把流关了(stream_response 的 finally 还会把队列标成
@@ -456,9 +453,32 @@ def agent_worker(
 
 
 # ---------------------------------------------------------------- 运行期间攒下的消息
-def enqueue_queued(
-    session: Session, events: queue.Queue, queued: list[dict], interrupted: bool
-) -> bool:
+def take_queued_batch(session: Session) -> list[dict]:
+    """原子地取出一批 FIFO 消息;返回空列表表示当前没有等待消息。"""
+    with session.queued_lock:
+        if not session.queued:
+            return []
+        session.handing_off, session.queued = session.queued, []
+        return list(session.handing_off)
+
+
+def restore_queued_batch(session: Session) -> None:
+    """交接失败时按原顺序归还;这期间新来的消息留在它们后面,不能插队。"""
+    with session.queued_lock:
+        restored, session.handing_off = session.handing_off, []
+        session.queued = [*restored, *session.queued]
+    if restored:
+        publish_queue(session)
+
+
+def discard_queued_batch(session: Session) -> None:
+    """会话删除时丢弃待交接批次,避免已删除会话的前端状态复活。"""
+    with session.queued_lock:
+        session.handing_off = []
+    session.stop_signal.clear_queue_interrupt()
+
+
+def enqueue_queued(session: Session, events: queue.Queue) -> bool:
     """接上一轮收尾,立刻续跑一轮消费运行期间攒下的插队/排队消息;返回是否接上了。
 
     为什么把消息写进状态的 user_input 而不是起一个普通的新 run:
@@ -474,24 +494,20 @@ def enqueue_queued(
     收尾时由 finish_session 释放)。不这么交接会和一个新请求抢锁,两个 worker 同时写
     同一份 checkpoint。
     """
-    messages = [
-        HumanMessage(content=item["content"], id=item["id"]) for item in queued
-    ]
+    with session.queued_lock:
+        queued = list(session.handing_off)
+        interrupted = session.stop_signal.queue_requested()
+    if not queued:
+        return False
+    # 加速信号只属于当前交接批次;取走后才启动下一轮,不能误停后续正常对话。
+    session.stop_signal.clear_queue_interrupt()
+    messages = [HumanMessage(content=item["content"], id=item["id"]) for item in queued]
     # 界面历史流水只追加、不删:用户消息在这里就入账(不等下一轮跑完),
     # 这样运行中刷新页面 / 轮询 status 也能立刻看到自己刚发的那条
     log_messages(session.session_id, list(messages))
     # 告诉前端:这几条排队/插队的消息**现在**才真正被消费(轮到这个回合里了)。
     # 前端据此把「排队中」的占位气泡换成正式对话回合,并另起一个助手回合接后续
     # token —— 否则新答案会续写进上一轮那个助手气泡里(同一条流的 token 都往那里写)
-    events.put(
-        {
-            "type": "queue_consumed",
-            "items": [
-                {"id": item["id"], "text": message_text(item["content"])}
-                for item in queued
-            ],
-        }
-    )
     try:
         if interrupted:
             # 被打断收尾:把消息写进状态的 user_input(和挂起的 checkpoint 一起),
@@ -503,11 +519,27 @@ def enqueue_queued(
                 config_for(session.session_id),
                 {"user_input": [*existing, *messages]},
             )
+        # checkpoint 已收下这批消息,从这一刻起才真正不可撤销;若上面的写入失败,
+        # 下面不会发 queue_consumed,而是退回等待队列。
+        with session.queued_lock:
+            session.handing_off = []
+        publish_queue(session)
+        events.put(
+            {
+                "type": "queue_consumed",
+                "items": [
+                    {"id": item["id"], "text": message_text(item["content"])}
+                    for item in queued
+                ],
+            }
+        )
         # 插队的续跑要作废那个被打断的工具调用:盒子只生效一次(见 common/runtime.py)
         abandon_box = [True] if interrupted else None
     except Exception:
-        # 写不进 checkpoint(会话刚被删等):不值得为它中断收尾。
-        # 流水里已经记过,用户刷新后仍能看到自己发的那条
+        # 没写入 checkpoint 就按未消费处理:退回等待队列,保留撤销能力;
+        # 不能继续起一个空 run,否则历史流水会保留一条模型从没见过的消息。
+        session.stop_signal.clear_queue_interrupt()
+        restore_queued_batch(session)
         return False
 
     def handoff() -> None:
@@ -531,7 +563,9 @@ def enqueue_queued(
     try:
         threading.Thread(target=handoff, daemon=True).start()
     except Exception:
-        # 线程没起来:会话留在可恢复状态,用户点「继续」即可(和停止后的路径一致)
+        # 线程没起来:消息尚未被模型看到,退回队列等待下一次发送/恢复。
+        session.stop_signal.clear_queue_interrupt()
+        restore_queued_batch(session)
         storage.touch_session(session.session_id, status=storage.STATUS_STOPPED)
         return False
     return True

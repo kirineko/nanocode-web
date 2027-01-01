@@ -5,7 +5,7 @@ from pathlib import Path
 from fastapi import APIRouter
 
 from graphcode import config, jobs, storage
-from graphcode.api.runtime import SESSIONS, SESSIONS_LOCK, get_session
+from graphcode.api.runtime import SESSIONS, SESSIONS_LOCK, get_session, queue_snapshot
 from graphcode.api.schemas import (
     ApprovalModeRequest,
     ReasoningEffortRequest,
@@ -107,6 +107,15 @@ def sessions():
     }
 
 
+def _queued_messages(session_id: str) -> list[dict]:
+    with SESSIONS_LOCK:
+        session = SESSIONS.get(session_id)
+    if session is None:
+        return []
+    with session.queued_lock:
+        return queue_snapshot(session)
+
+
 @router.get("/api/sessions/{session_id}")
 def session_detail(
     session_id: str, limit: int = 0, turns: int = 0, before_seq: int = 0, from_seq: int = 0
@@ -137,6 +146,7 @@ def session_detail(
         # 实际工作区:库里存的为空时回落到默认工作区
         "workspace": workspace_or_default(str(meta.get("workspace") or "")),
         "pending_approval": approval,
+        "queued_messages": _queued_messages(session_id),
         "turns": page["turns"],
         "history": page["history"],
         "context": state["context"],
@@ -190,6 +200,7 @@ def session_status(session_id: str, after_seq: int = 0):
         "status": meta["status"],
         "can_resume": state["can_resume"],
         "pending_approval": approval,
+        "queued_messages": _queued_messages(session_id),
         "context": state["context"],
         "summary": state["summary"],
         "compaction": state["compaction"],
@@ -360,7 +371,7 @@ def delete_session_safely(session_id: str) -> bool:
         session = SESSIONS.get(session_id)
     if session is not None and session.lock.locked():
         session.deleted = True
-        session.stop_event.set()
+        session.stop_signal.request("manual")
         if session.lock.acquire(timeout=5.0):
             try:
                 should_cleanup = False

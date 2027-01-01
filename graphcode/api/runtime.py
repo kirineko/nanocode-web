@@ -10,7 +10,8 @@ from langchain_core.runnables import RunnableConfig
 
 from graphcode import config, storage
 from graphcode.agent.graph import RECURSION_LIMIT
-from graphcode.common.runtime import ApprovalSwitch
+from graphcode.common.runtime import ApprovalSwitch, StopSignal
+from graphcode.common.text import message_text
 from graphcode.settings import AUTO_TITLE, DEFAULT_CWD
 
 
@@ -20,7 +21,7 @@ class Session:
 
     session_id: str
     lock: threading.Lock = field(default_factory=threading.Lock)
-    stop_event: threading.Event = field(default_factory=threading.Event)
+    stop_signal: StopSignal = field(default_factory=StopSignal)
     deleted: bool = False
     # 人工审批开关:同一个对象被 worker 线程的 ContextVar 引用,所以运行中途
     # 翻转也会立即生效(本轮生效)
@@ -34,8 +35,10 @@ class Session:
     # 这个会话绑定的模型服务(provider 名;空串 = 回落到全局默认那家)
     provider: str = ""
     # 运行期间用户发来、还没被消费的消息(插队 interrupt / 排队 enqueue):
-    # worker 收尾时清空并写入 checkpoint 的 user_input 自动续跑(见 worker.enqueue_queued)
+    # 待消费队列与交接批次分离:批次一旦交给 worker 就不可撤销,新消息只能进下一批。
+    # 所有条目按入队先后 FIFO 消费;interrupt 只加速整个批次,不重排、不饿死排队消息。
     queued: list[dict] = field(default_factory=list)
+    handing_off: list[dict] = field(default_factory=list)
     queued_lock: threading.Lock = field(default_factory=threading.Lock)
     # 当前这条 NDJSON 流的事件队列(定义见 EventQueue 之后):worker 收尾时若有
     # 插队/排队消息,续跑的一轮复用这条活流推事件,前端无感衔接(见 worker.enqueue_queued)
@@ -43,6 +46,40 @@ class Session:
     # 是否允许用模型自动起标题(前端配置面板的开关,随 /api/chat 一起带上来;
     # 不落库:每次请求都会带,没带就沿用这里的默认值)
     auto_title: bool = AUTO_TITLE
+
+    @property
+    def has_waiting(self) -> bool:
+        with self.queued_lock:
+            return bool(self.queued)
+
+    def is_cancelled(self) -> bool:
+        return self.stop_signal.requested()
+
+
+def queue_snapshot(session: Session) -> list[dict]:
+    """给前端的等待/交接消息快照;调用方负责在 queued_lock 内保持顺序一致。"""
+    return [
+        {
+            "id": item["id"],
+            "text": message_text(item["content"]),
+            "mode": item["mode"],
+            "status": status,
+            "position": position,
+        }
+        for status, items in (("handoff", session.handing_off), ("waiting", session.queued))
+        for position, item in enumerate(items, start=1)
+    ]
+
+
+def publish_queue(session: Session) -> None:
+    """入队、撤销、交接都走同一事件,前端无需自己推测后端是否已开始消费。"""
+    with session.queued_lock:
+        # handing_off 是 worker 内部状态:queue_consumed 会把这一批换成正式消息。
+        # 若把整份快照又发回去,旧前端已经删掉占位后会被这份快照重新加回来。
+        items = [item for item in queue_snapshot(session) if item["status"] == "waiting"]
+    events = session.run_events
+    if events is not None:
+        events.put({"type": "queue_updated", "items": items})
 
 
 class EventQueue(queue.Queue):

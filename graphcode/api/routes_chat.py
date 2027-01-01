@@ -13,12 +13,15 @@ from graphcode.api.runtime import (
     EventQueue,
     Session,
     get_session,
+    publish_queue,
+    queue_snapshot,
 )
 from graphcode.providers import MODEL_PROVIDERS
 from graphcode.api.schemas import (
     ApproveRequest,
     ChatRequest,
     CompactRequest,
+    QueuedMessageRequest,
     SessionRequest,
     validate_images,
 )
@@ -52,7 +55,7 @@ def spawn_worker_locked(
     放掉了:同一个会话能同时起两个 worker 写同一份 checkpoint,原 worker 收尾时还会
     在 `release()` 上抛 `release unlocked lock`,连 `done` 事件都发不出去。
     """
-    session.stop_event.clear()
+    session.stop_signal.clear()
     storage.touch_session(
         session.session_id, message=message, status=storage.STATUS_RUNNING
     )
@@ -150,14 +153,17 @@ def chat(req: ChatRequest):
         queued_id = uuid.uuid4().hex
         with session.queued_lock:
             session.queued.append(
-                {"id": queued_id, "content": user_content(message, images or None)}
+                {
+                    "id": queued_id,
+                    "content": user_content(message, images or None),
+                    "mode": req.mode,
+                }
             )
-        # 插队 = 请求停下当前执行:挂起点落在节点边界(工具会尽快中止)。
-        # 注意这里**不 clear** stop_event —— 万一当前 worker 已经收尾完、
-        # clear 会把插队意图抹掉;真正的 clear 发生在下一条消息拿到锁起 worker 时
-        # (spawn_worker_locked)。
+            items = queue_snapshot(session)
+            queued_count = len(session.queued)
         if req.mode == "interrupt":
-            session.stop_event.set()
+            session.stop_signal.request("queue_interrupt")
+        publish_queue(session)
         return JSONResponse(
             status_code=202,
             content={
@@ -165,6 +171,8 @@ def chat(req: ChatRequest):
                 "mode": req.mode,
                 "id": queued_id,
                 "session_id": session_id,
+                "position": queued_count,
+                "items": items,
             },
         )
     events: EventQueue = EventQueue()
@@ -228,13 +236,41 @@ def chat(req: ChatRequest):
     return StreamingResponse(watched(), media_type=response.media_type)
 
 
+@router.post("/api/chat/queued/cancel")
+def cancel_queued(req: QueuedMessageRequest):
+    """撤销一条仍在等待的消息;已交接的批次明确拒绝,不伪造撤销成功。"""
+    session_id = req.session_id.strip()
+    with SESSIONS_LOCK:
+        session = SESSIONS.get(session_id)
+    if session is None:
+        return JSONResponse(status_code=404, content={"error": "会话不存在或已结束"})
+    with session.queued_lock:
+        index = next(
+            (i for i, item in enumerate(session.queued) if item["id"] == req.queued_id),
+            None,
+        )
+        if index is None:
+            return JSONResponse(
+                status_code=409,
+                content={"error": "消息已开始处理或已被撤销，无法撤回", "items": queue_snapshot(session)},
+            )
+        removed = session.queued.pop(index)
+        items = queue_snapshot(session)
+        has_interrupt = any(item["mode"] == "interrupt" for item in session.queued)
+    if removed["mode"] == "interrupt" and not has_interrupt:
+        # 只撤销队列请求的加速,绝不能把用户另外点的「停止」清掉。
+        session.stop_signal.cancel_queue_interrupt()
+    publish_queue(session)
+    return {"ok": True, "cancelled_id": req.queued_id, "items": items}
+
+
 @router.post("/api/stop")
 def stop(req: SessionRequest):
     """停止当前运行:置位 stop_event,工具会尽快中止并由 worker 收尾"""
     with SESSIONS_LOCK:
         session = SESSIONS.get(req.session_id.strip())
     if session:
-        session.stop_event.set()
+        session.stop_signal.request("manual")
     return {"ok": True}
 
 

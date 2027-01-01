@@ -13,7 +13,7 @@ import { SessionTools } from "./components/SessionTools";
 import { WorkspacePicker } from "./components/WorkspacePicker";
 import { useAppShell } from "./hooks/useAppShell";
 import { useAttachments } from "./hooks/useAttachments";
-import { useChatRun } from "./hooks/useChatRun";
+import { cancelQueued, useChatRun } from "./hooks/useChatRun";
 import { useChatStore } from "./hooks/useChatStore";
 import { useRunControl } from "./hooks/useRunControl";
 import { useSessions } from "./hooks/useSessions";
@@ -102,6 +102,8 @@ export default function App() {
         <ChatArea
           turns={store.turns}
           queued={store.queued}
+          cancellingQueued={store.cancellingQueued}
+          onCancelQueued={(id) => void cancelQueued(store, id)}
           streaming={store.streaming}
           canResume={store.canResume}
           remoteRunning={store.remoteRunning}
