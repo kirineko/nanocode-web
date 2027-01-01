@@ -1970,6 +1970,44 @@ run id;TestClient 打两个请求验证中间件(404 走 INFO、200 GET 只在 D
 按钮那一组(`.summary-panel.up { right: 0 }`),往左展开不会冲出窗口右边。
 (曾经写的是 `left: 0`,面板会从按钮位置往右伸出 680px 跑到窗口外面。)
 
+## Markdown 渲染:代码高亮与复制
+
+助手回复走 `react-markdown` + `remark-gfm`,代码高亮用 **highlight.js**(Markdown 里经
+`rehype-highlight`,底层是 lowlight 的同一套语言包),主题是 highlight.js 自带的
+`styles/github.css`(和界面的 GitHub 浅色色板是同一套颜色)。主题在 `styles/markdown.css`
+顶部 `@import` 进来而不是在组件里 import:同权重靠后的赢,放在样式表里位置确定,
+不用赌打包顺序。
+
+- **围栏代码块**:`components/CodeBlock.tsx: MarkdownPre` 覆盖 react-markdown 的 `pre`,
+  包成 `.code-block` 外壳——上面一条工具条(左边语言名、右边「复制」),下面才是
+  `<pre><code class="hljs language-xxx">`。高亮的 span 是 rehype-highlight 在 hast 上切好的;
+  复制按钮要的**原始源码**是把 span 树的文本递归拼回去(高亮只是把源码切开,文本没变),
+  再抹掉围栏自带的那一个结尾换行。
+  - github.css 给 `code.hljs` 塞了 `padding: 1em` 和白底,要和这里的浅灰底打架,用
+    `.markdown .code-block pre code.hljs`(权重 0,3,2)盖掉 `pre code.hljs`(0,1,2);
+    内边距统一由 `pre` 出,否则高亮过的块会比没高亮的块多缩进一层(12px + 12px)。
+- **没有语言标记的代码块不猜语言**(`detect` 保持关):实测开 `detect: true`,一段
+  `npm install foo` 被判成 arduino、JSON 被判成 CSS、一行中文被判成 SCSS,颜色全是错的,
+  比不高亮更干扰阅读。
+- **工具卡里的脚本源码**(`code_mode` 的 Python 脚本,见「Code Mode(脚本模式)」)是纯文本,
+  直接调 `highlight.js/lib/common` 的 `highlight(code, { language, ignoreIllegals: true })`
+  拿 HTML(它已经把源码里的 `<` `&` 转义过),塞进 `<code class="hljs">` 的 innerHTML;
+  用 `common` 子包而不是全量包,是为了不把上百个用不到的语言打进来。highlight 抛异常时
+  退回转义后的原文,不让一张卡片把整页搞崩。样式上把 `code.hljs` 的 1em 内边距和白底也盖掉,
+  沿用 `.tool-card pre` 自己的 10px/12px 间距与白底(实测关键字色 #d73a49 来自主题)。
+- **复制**:`components/CopyButton.tsx` + `hooks/useCopy.ts`,写剪贴板在
+  `utils/clipboard.ts`(先用 `navigator.clipboard.writeText`,失败退回隐藏 textarea +
+  `execCommand`,从摘要面板里提出来给三处共用)。
+  - **用户提问**:气泡左侧的「复制」,复制 `parts` 里各段文本拼起来的原文(含开头的
+    `/skill` 命令);按钮在气泡外、底部对齐,气泡不会被挤走。
+  - **助手回复**:`Markdown` 底部一行「复制」,复制的是 **Markdown 原文**(不是渲染后的
+    纯文本),粘回编辑器还能保住代码块、列表和行内代码;流式输出中不渲染这个按钮,
+    否则会复制到半截答案。精简模式(最终答案)和详细模式(每段正文)走的是同一个组件。
+  - **代码块**:工具条右侧的「复制」,只要代码。
+  - 按钮位置常占(`.msg-copy` 平时 `opacity: 0`),鼠标移进这条消息(`:hover`)或键盘
+    聚焦(`:focus-visible`)才显形,`@media (hover: none)` 的触屏常显;点完显示「已复制」
+    1.4 秒(`COPIED_MS`)。位置常占是为了不让按钮出现时把消息顶得跳一下。
+
 ## 输入区与焦点
 
 `frontend/src/components/Composer.tsx`。
