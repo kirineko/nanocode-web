@@ -38,6 +38,7 @@ graphcode                       # 启动:随机空闲端口 + 自动打开浏览
 | `graphcode --host 0.0.0.0` | 对外监听（局域网 / 容器里用） |
 | `graphcode --no-browser` | 不自动开浏览器（也可 `GRAPHCODE_NO_BROWSER=1`） |
 | `graphcode chat` | 在终端里交互（`/q` 退出、`/c` 新会话、`/compact [重点]` 压缩） |
+| `graphcode version` | 打印版本号、代码位置与 Python 解释器（不确定跑的是哪一份时用） |
 
 ## 配置模型服务与搜索
 

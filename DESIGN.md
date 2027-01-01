@@ -1593,6 +1593,12 @@ API Key(就是 DeepSeek 那一份,状态行写着 `已保存 sk-…d250 · 与�
   配了 `timeout_graceful_shutdown=3` 兜底。以前生成器死等 `events.get()`,只要浏览器还挂着
   一条流连接,uvicorn 的优雅关闭就无限等它结束,表现是 Ctrl+C 没反应、只能 `kill -9`;
 - `graphcode chat` 走终端交互(与网页端功能对应:/q 退出、/c 清空会话、/compact 压缩);
+- **`graphcode version` 打印版本号 + 代码位置 + Python 解释器**。为什么连后两行一起打:
+  本机常常同时存在「uv tool 装的分发」和「仓库 `.venv` 里的开发版」两个 `graphcode`,
+  实测 PATH 里命中的是 `.venv` 那个、版本还比 PyPI 上的旧(0.2.1 vs 0.3.0),只报一个
+  数字分不清跑的是哪份。版本号不在代码里写死:`graphcode/__init__.py` 用
+  `importlib.metadata.version("graphcode-cli")` 读已安装分发的元数据(源码目录直接跑
+  读不到时回落 `dev`),`release.sh` 的 `uv version` 只改 `pyproject.toml` 一处;
 - `python -m graphcode` 等价于 `graphcode` 命令;`uvicorn graphcode.api.app:app` 直接起 API;
 - 数据在 `~/.graphcode/`(`graphcode.db` + `config.json`),与项目目录无关,换工作区/重装都不丢历史。
 
