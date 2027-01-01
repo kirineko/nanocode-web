@@ -31,14 +31,15 @@ graphcode/
 ├─ cli.py           终端交互(REPL:对话、/c、/compact)
 ├─ common/          通用:runtime.py(按线程隔离的停止信号/审批/思考强度/工作区)、paths.py(工具与审批共用的路径解析)、
 │                   text.py(截断、content 解析、token 估算)、artifacts.py(超大工具输出落盘)、
-│                   instructions.py(AGENTS.md 项目说明书注入)
+│                   instructions.py(AGENTS.md 项目说明书注入)、
+│                   images.py(图片识别与存取)、capture.py(收集本轮产生的图片)
 ├─ storage/         db.py(连接/表结构/checkpoint 清理)、sessions.py(会话表读写)、
 │                   history.py(界面历史流水:只追加、分页、增量)
 ├─ jobs/            job.py(Job 模型/端口探测/杀进程组)、manager.py(JobManager + 单例 JOBS + 会话归属)
 ├─ agent/           graph.py(状态/节点/路由/组图)、llm.py(模型客户端 + 系统提示词 + llm_call)、
 │                   history.py(历史切分与修复)、permissions.py(审批的两条规则:工具名级开关 + 路径级守卫)、
 │                   usage.py(上下文计量)、compact.py(压缩 + 摘要)、
-│                   tools/{files,shell,web,background}.py
+│                   tools/{files,shell,web,background,images}.py
 └─ api/             app.py(装配)、schemas.py、runtime.py(Session 表)、snapshot.py(读快照 + 流水转 turns)、
                     stream.py(NDJSON 响应)、worker.py(跑图 + 事件翻译 + 写流水 + 收尾)、
                     routes_{chat,sessions,config,jobs}.py
@@ -91,6 +92,7 @@ graphcode/storage/ (SQLite)
 | `tool_start` | 工具调用开始(name + args) |
 | `tool_end` | 工具返回(result;脚本另带 `calls`) |
 | `script_call` | 脚本里的一次工具调用开始或结束(挂在脚本卡片下,按序号覆盖) |
+| `images` | 本轮新产生的图片引用(`images`)和超限未展示的张数(`skipped`) |
 | `context` | 上下文占用(tokens / 百分比 / 消息条数),每次模型调用与压缩后推送 |
 | `compacting` | 开始压缩历史(`manual` 表示是主动压缩) |
 | `lsp_status` | 语言服务的慢操作提示(下载 TS 组件);`text` 为空串表示结束 |
@@ -434,8 +436,8 @@ LangGraph 的节点跑在工作线程里、ContextVar 是按值拷贝的,盒子�
 | `session_id` | 会话 id |
 | `seq` | 会话内从 1 开始连续自增的序号,前端按它分页/增量拉取 |
 | `key` | 去重键:用户消息按 id、AI 消息按消息 id(没有 id 才退回内容哈希)、工具结果按 `tool_call_id` |
-| `kind` | `human` / `ai` / `tool` |
-| `payload` | JSON(进库前 zlib 压缩,存成 BLOB):`human` 是 `{text, images}`,`ai` 是 `{text, reasoning, tool_calls}`,`tool` 是 `{tool_call_id, name, result}` |
+| `kind` | `human` / `ai` / `tool` / `notice` / `images` |
+| `payload` | JSON(进库前 zlib 压缩,存成 BLOB):`human` 是 `{text, images}`,`ai` 是 `{text, reasoning, tool_calls}`,`tool` 是 `{tool_call_id, name, result}`,`images` 是 `{id, images, skipped}` |
 
 - 写入在 `api/worker.py`:用户消息一发出就记,AI 消息与工具结果在 `updates` 流里记
   (`llm_call` / `tool_node` / `limit_node` 的产物);`compact_node` 不碰流水;
@@ -548,6 +550,7 @@ worker 还要从它读出 reasoning 写进**界面历史流水**)。为什么放
 | `GET /api/sessions/{id}` | 会话元数据 + **一页**对话历史(`turns` / `history`,支持 `limit` / `before_seq` / `from_seq`) + `context`(占用)/`summary`(摘要)/`compaction`(最近一次压缩)/`pending_approval`(待审批的工具调用)/`approval_required`(人工审批开关)/`reasoning_effort`(思考强度)/`provider`(会话绑定的模型服务;没绑过报全局默认那家) |
 | `GET /api/sessions/{id}/history` | 历史分页(「加载更早的消息」),只查流水不读 checkpoint |
 | `GET /api/sessions/{id}/status?after_seq=N` | 轻量轮询:会话状态 + `seq > N` 的新消息(增量),不重传整个历史 |
+| `GET /api/sessions/{id}/images/{filename}` | 读取本会话收集到的图片,只认登记过的文件名 |
 | `POST /api/approval-mode` | 切换会话的人工审批开关(`{"session_id","enabled"}`),立即生效(本轮也生效) |
 | `POST /api/code-mode` | 切换会话的脚本模式(`{"session_id","enabled"}`),下一轮生效 |
 | `POST /api/reasoning-effort` | 切换会话的思考强度(`{"session_id","effort"}`,取值 `none`/`low`/`high`/`max`),下一轮生效 |
@@ -1162,6 +1165,57 @@ Python,把这些能力当 async 函数调用,只有打印和最后一个表达�
 
 进行中脚本的调用记录只在 checkpoint 里,会话详情和状态接口从 `pending_script` 补到卡片上;
 完成后写进历史流水的 tool 记录(`calls`)。实时事件是 `script_call`(按序号覆盖)。
+
+### 对话里的图片(本轮产生的截图与图表)
+
+命令画出来的图、E2E 截图、agent-browser 的截屏,用户应该直接在对话里看到。这是**纯界面功能**:
+工具返回值、图状态、checkpoint 和模型上下文都不带图片,收集只发生在 worker 层
+(`api/worker.py` + `common/capture.py`)。
+
+**判定标准是「本段运行开始后改过的图」**,而不是某几个固定目录的前后快照。第一版在
+`test-results`、`screenshots` 这类约定目录上做命令前后对比,实测漏掉了:写到 `/tmp`、工作区根、
+`output/` 的图,首次运行才创建的 `test-results`、`.playwright-cli`,子目录里的 `test-results`,
+超时命令和后台任务写出的图,以及超过 2000 个文件的目录。还因为把图片塞进 `bash` 的返回值,
+弄坏了分析回执和 Code Mode 的类型。
+
+一轮对话一个 `ImageCapture`,候选来自三处:
+
+1. **显式指定**:`show_image(path, caption)`,直接工具和脚本函数都有;老图也能展示。
+2. **路径线索**:工具参数和输出里提到的图片路径(带引号、裸路径、`file://`、`cd X` 后的相对路径、
+   紧贴中文的路径),任意目录都认。
+3. **扫描**:工作区、`/tmp`、`$TMPDIR` 和 `~/.agent-browser/tmp/screenshots`,脚本没打印路径也能发现。
+
+时间取 mtime 和 ctime 的较大值,所以 `mv`、`cp -p`、解压出来的旧时间戳文件也算。只有本轮用过
+能跑命令的工具(`IMAGE_CAPTURE_TOOLS`)才扫描,纯问答不会收进别的程序刚写的图。扫描跳过依赖目录、
+隐藏目录(`.playwright-cli` 除外)、临时目录里的 git 仓库和 `~/.graphcode`;广度优先,条目额度用完时
+丢掉的是深层文件。实测本机仓库工作区和 `/tmp`(549 个条目)不到 2ms,`$TMPDIR`(1807 个条目)
+5~30ms,一次边界收集约 5ms。
+
+**什么时候收**:每个工具节点结束后,以及这次运行收尾时(`finally`,覆盖超时、停止、审批挂起和
+异常)。审批或停止后续跑沿用同一个收集器,但起点重置为续跑时刻,暂停期间别处改的图不算进来;
+新消息(包括排队消息)换新收集器。
+
+**怎么存**:按内容寻址复制到 `artifacts/<session>/images/<sha256 前 32 位>.<后缀>`,同一内容一轮只
+展示一次(视觉回归测试常把同一张图同时写进 `test-results` 和 `playwright-report`)。自动收集会
+检查文件结尾是否完整,写到一半的图等下一次边界;单张超过 10MB 或单次超过 20 张(保留最新的)
+只计数,界面提示「还有 N 张图片未显示」。`GET /api/sessions/{id}/images/{filename}` 只认
+`tool_artifacts` 里登记给该会话的文件名。删除会话时整个产物目录一起删掉。
+
+**界面**:图片是独立的 `images` 事件和流水记录(`kind="images"`),不挂在某张工具卡上:后台任务、
+超时命令的图没有可靠的归属卡片。详细模式按出现顺序显示;精简模式收集到折叠块外、最终答案下方,
+看结果不用先展开过程。缩略图和用户附图共用 `ImageLightbox.tsx` 的灯箱;灯箱状态放在消息区一层,
+运行结束同步历史导致回合重挂载时不会被关掉。
+
+已知限制:后台任务在两轮之间写出的图不会自动出现(让模型 `show_image`);并行会话共用工作区和
+`/tmp`,可能收到彼此的图;忽略目录里的图只有路径被提到时才收;SVG 和 PDF 不支持(SVG 要先处理
+脚本注入)。CLI 不显示图片,`show_image` 返回文件路径。
+
+思考、脚本、输出三种 `<details>` 的标题行共用 `.disclosure-summary`:12px 字号、20px 行高、
+32px 最小高度、12px 水平留白与 6px 箭头间距。箭头用同一 CSS 三角形,不再让思考块使用
+「▸ 」文本而工具卡依赖浏览器原生 marker(字号与基线会随浏览器变);展开时统一旋转 90°。
+思考块也去掉额外的 3px 左侧竖线,跟工具卡一样使用 1px 边框和 8px 圆角。这样三类次级信息
+看起来属于同一层,而不是思考块比脚本/输出大一圈。隔离页面实测三行的上述计算值完全一致,
+390px 下无横向溢出,展开/收起与箭头旋转正常。
 
 ### 工具输出落盘与「旧结果替身」
 
