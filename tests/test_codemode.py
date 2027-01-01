@@ -12,7 +12,7 @@ from langgraph.types import Command
 from graphcode.agent import codemode
 from graphcode.agent.codemode import new_script
 from graphcode.agent.tools import codemode as host
-from graphcode.common.runtime import ApprovalSwitch, set_approval_switch
+from graphcode.common.runtime import ApprovalSwitch, set_approval_switch, set_code_mode
 from graphcode.settings import CODE_MODE_CODE_CHARS, CODE_MODE_MAX_CALLS
 
 
@@ -57,6 +57,7 @@ def code_receipt(result: dict) -> ToolMessage:
 
 
 def run_script(make_graph, use_model, code: str, final_text: str = "完成"):
+    set_code_mode(True)
     use_model(script_chunks(code), text_chunks(final_text))
     graph, conf = make_graph()
     result = graph.invoke({"messages": [HumanMessage(content="跑脚本")]}, conf)
@@ -180,6 +181,7 @@ def test_read_only_script_runs_without_approval_even_when_switch_on(
 
 def test_write_inside_script_asks_approval_and_resumes(make_graph, use_model, isolated):
     set_approval_switch(ApprovalSwitch(True))
+    set_code_mode(True)
     use_model(
         script_chunks('print(await write("made.txt", "hello"))'),
         text_chunks("写完了"),
@@ -200,6 +202,7 @@ def test_write_inside_script_asks_approval_and_resumes(make_graph, use_model, is
 
 def test_write_inside_script_rejected_stops_script(make_graph, use_model, isolated):
     set_approval_switch(ApprovalSwitch(True))
+    set_code_mode(True)
     use_model(
         script_chunks('await write("nope.txt", "x")\nprint("should not print")'),
         text_chunks("那算了"),
@@ -241,6 +244,7 @@ def test_script_call_budget_limit(make_graph, use_model, monkeypatch):
 
 def test_exec_run_effect_path_in_graph_does_not_loop(make_graph, use_model, isolated):
     """脚本里的写入会占一个独立图步骤并落盘,恢复后不重复执行。"""
+    set_code_mode(True)
     use_model(
         script_chunks('await write("x.txt", "1")\nprint(await read("x.txt"))'),
         text_chunks("done"),
@@ -264,3 +268,57 @@ def test_interrupted_receipt_lists_already_executed_effects(isolated):
     assert msg.tool_call_id == "c1"
     assert "interrupted" in str(msg.content)
     assert "write x.txt" in str(msg.content)
+
+
+def test_switch_mode_between_turns(monkeypatch, isolated):
+    """同一会话保留历史时,模型可能照抄上轮的调用,即使绑定的工具已经换了。"""
+    from conftest import FakeChatModel, tool_chunks
+    from fastapi.testclient import TestClient
+
+    from graphcode.agent import llm
+    from graphcode.api.app import app
+
+    ws = isolated["workspace"]
+    bindings = []
+
+    class Model(FakeChatModel):
+        def bind_tools(self, tools):
+            bindings.append({tool.name for tool in tools})
+            return self
+
+    model = Model([
+        tool_chunks("write", {"path": "first", "content": "ok"}, "first"),
+        text_chunks("完成"),
+        tool_chunks("write", {"path": "stale", "content": "bad"}, "stale"),
+        script_chunks('await write("second", "ok")', "second"),
+        text_chunks("完成"),
+        script_chunks('await write("stale_script", "bad")', "stale_script"),
+        tool_chunks("write", {"path": "third", "content": "ok"}, "third"),
+        text_chunks("完成"),
+    ])
+    monkeypatch.setattr(llm, "chat_model", lambda: model)
+    client = TestClient(app)
+
+    def chat(**kwargs):
+        response = client.post("/api/chat", json={
+            "message": "写文件", "workspace": str(ws), "auto_title": False,
+            "approval_required": False, **kwargs,
+        })
+        events = [json.loads(line) for line in response.iter_lines()]
+        assert not [e for e in events if e["type"] == "error"]
+        return events[0]["session_id"]
+
+    sid = chat(code_mode=False)
+    assert (ws / "first").exists()
+    assert "write" in bindings[0] and "code_mode" not in bindings[0]
+    client.post("/api/code-mode", json={"session_id": sid, "enabled": True}).raise_for_status()
+    chat(session_id=sid)
+    assert "code_mode" in bindings[2] and "write" not in bindings[2]
+    assert "code_mode" in model.prompts[2][0].content
+    assert not (ws / "stale").exists()
+    assert (ws / "second").exists()
+    client.post("/api/code-mode", json={"session_id": sid, "enabled": False}).raise_for_status()
+    chat(session_id=sid)
+    assert "write" in bindings[5] and "code_mode" not in bindings[5]
+    assert not (ws / "stale_script").exists()
+    assert (ws / "third").exists()

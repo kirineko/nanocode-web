@@ -26,7 +26,7 @@ from graphcode.agent.history import pending_tool_call
 from graphcode.agent.llm import llm_call
 from graphcode.agent.lsp import LANGUAGES
 from graphcode.agent.permissions import approval_request
-from graphcode.agent.tools import tools, tools_by_name
+from graphcode.agent.tools import CODE_MODE_REPLACES, tools, tools_by_name
 from graphcode.agent.tools.diagnostics import check_paths, lsp_enabled
 from graphcode.agent.tools.shell import finish_analysis
 from graphcode.common.paths import target_path
@@ -58,6 +58,8 @@ class MessagesState(TypedDict):
     user_input: list[AnyMessage] | None
     # 本次连续任务实际绑定的可选工具组;恢复/压缩沿用,避免 schema 与主请求不一致。
     tool_groups: list[str] | None
+    # 审批恢复时会话开关可能已变,待执行调用仍按生成它时的模式校验。
+    tool_code_mode: bool
     # 当前用户请求的轻量清单:状态快照随 checkpoint 恢复,不进只追加消息流水。
     task_list: dict | None
     # 命令和脚本之间的持久化边界,只存原文引用、退出信息及脚本。
@@ -109,6 +111,26 @@ def tool_node(state: dict, config: RunnableConfig | None = None):
         return {"messages": []}
 
     name = tool_call["name"]
+
+    # 模型会模仿历史里已撤下的工具。审批前拦住,旧 checkpoint 没有模式时保留原审批流程。
+    scripted = state.get("tool_code_mode")
+    if (scripted is True and name in CODE_MODE_REPLACES) or (
+        scripted is False and name == "code_mode"
+    ):
+        hint = (
+            f"Call {name} inside code_mode using await."
+            if scripted else "Use direct tools instead."
+        )
+        return {
+            "messages": [
+                ToolMessage(
+                    content=f"error: {name} is unavailable in this mode. {hint}",
+                    tool_call_id=tool_call["id"],
+                    name=name,
+                    status="error",
+                )
+            ]
+        }
 
     # 人工审批闸门:两条规则(工具名级开关 + 路径级守卫)在 approval_request 里**一次**判定完。
     # 这个 interrupt 调用位置固定,只有 gate 的判定决定要不要弹窗;判定是纯函数

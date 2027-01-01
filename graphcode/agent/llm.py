@@ -475,6 +475,7 @@ def llm_call(state: dict, config: RunnableConfig | None = None):
         "llm_calls": llm_calls,
         "user_input": None,
         "tool_groups": list(selected_groups),
+        "tool_code_mode": code_mode_enabled(),
     }
 
 

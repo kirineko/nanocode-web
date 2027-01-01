@@ -11,7 +11,7 @@ from conftest import text_chunks, tool_chunks
 from langchain.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.types import Command
 
-from graphcode.common.runtime import ApprovalSwitch, set_approval_switch, set_stop_event
+from graphcode.common.runtime import ApprovalSwitch, set_approval_switch, set_code_mode, set_stop_event
 from graphcode.settings import (
     CANCELLED_TOOL_RESULT,
     EMPTY_REPLY_PLACEHOLDER,
@@ -125,6 +125,8 @@ def test_approval_interrupt_then_approve_executes(make_graph, use_model, isolate
     # 中断时工具还没执行
     assert not (isolated["workspace"] / "with-approval.txt").exists()
 
+    # 等待审批时打开脚本模式,不能让原先的直接调用丢掉审批决定。
+    set_code_mode(True)
     resumed = graph.invoke(Command(resume="approve"), conf)
     assert (isolated["workspace"] / "with-approval.txt").read_text(encoding="utf-8") == "ok"
     assert resumed["messages"][-1].content == "写好了"
