@@ -40,9 +40,10 @@ graphcode/
 │                   history.py(历史切分与修复)、permissions.py(审批的两条规则:工具名级开关 + 路径级守卫)、
 │                   usage.py(上下文计量)、compact.py(压缩 + 摘要)、
 │                   tools/{files,shell,web,background,images}.py
+├─ viewer/          代码查看器后端:files.py(目录树/读写与越界判定)、pyls.py(常驻 ty 语言服务器)
 └─ api/             app.py(装配)、schemas.py、runtime.py(Session 表)、snapshot.py(读快照 + 流水转 turns)、
                     stream.py(NDJSON 响应)、worker.py(跑图 + 事件翻译 + 写流水 + 收尾)、
-                    routes_{chat,sessions,config,jobs}.py
+                    routes_{chat,sessions,config,jobs,code}.py
 
 frontend/src/
 ├─ App.tsx          页面装配(只连线)
@@ -50,10 +51,12 @@ frontend/src/
 ├─ constants.ts / types.ts
 ├─ index.css + styles/  样式按区域分文件;index.css 只有 @import,顺序就是层叠顺序(responsive.css 必须最后)
 ├─ hooks/           useChatStore(状态容器)、useChatRun(发消息 + 事件流)、useRunControl(审批/继续/停止/压缩)、
-│                   useSessions(会话切换/工作区/开关)、useAttachments(图片)、useAppShell(启动加载 + 滚动 + 轮询)、useSidebar(开合与抽屉)
+│                   useSessions(会话切换/工作区/开关)、useAttachments(图片)、useAppShell(启动加载 + 滚动 + 轮询)、useSidebar(开合与抽屉)、
+│                   useCodePanel(查看器开合与最大化)
 ├─ components/      Sidebar、HeaderBar(含 Logo/审批开关/界面模式)、ChatArea(含 Markdown/思考块/工具卡/
 │                   精简模式的过程折叠块)、Composer、ConfigToggle + ConfigModal(配置弹窗)、
-│                   WorkspacePicker、ApprovalModal、ContextBar、JobsDrawer、Modal、icons
+│                   WorkspacePicker、ApprovalModal、ContextBar、JobsDrawer、Modal、icons、
+│                   CodeDock(右侧停靠区)、code/(懒加载的代码查看器:CodePanel、FileTree、QuickOpen、monaco.ts、theme.ts)
 └─ utils/           turns.ts(工具卡片状态变换)、exchanges.ts(精简模式分组)、workspace.ts(工作区归拢/时间格式)
 
 `graphcode` 命令(`graphcode/launch.py`)默认起 Web 服务。
@@ -647,7 +650,7 @@ worker 还要从它读出 reasoning 写进**界面历史流水**)。为什么放
 
 `agent/lsp.py` 每组启动一个短生命周期 stdio 进程。ty 1.5.0 和原生 TypeScript 7.1.2 都支持主动拉取，省去旧 TS 服务端无版本推送的等待和乱序处理。实测原生 TS 要求响应配置监听注册，并且拒绝带 `params: null` 的 shutdown。最后重新核对磁盘内容，外部修改过的结果作废。服务器的 stderr 落到临时文件，异常退出时带上退出码和末尾 160 字符；以前只有一句看不出原因的 `IncompleteReadError`。
 
-`ty` 只在项目根找 `.venv`，子进程环境又是白名单。单仓多包(子包有自己的 `pyproject.toml`、依赖装在根 `.venv`)和工作区外已激活的环境都实测误报 `import-not-found`，而提示词让模型修自己引入的错误，误报会让它改正确的代码。现在从项目根向上找 `.venv` 直到工作区根，找不到才透传 `VIRTUAL_ENV` / `CONDA_PREFIX`。指向 graphcode 自身环境的值要丢掉：`uv run` 启动时 `VIRTUAL_ENV` 就是它，传下去会漏报缺失依赖。
+`ty` 只在项目根找 `.venv`，子进程环境又是白名单。单仓多包(子包有自己的 `pyproject.toml`、依赖装在根 `.venv`)和工作区外已激活的环境都实测误报 `import-not-found`，而提示词让模型修自己引入的错误，误报会让它改正确的代码。现在用哪个环境由「Python 环境选择」决定，以 `environment.python` 交给 ty。
 
 工作区外的写入(最常见是 `/tmp` 临时脚本)不进自动检查，回执里不再追加「未检查: 超出工作区」。
 
@@ -662,6 +665,82 @@ worker 还要从它读出 reasoning 写进**界面历史流水**)。为什么放
 网络不通时以前每批 TS 改动都卡满 60 秒(实测 60.07 / 60.08 秒)。现在连接超时 10 秒，失败后 300 秒内直接报「未确认」(实测第二批 0.02 秒)；只记在进程内，修好网络后重启即可重试。用户按停止不算失败。下载期间推 `lsp_status` 事件，界面用横幅提示。
 
 `settings.py` 里整批共用 12 秒预算，最多 12 份 512 KiB 文件，限制多个子项目冷启动和大文件占用。每文件优先展示前 8 条错误或警告。实测用假模型驱动真实图，一批写入 Python、TS 和 TSX 各一处赋值错误，第二轮逐项审批修复，复检中暂停再继续，三个文件均清零且修改时间未变。
+
+## Python 环境选择(`graphcode/envs/`)
+
+只选择已有环境，不创建也不安装。查看器、`lsp_check`、bash 和后台任务都从同一处取，免得编辑器说缺包、命令却能 import(或者反过来)。
+
+默认顺序：项目 ty 配置的 `environment.python` → 从项目根向上到工作区根最近的 `.venv` / `.conda` → `environment.yml` 的 `name:` 对应的 conda 环境 → 启动终端里激活的环境 → PATH 上的 Python。状态栏手动选择按工作区存在 `~/.graphcode/environments.json`，优先于以上全部。
+
+- 项目配置排第一：编辑器传给 ty 的解释器会盖掉 `ty.toml`(实测)，不单独处理就等于无视项目配置。
+- 必须显式给 ty 一个解释器。实测只有传入路径不存在时它才回落到自己的安装环境，也就是 graphcode 的依赖，缺包会漏报。
+- 全局解释器要问它的 `sys.prefix`。ty 只按路径推 `site-packages`，`~/.local/bin/python` 这种软链接和 macOS 的 `/usr/bin/python3` 占位程序都让它直接退出(实测)。项目 ty 配置指定的程序来自仓库内容，打开查看器时不执行。
+- `uv run graphcode` 会带进应用自己的 `VIRTUAL_ENV` 和 PATH，子进程里一律摘掉。前三种自动来源和手动选择会在命令里激活(venv 和 conda 分别照 activate 的效果改变量，conda 的 `activate.d` 脚本不执行)；已激活和 PATH 两种本来就是进程环境，不改。
+- 装包要让查看器重新解析：所选环境 `site-packages` 的 mtime 进了常驻服务器的指纹，变了就重启。以前只看项目根 `.venv`，装到 conda 环境里的包要重启服务才认得。
+
+环境发现用微软的 [pet](https://github.com/microsoft/python-environment-tools)(VSCode Python 扩展同款，MIT)，能认 venv、uv、conda、pyenv、poetry、系统解释器等。它不在 PyPI，GitHub Release 也没有二进制，所以首次使用时从 Open VSX 下载 `ms-python.python` 扩展包，只取出 pet 和 LICENSE，缓存到 `~/.graphcode/pet/`。版本和六个平台的包、程序 SHA-256 写死在 `pet.py`。下载失败后 300 秒内不重试，仍能认出项目里的 `.venv` / `.conda` 和已激活的环境。实测本机首次发现(含下载) 24 秒，之后 0.07 秒；`pet find` 本身 100~130ms，单次解析约 0.05ms。pet 只看给它的目录本身，子项目的 `.venv` 要单独列给它。
+
+## 代码查看器(网页端)
+
+顶栏「代码」打开右侧停靠区，默认占视口一半。它用来读 Agent 改过的代码，也能顺手改。语义功能只做 Python。
+
+### 编辑器、配色与字体
+
+- 内核用 Monaco(VSCode 的编辑器)，整个 `components/code/` 懒加载：单独一个分包，未压缩约 4.4 MB(gzip 约 1.15 MB)，首页主包几乎没变。分包下载失败(比如服务重新构建过)只坏这一栏，`CodeDock` 的错误边界兜住，不会整页白屏。
+- 语法高亮用 Shiki 的 TextMate 语法和 `github-light-default` 主题，跟界面同一套色板。正则引擎选 JavaScript 版，省掉 600 KB 的 oniguruma wasm。
+- 上面再叠一层 ty 的语义着色，区分参数、类、装饰器、只读变量。字符串、数字、关键字仍交给语法高亮，它认得 f-string 插值和转义，语义 token 会把整串盖成一个颜色。本地图例加 `py_` 前缀：语法高亮按颜色反查出 `variable` 这类作用域名，同名规则会互相覆盖。
+- 字体随包自带 0xProto 和 JetBrains Mono(都是 OFL 许可)。工具栏「字体」可改字体、字号、粗细,记在 localStorage;默认 0xProto 16 号加粗,对齐使用者在 VSCode 里的设置。行高按字号 1.5 倍(VSCode 在 macOS 上的默认)。打包而不是只写本机字体名：Safari 不让网页读用户自己装的字体。0xProto 没有粗斜体,由浏览器合成。Monaco 按实测字宽定位光标，字体晚到会让光标和选区错位，所以初始化和每次换字体都先 `document.fonts.load` 再 `remeasureFonts`。
+- 中文语言包必须在所有 Monaco 模块之前 import，否则菜单还是英文。
+
+### 常驻语言服务器(`viewer/pyls.py`)
+
+写后诊断每批起一个短命 ty 就够。查看器要在悬停时毫秒级响应，所以每个工作区常驻一个，最多 `CODE_TY_SERVERS=2` 个，按最久没用淘汰，每个最多打开 `CODE_TY_DOCS=32` 个文档。环境变量与写后诊断共用白名单(`lsp.server_env`)，API Key 不传给子进程。实测 initialize 约 20 ms，跳转和悬停 <10 ms，首次语义着色约 120 ms。
+
+常驻的代价是过期：ty 不自己监听磁盘，实测改了被引用文件后跳转仍给旧行号。现在每次查询前扫一遍 `.py` 和配置文件的 mtime(两次扫描至少隔 `CODE_SYNC_INTERVAL=1s`，连续悬停不重复扫)，发 `didChangeWatchedFiles`，并关掉变过的已打开文档，让服务器重新读盘。装卸依赖会改 `site-packages` 的 mtime，直接重启服务器。服务器退出或超时后换一个重试一次。
+
+### 补全、签名提示与诊断
+
+实测 ty 1.5.0：补全触发字符是 `.`、`"`、`'`，没有 `completionItem/resolve`(文档直接内联)，结果标 `isIncomplete`，自动导入项用 `additionalTextEdits` 插 import 行。一般 1–24 ms，首次自动导入约 170 ms、178 项 80 KB，大头是文档，所以裁到 `CODE_COMPLETION_MAX=300` 项、单项文档 `CODE_COMPLETION_DOC_CHARS=2000` 字符。裁过候选就标不完整，继续敲字时重新查。
+
+候选旁的说明面板默认展开。Monaco 默认收起，`nn.` 下几乎全是类，只剩一列名字；独立版没有对应选项，只能写它读的存储键 `expandSuggestionDocs`。
+
+Monaco 默认列表 430px、面板 330px，签名和文档里的示例代码被截断。现在列表 370px，面板 600px；右侧放不下 600 就缩到剩余宽度，连列表的宽度都放不下才交给 Monaco 翻到左侧。两个宽度都没有公开选项，`sizeSuggestWidget` 包装了补全部件的内部方法，升级 Monaco 后要看一眼；内部结构对不上时保持默认宽度。面板高度按内容量，所以要先按新宽度排版再量，否则底部留白。
+
+ty 对类只给 `<class 'Linear'>`。选中某一项时(Monaco 的 `resolveCompletionItem`)，前端假装已经写下 `名字(`，再问一次签名提示和跳转定义，补上构造参数和定义文件，0–5 ms。自动导入项要连 import 一起补进这份临时内容，而且它们不带文档(签名提示对类也不给)，另从悬停取。问完调 `/api/code/release` 让服务器丢掉临时内容，免得别的文件查引用时看到它。重载函数的每条签名只有参数表，函数名由前端补。库的文档是 reStructuredText，`:class:` 这类行内标记在前端去掉。
+
+诊断用拉取模式，约 1 ms。initialize 里声明 `diagnostic` 能力后 ty 才不主动推送。停止输入 400 ms 后查一次，只查能编辑的 Python 文件(依赖库的告警看了也没法处理)，返回时内容又变了就丢掉。
+
+ty 停止读 stdin 时，大文件的 didOpen 或 didChange 能填满管道，线程卡在写入或刷新缓冲区，根本走不到等待响应的超时检查。每次写入由独立定时器看守，超过 `CODE_TY_TIMEOUT` 就直接终止子进程，让持锁的写线程退出并触发重启。
+
+### 编辑与保存
+
+补全要打字才用得上，所以工作区里的文本文件可以改，`⌘/Ctrl+S` 保存。依赖库、工作区外、非 UTF-8 的文件只读(按 UTF-8 存回去会损坏)。
+
+- 保存带上编辑所基于的版本号(内容 SHA-256 前 16 位)。查看器和同进程 Agent 的 write、edit、delete 共用一把锁，edit 从读取到写回都持锁。外部进程不受这把锁约束，所以写完同目录临时文件后再核对一次磁盘内容，才做 `os.replace`，保留 BOM、换行符和权限位。磁盘版本对不上(多半是 Agent 改的)就不写，界面给「载入磁盘版本」和「用我的覆盖」两个选择；文件已删除时给「写回磁盘」。
+- 有未保存修改时，语义查询把编辑器内容一起发过去。关掉标签页、载入磁盘版本、离开页面时调 `/api/code/release`，否则常驻服务器会一直按那份没保存的内容回答。
+- 刷新只替换首尾之间有差异的那一段(`pushEditOperations`)，光标、滚动和撤销栈都保留；有未保存修改时只记冲突，绝不覆盖。
+- 刷新按文档编号，新刷新、保存或载入磁盘版本都会让旧响应失效。内容、版本和可编辑性来自同一次读盘，载入后同步编辑器的只读选项。只有文件确实不存在时才返回 `missing`，否则保留缓冲区并提示读取错误。
+- 关闭标签或退出工作区后回收闲置的干净模型。Monaco 的预览按 URI 找模型，定义和引用各保留最近一批目标(各最多 200 个位置)，已挂到编辑器的模型等脱离后再回收。
+- Agent 运行中每 3 秒刷新当前文件，运行结束和窗口重新聚焦时刷新全部。
+- 未保存的内容只在内存里：关面板不丢，刷新页面会丢，`beforeunload` 拦一下。打开的标签页也不跨刷新保存。
+
+### 接口与访问范围
+
+| 接口 | 说明 |
+|---|---|
+| `GET /api/code/tree` / `files` | 列一层目录 / 快速打开用的全量清单(广度优先，最多 `CODE_LIST_MAX=20000`) |
+| `GET /api/code/file` | 读文件；带 `known` 版本号且没变时不回传内容。超过 `CODE_FILE_BYTES=2MB` 或二进制拒绝 |
+| `POST /api/code/file` | 保存，返回新版本号或 `conflict` |
+| `POST /api/code/release` | 丢掉语言服务器里某个文件的编辑器内容 |
+| `POST /api/code/python/{feature}` | 语义着色、大纲、定义、引用、悬停、高亮、补全、签名提示、诊断 |
+
+文件树和快速打开都跳过目录符号链接，避免展开指向祖先的链接时无限递归。路径先 `resolve()` 再判归属。工作区外只放行语言服务器跳转到过的文件(标准库、typeshed)，否则读接口等于任意文件读取。工作区由客户端指定，但能过 `SecurityMiddleware` 的人本来就能在对话里跑 `bash`，这里没有另设限制。语义功能受 `GRAPHCODE_LSP_ROOTS` 限制，和写后诊断一致。补全每敲一个字请求一次，成功的语义查询只记 DEBUG。
+
+### 布局上踩过的坑
+
+- `register.all` 只带按视口请求的语义着色，整篇版本的 provider 从不被调用，要另外 import `semanticTokens/browser/documentSemanticTokens`。
+- 应用自己的 `.main` 类和 Monaco 补全行的 `.main` 撞名：`flex-direction: column` 让补全项的名字看不见，最大化时的 `.app.code-max .main` 还会把它整个藏掉。现在应用样式一律限定成 `.app > .main`、`.main > .header`、`svg.icon`。
+- 打开查看器后对话栏变窄：视口 ≤1600px 隐藏顶栏占用条的进度槽，≤1450px 只留 logo；≤900px 查看器盖住整页。面板窄于 560px 时文件树浮在代码上。
 
 ## 项目说明书(AGENTS.md)
 
