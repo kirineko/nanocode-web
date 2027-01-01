@@ -31,7 +31,7 @@
 
 @media (max-width: 480px) {
   .app-shell,
-  .main,
+  .app > .main,
   .composer,
   .composer-shell {
     min-width: 0;

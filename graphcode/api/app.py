@@ -21,6 +21,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from graphcode.api import (
     routes_aux,
     routes_chat,
+    routes_code,
     routes_config,
     routes_jobs,
     routes_sessions,
@@ -29,6 +30,7 @@ from graphcode.api import (
 from graphcode.api.security import SecurityMiddleware
 from graphcode.common.logging_setup import setup_logging
 from graphcode.settings import VITE_ORIGINS
+from graphcode.viewer import pyls
 
 logger = logging.getLogger(__name__)
 
@@ -87,6 +89,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     path = setup_logging()
     logger.info("服务就绪(日志 %s)", path or "仅终端")
     yield
+    pyls.shutdown_all()
     logger.info("服务退出")
 
 
@@ -118,8 +121,8 @@ class AccessLogMiddleware:
                 message["type"] == "http.response.body" and not message.get("more_body", False)
             ):
                 complete = True
-                # 状态和历史每 1.5 秒轮询一次,成功读取只在调试时记录。
-                quiet = method in ("GET", "HEAD") and status < 400
+                # 状态和历史每 1.5 秒轮询一次,补全每敲一个字查一次,成功时只在调试级记录。
+                quiet = status < 400 and (method in ("GET", "HEAD") or path.startswith("/api/code/python/"))
                 logger.log(
                     logging.DEBUG if quiet else logging.INFO,
                     "%s %s → %d %.0fms", method, path, status, (time.perf_counter() - started) * 1000,
@@ -156,6 +159,7 @@ for module in (
     routes_jobs,
     routes_aux,
     routes_skills,
+    routes_code,
 ):
     app.include_router(module.router)
 

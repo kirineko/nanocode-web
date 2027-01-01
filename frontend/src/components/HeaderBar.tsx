@@ -5,7 +5,7 @@
 import { ContextBar } from "./ContextBar";
 import { PROCESS_LABEL_DONE } from "../constants";
 import type { ContextUsage, SessionUsage } from "../types";
-import { ServerIcon } from "./icons";
+import { CodeIcon, ServerIcon } from "./icons";
 
 type Props = {
   sidebarOpen: boolean;
@@ -19,6 +19,8 @@ type Props = {
   onOpenConfig: () => void;
   jobCounts: { total: number; running: number };
   onToggleJobs: () => void;
+  codeOpen: boolean;
+  onToggleCode: () => void;
   sessionId: string;
   context: ContextUsage | null;
   /** 本会话累计用量(缓存命中率):整个会话的聚合,不是最近一次请求 */
@@ -79,6 +81,15 @@ export function HeaderBar(props: Props) {
                 : jobCounts.total}
             </span>
           )}
+        </button>
+        <button
+          className={`code-btn ${props.codeOpen ? "on" : ""}`}
+          onClick={props.onToggleCode}
+          aria-pressed={props.codeOpen}
+          title="代码查看器:浏览工作区文件,Python 支持跳转与引用"
+        >
+          <CodeIcon size={13} />
+          代码
         </button>
         <UiModeToggle compact={props.compactMode} onToggle={props.onToggleCompactMode} />
       </div>

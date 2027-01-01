@@ -24,7 +24,7 @@ from typing import Literal
 from langchain.tools import tool
 from wcmatch import glob as wcglob
 
-from graphcode.common.paths import display_path, target_path
+from graphcode.common.paths import display_path, file_write_lock, target_path
 from graphcode.common.runtime import is_cancelled, workspace
 from graphcode.common.text import rel_path, should_ignore, truncate_output
 from graphcode.settings import (
@@ -354,17 +354,18 @@ def write(path: str, content: str) -> str | dict[str, str]:
         path: File path, relative to cwd or absolute
         content: Full file content to write
     """
-    if is_cancelled():
-        return CANCELLED_TOOL_RESULT
-    try:
-        file = target_path(path)
-        file.parent.mkdir(parents=True, exist_ok=True)
+    with file_write_lock:
         if is_cancelled():
             return CANCELLED_TOOL_RESULT
-        file.write_text(content, encoding="utf-8")
-        return {"content": f"wrote {len(content)} chars to {path}", "changed": path}
-    except Exception as err:
-        return f"error: {err}"
+        try:
+            file = target_path(path)
+            file.parent.mkdir(parents=True, exist_ok=True)
+            if is_cancelled():
+                return CANCELLED_TOOL_RESULT
+            file.write_text(content, encoding="utf-8")
+            return {"content": f"wrote {len(content)} chars to {path}", "changed": path}
+        except Exception as err:
+            return f"error: {err}"
 
 
 @tool
@@ -384,33 +385,34 @@ def edit(path: str, old_text: str, new_text: str, replace_all: bool = False) -> 
         new_text: Replacement text
         replace_all: If True, replace every occurrence
     """
-    if is_cancelled():
-        return CANCELLED_TOOL_RESULT
-    try:
-        file = target_path(path)
-        content = file.read_text(encoding="utf-8")
-    except FileNotFoundError:
-        return f"error: file not found: {path}"
-    except IsADirectoryError:
-        return f"error: {path} is a directory"
+    with file_write_lock:
+        if is_cancelled():
+            return CANCELLED_TOOL_RESULT
+        try:
+            file = target_path(path)
+            content = file.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return f"error: file not found: {path}"
+        except IsADirectoryError:
+            return f"error: {path} is a directory"
 
-    count = content.count(old_text)
-    if count == 0:
-        return f"error: old_text not found in {path}"
-    if count > 1 and not replace_all:
-        return f"error: old_text matches {count} times in {path}; make it unique or set replace_all=True"
+        count = content.count(old_text)
+        if count == 0:
+            return f"error: old_text not found in {path}"
+        if count > 1 and not replace_all:
+            return f"error: old_text matches {count} times in {path}; make it unique or set replace_all=True"
 
-    if is_cancelled():
-        return CANCELLED_TOOL_RESULT
-    updated = (
-        content.replace(old_text, new_text)
-        if replace_all
-        else content.replace(old_text, new_text, 1)
-    )
-    file.write_text(updated, encoding="utf-8")
-    replaced = count if replace_all else 1
-    plural = "s" if replaced > 1 else ""
-    return {"content": f"edited {path} ({replaced} replacement{plural})", "changed": path}
+        if is_cancelled():
+            return CANCELLED_TOOL_RESULT
+        updated = (
+            content.replace(old_text, new_text)
+            if replace_all
+            else content.replace(old_text, new_text, 1)
+        )
+        file.write_text(updated, encoding="utf-8")
+        replaced = count if replace_all else 1
+        plural = "s" if replaced > 1 else ""
+        return {"content": f"edited {path} ({replaced} replacement{plural})", "changed": path}
 
 
 @tool
@@ -425,17 +427,18 @@ def delete(path: str) -> str:
     Args:
         path: File or directory path, relative to cwd or absolute
     """
-    if is_cancelled():
-        return CANCELLED_TOOL_RESULT
-    target = target_path(path)
-    if not target.exists():
-        return f"error: not found: {path}"
-    try:
-        if target.is_dir():
-            count = sum(1 for item in target.rglob("*") if item.is_file())
-            shutil.rmtree(target)
-            return f"deleted directory {path} ({count} files)"
-        target.unlink()
-        return f"deleted file {path}"
-    except Exception as err:
-        return f"error: {err}"
+    with file_write_lock:
+        if is_cancelled():
+            return CANCELLED_TOOL_RESULT
+        target = target_path(path)
+        if not target.exists():
+            return f"error: not found: {path}"
+        try:
+            if target.is_dir():
+                count = sum(1 for item in target.rglob("*") if item.is_file())
+                shutil.rmtree(target)
+                return f"deleted directory {path} ({count} files)"
+            target.unlink()
+            return f"deleted file {path}"
+        except Exception as err:
+            return f"error: {err}"

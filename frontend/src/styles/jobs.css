@@ -13,6 +13,30 @@
   white-space: nowrap;
 }
 
+.code-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--muted);
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 3px 10px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.code-btn:hover {
+  color: var(--text);
+  border-color: var(--accent);
+}
+
+.code-btn.on {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
 .jobs-btn:hover {
   color: var(--text);
   border-color: var(--accent);

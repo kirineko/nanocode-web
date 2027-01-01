@@ -1,0 +1,935 @@
+/* 代码查看器:右侧停靠区 */
+.code-dock {
+  position: relative;
+  display: flex;
+  flex: 0 0 var(--code-width, 50vw);
+  min-width: 360px;
+  /* 给侧栏(260)和对话区(360)留地方 */
+  max-width: calc(100% - 620px);
+  border-left: 1px solid var(--border);
+  background: var(--bg);
+}
+
+.app.sidebar-closed .code-dock {
+  max-width: calc(100% - 360px);
+}
+
+.app.code-max > .main {
+  display: none;
+}
+
+.app.code-max .code-dock {
+  flex: 1 1 auto;
+  max-width: none;
+}
+
+.app.code-max .code-resizer {
+  display: none;
+}
+
+.code-resizer {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -3px;
+  width: 6px;
+  z-index: 5;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.code-resizer:hover,
+.code-resizer:active,
+.code-resizer:focus-visible {
+  background: color-mix(in srgb, var(--accent) 45%, transparent);
+  outline: none;
+}
+
+.code-loading {
+  margin: auto;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.code-panel {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  container-type: inline-size;
+  font-size: 12px;
+}
+
+.code-panel button {
+  font: inherit;
+  color: inherit;
+}
+
+/* ---------------- 标签栏 */
+.code-tabbar {
+  display: flex;
+  align-items: stretch;
+  height: 36px;
+  flex-shrink: 0;
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+}
+
+.code-tabbar > .code-icon-btn {
+  align-self: center;
+  margin: 0 4px 0 6px;
+}
+
+.code-tabs {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.code-tab {
+  display: flex;
+  align-items: center;
+  flex: 0 0 auto;
+  border-right: 1px solid var(--border);
+  color: var(--muted);
+  padding-right: 4px;
+}
+
+.code-tabs .code-tab:first-child {
+  border-left: 1px solid var(--border);
+}
+
+/* 当前标签:白底接上下面的内容,顶部一道强调色(和 VSCode 一样) */
+.code-tab.active {
+  background: var(--bg);
+  color: var(--text);
+  box-shadow: inset 0 2px 0 var(--accent);
+  margin-bottom: -1px;
+  border-bottom: 1px solid var(--bg);
+}
+
+.code-tab-open {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 100%;
+  padding: 0 4px 0 10px;
+  background: none;
+  border: none;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.code-tab-dir {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.code-tab-close {
+  width: 18px;
+  height: 18px;
+  line-height: 16px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: none;
+  cursor: pointer;
+  visibility: hidden;
+}
+
+.code-tab.active .code-tab-close,
+.code-tab:hover .code-tab-close,
+.code-tab-close:focus-visible {
+  visibility: visible;
+}
+
+.code-tab-close:hover {
+  background: rgba(129, 139, 152, 0.2);
+}
+
+.code-tab-dot {
+  display: none;
+  width: 8px;
+  height: 8px;
+  margin: 0 auto;
+  border-radius: 50%;
+  background: var(--muted);
+}
+
+/* 未保存:关闭按钮位置显示圆点,悬停时换回 ×(和 VSCode 一样) */
+.code-tab.dirty .code-tab-close {
+  visibility: visible;
+}
+
+.code-tab.dirty .code-tab-dot {
+  display: block;
+}
+
+.code-tab.dirty .code-tab-x,
+.code-tab.dirty .code-tab-close:hover .code-tab-dot {
+  display: none;
+}
+
+.code-tab.dirty .code-tab-close:hover .code-tab-x {
+  display: inline;
+}
+
+.code-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 6px;
+}
+
+.code-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: none;
+  cursor: pointer;
+}
+
+.code-panel .code-icon-btn {
+  color: var(--muted);
+}
+
+.code-panel .code-icon-btn:hover:not(:disabled),
+.code-text-btn:hover:not(:disabled) {
+  background: rgba(129, 139, 152, 0.16);
+  color: var(--text);
+}
+
+.code-panel .code-icon-btn.on,
+.code-panel .code-text-btn.on {
+  color: var(--accent);
+}
+
+.code-icon-btn:disabled,
+.code-text-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+/* ---------------- 导航 + 面包屑 */
+.code-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 32px;
+  flex-shrink: 0;
+  padding: 0 6px;
+  border-bottom: 1px solid var(--border);
+}
+
+.code-panel .code-text-btn {
+  flex: 0 0 auto;
+  padding: 3px 7px;
+  border: none;
+  border-radius: 6px;
+  background: none;
+  color: var(--muted);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.code-font {
+  position: relative;
+  flex: 0 0 auto;
+}
+
+.code-font-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 30;
+  display: grid;
+  grid-template-columns: auto 200px;
+  align-items: center;
+  gap: 10px 14px;
+  padding: 12px 14px;
+  font-size: 12px;
+  white-space: nowrap;
+  background: var(--surface-raised);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: 0 8px 28px rgba(31, 35, 40, 0.18);
+}
+
+.code-font-menu > span {
+  color: var(--muted);
+}
+
+.code-segment,
+.code-stepper {
+  display: flex;
+  padding: 2px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.code-panel .code-segment button,
+.code-panel .code-stepper button {
+  height: 24px;
+  border: none;
+  border-radius: 6px;
+  background: none;
+  cursor: pointer;
+}
+
+.code-panel .code-segment button {
+  flex: 1;
+  color: var(--muted);
+}
+
+.code-panel .code-segment button:hover {
+  color: var(--text);
+}
+
+.code-panel .code-segment button[aria-checked="true"] {
+  background: var(--bg);
+  color: var(--text);
+  font-weight: 600;
+  box-shadow: 0 1px 3px rgba(31, 35, 40, 0.16);
+}
+
+.code-panel .code-stepper button {
+  width: 40px;
+  font-size: 15px;
+}
+
+.code-panel .code-stepper button:hover:not(:disabled) {
+  background: var(--bg);
+}
+
+.code-panel .code-stepper button:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.code-stepper output {
+  flex: 1;
+  align-self: center;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.code-crumbs {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  overflow: hidden;
+  padding: 0 6px;
+  white-space: nowrap;
+  color: var(--muted);
+  /* 放不下时裁掉左边的目录,保住右边的文件名和当前符号 */
+  flex-direction: row-reverse;
+}
+
+.code-crumbs-inner {
+  display: flex;
+  align-items: center;
+  flex: 0 0 auto;
+  margin-right: auto;
+}
+
+.code-crumb + .code-crumb::before {
+  content: "›";
+  padding: 0 5px;
+  color: #8c959f;
+}
+
+.code-panel button.code-crumb {
+  background: none;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+  color: var(--text);
+}
+
+.code-panel button.code-crumb::before {
+  content: "›";
+  padding: 0 5px;
+  color: #8c959f;
+}
+
+.code-panel button.code-crumb.class {
+  color: #953800;
+}
+
+.code-panel button.code-crumb.function {
+  color: #6639ba;
+}
+
+.code-panel button.code-crumb:hover {
+  text-decoration: underline;
+}
+
+.code-panel .code-text-btn.code-save {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.code-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  flex-shrink: 0;
+  padding: 5px 12px;
+  color: #9a6700;
+  background: #fff8c5;
+  border-bottom: 1px solid #eed888;
+}
+
+.code-panel .code-banner button {
+  padding: 1px 8px;
+  border: 1px solid #d4a72c;
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+  cursor: pointer;
+}
+
+/* ---------------- 主体:文件树 + 编辑器 */
+.code-body {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+
+.code-tree {
+  width: 208px;
+  flex-shrink: 0;
+  overflow: auto;
+  padding: 6px 0 12px;
+  background: var(--panel);
+  border-right: 1px solid var(--border);
+  scrollbar-width: thin;
+}
+
+.code-tree-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
+  height: 24px;
+  padding-right: 8px;
+  border: none;
+  background: none;
+  cursor: pointer;
+  text-align: left;
+}
+
+.code-panel .code-tree-row,
+.code-panel .code-quick input {
+  font-size: 13px;
+}
+
+.code-tree-row:hover {
+  background: rgba(129, 139, 152, 0.12);
+}
+
+.code-tree-row.active {
+  background: var(--user-bubble);
+}
+
+.code-tree-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.code-tree-arrow {
+  width: 16px;
+  flex-shrink: 0;
+  display: inline-flex;
+  justify-content: center;
+}
+
+.code-tree-arrow::before {
+  content: "";
+  width: 5px;
+  height: 5px;
+  border-right: 1.5px solid var(--muted);
+  border-bottom: 1.5px solid var(--muted);
+  transform: rotate(-45deg);
+}
+
+.code-tree-arrow.open::before {
+  transform: rotate(45deg);
+}
+
+.code-tree-error {
+  padding: 8px 12px;
+  color: var(--red);
+}
+
+.code-file-icon {
+  width: 16px;
+  flex-shrink: 0;
+  text-align: center;
+  font: 700 9px/1 "JetBrains Mono Variable", ui-monospace, Menlo, monospace;
+}
+
+.code-editor-wrap {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+}
+
+.code-editor {
+  position: absolute;
+  inset: 0;
+}
+
+.code-empty {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg);
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.code-empty dl {
+  display: grid;
+  grid-template-columns: auto auto;
+  gap: 10px 20px;
+  margin: 0;
+}
+
+.code-empty dt {
+  text-align: right;
+}
+
+.code-empty dd {
+  margin: 0;
+  color: var(--text);
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+
+/* ---------------- 快速打开 */
+.code-quick-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+}
+
+.code-quick {
+  position: absolute;
+  z-index: 21;
+  top: 6px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(520px, calc(100% - 24px));
+  display: flex;
+  flex-direction: column;
+  padding: 6px;
+  background: var(--surface-raised);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: 0 8px 28px rgba(31, 35, 40, 0.18);
+}
+
+.code-quick input {
+  width: 100%;
+  padding: 7px 10px;
+  border: 1px solid var(--accent);
+  border-radius: 6px;
+  outline: none;
+  font: inherit;
+  font-size: 13px;
+}
+
+.code-quick-list {
+  max-height: 340px;
+  overflow-y: auto;
+  margin-top: 4px;
+}
+
+.code-quick-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 5px 8px;
+  border: none;
+  border-radius: 6px;
+  background: none;
+  cursor: pointer;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.code-quick-row.active {
+  background: var(--user-bubble);
+}
+
+.code-quick-name {
+  flex: 0 0 auto;
+  font-size: 13px;
+}
+
+.code-quick-dir {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--muted);
+}
+
+.code-quick-note {
+  padding: 6px 8px;
+  color: var(--muted);
+}
+
+/* ---------------- 状态栏 */
+.code-status {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  height: 24px;
+  flex-shrink: 0;
+  padding: 0 10px;
+  overflow: hidden;
+  white-space: nowrap;
+  font-size: 11px;
+  color: var(--muted);
+  background: var(--panel);
+  border-top: 1px solid var(--border);
+  font-variant-numeric: tabular-nums;
+}
+
+.code-status-space {
+  flex: 1;
+}
+
+.code-status-badge {
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg);
+}
+
+.code-panel button.code-problems {
+  display: flex;
+  gap: 8px;
+  padding: 0;
+  border: none;
+  background: none;
+  cursor: pointer;
+}
+
+.code-problems .errors {
+  color: var(--red);
+}
+
+.code-problems .warnings {
+  color: #9a6700;
+}
+
+.code-status-lsp {
+  color: var(--green);
+}
+
+.code-status-lsp.error {
+  color: var(--red);
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ---------------- Python 环境选择 */
+.code-panel button.code-env-button {
+  max-width: 180px;
+  height: 20px;
+  padding: 0 6px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  border: none;
+  border-radius: 5px;
+  background: none;
+  color: var(--text);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.code-panel button.code-env-button:hover,
+.code-panel button.code-env-button[aria-expanded="true"] {
+  background: rgba(129, 139, 152, 0.16);
+}
+
+.code-panel button.code-env-button.warn {
+  color: #9a6700;
+}
+
+/* 相对整个面板定位:状态栏本身 overflow:hidden,但不是定位容器,裁不到它 */
+.code-env-menu {
+  position: absolute;
+  right: 8px;
+  bottom: 30px;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  width: min(420px, calc(100% - 16px));
+  max-height: min(480px, calc(100% - 80px));
+  overflow: hidden;
+  font-size: 12px;
+  white-space: normal;
+  color: var(--text);
+  background: var(--surface-raised);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: 0 12px 36px rgba(31, 35, 40, 0.2);
+}
+
+.code-env-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 14px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+}
+
+.code-env-heading {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.code-env-heading strong {
+  font-size: 13px;
+}
+
+.code-env-heading small {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.code-panel button.code-env-refresh {
+  padding: 3px 10px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--bg);
+  cursor: pointer;
+}
+
+.code-panel button.code-env-refresh:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.code-env-notice {
+  padding: 7px 14px;
+  color: #9a6700;
+  background: #fff8c5;
+  overflow-wrap: anywhere;
+}
+
+.code-env-list {
+  min-height: 0;
+  overflow-y: auto;
+  padding: 6px;
+  scrollbar-width: thin;
+}
+
+.code-env-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 8px 4px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.code-env-group::after {
+  content: "";
+  flex: 1;
+  border-top: 1px solid var(--border);
+}
+
+.code-panel button.code-env-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 6px 10px 6px 6px;
+  border: none;
+  border-radius: 8px;
+  background: none;
+  cursor: pointer;
+  text-align: left;
+}
+
+.code-panel button.code-env-row:hover,
+.code-panel button.code-env-row:focus-visible {
+  background: rgba(129, 139, 152, 0.12);
+}
+
+.code-panel button.code-env-row.selected {
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+
+.code-env-check {
+  width: 14px;
+  flex-shrink: 0;
+  text-align: center;
+  color: var(--accent);
+  font-weight: 700;
+}
+
+.code-env-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.code-env-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.code-env-name {
+  min-width: 0;
+  margin-right: auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.code-env-version {
+  color: var(--muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.code-env-tag {
+  min-width: 44px;
+  padding: 0 6px;
+  text-align: center;
+  font-size: 10px;
+  line-height: 16px;
+  color: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+
+.code-env-path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+/* 补全和它旁边的说明面板同样用圆角和代码字体 */
+.monaco-editor .suggest-widget,
+.monaco-editor .suggest-details-container .suggest-details {
+  border-radius: 8px;
+}
+
+.monaco-editor .suggest-details code,
+.monaco-editor .suggest-details .type {
+  font-family: var(--code-font, monospace) !important;
+  font-weight: var(--code-weight, normal);
+}
+
+/* 默认长行用省略号截掉、短签名从单词中间断开,改成保留缩进的换行 */
+.monaco-editor .suggest-details-container .suggest-details > .monaco-scrollable-element > .body > .header > .type {
+  opacity: 1;
+  font-size: 0.85em;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: normal;
+  overflow-wrap: anywhere;
+}
+
+/* 代码字体设成加粗时,整段说明文字跟着加粗会很难读;小节标题默认是页面一级标题的大小 */
+.monaco-editor .suggest-details .docs {
+  font-weight: normal;
+}
+
+.monaco-editor .suggest-details .docs :is(h1, h2, h3),
+.monaco-editor .monaco-hover :is(h1, h2, h3) {
+  margin: 10px 0 4px;
+  font-size: 1.05em;
+}
+
+/* Monaco 的悬停提示和引用预览跟界面用同一套圆角与代码字体 */
+.monaco-editor .monaco-hover {
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.monaco-editor .monaco-hover code,
+.monaco-editor .monaco-hover .monaco-tokenized-source {
+  font-family: var(--code-font, monospace) !important;
+  font-weight: var(--code-weight, normal);
+}
+
+/* 面板窄时文件树浮在代码上(与 CodePanel 的 NARROW_PANEL 一致) */
+@container (max-width: 560px) {
+  .code-tree {
+    position: absolute;
+    z-index: 10;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    box-shadow: 4px 0 16px rgba(31, 35, 40, 0.14);
+  }
+
+  .code-status-root {
+    display: none;
+  }
+}
+
+/* 打开查看器后对话栏变窄:顶栏先让出占用条的进度槽(数字还在) */
+@media (max-width: 1600px) {
+  .app.code-open .context-track {
+    display: none;
+  }
+}
+
+/* 对话栏再窄就只留 logo,否则品牌字会被裁成半截 */
+@media (max-width: 1450px) {
+  .app.code-open .brand-name {
+    display: none;
+  }
+}
+
+/* 窄屏放不下两栏:盖住整页 */
+@media (max-width: 900px) {
+  .code-dock,
+  .app.sidebar-closed .code-dock {
+    position: fixed;
+    inset: 0;
+    z-index: 40;
+    min-width: 0;
+    max-width: none;
+    border-left: none;
+  }
+
+  .code-resizer,
+  .code-maximize {
+    display: none !important;
+  }
+}

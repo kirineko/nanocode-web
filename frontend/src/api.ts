@@ -645,3 +645,170 @@ export async function fetchJobLogs(
   );
   return { logs: data.logs ?? "", job: data.job };
 }
+
+// ------------------------------------------------------------------ 代码查看器
+
+export type CodeEntry = { name: string; path: string; dir: boolean };
+
+export type CodeFileResponse = {
+  missing?: boolean;
+  ok: boolean;
+  error?: string;
+  /** 工作区内是相对路径,依赖库等外部文件是绝对路径 */
+  path: string;
+  version: string;
+  external: boolean;
+  content?: string;
+  /** 只随 content 一起返回:依赖库、工作区外和非 UTF-8 文件只读 */
+  editable?: boolean;
+  unchanged?: boolean;
+};
+
+export type LspPosition = { line: number; character: number };
+export type LspRange = { start: LspPosition; end: LspPosition };
+export type CodeLocation = { path: string; range: LspRange };
+
+export type PythonFeature =
+  | "tokens"
+  | "symbols"
+  | "definition"
+  | "references"
+  | "hover"
+  | "highlights"
+  | "completion"
+  | "signature"
+  | "diagnostics";
+
+export type LspCompletion = {
+  label: string;
+  labelDetails?: { detail?: string; description?: string };
+  kind?: number;
+  detail?: string;
+  documentation?: string | { value: string };
+  sortText?: string;
+  filterText?: string;
+  insertText?: string;
+  tags?: number[];
+  /** 自动导入:选中后在文件顶部补一行 import */
+  additionalTextEdits?: { range: LspRange; newText: string }[];
+};
+
+export type PythonResponse = {
+  ok: boolean;
+  error?: string;
+  /** 传去的版本号已经过期,要先重新读文件 */
+  stale?: boolean;
+  data?: number[];
+  legend?: { tokenTypes: string[]; tokenModifiers: string[] };
+  locations?: CodeLocation[];
+  result?: unknown;
+  items?: LspCompletion[];
+  /** 候选没给全,继续敲字时要重新请求 */
+  incomplete?: boolean;
+};
+
+function codeQuery(params: Record<string, string>): string {
+  return new URLSearchParams(params).toString();
+}
+
+export function fetchCodeTree(
+  workspace: string,
+  path: string,
+): Promise<{ ok: boolean; error?: string; entries?: CodeEntry[] }> {
+  return getJson(`/api/code/tree?${codeQuery({ workspace, path })}`);
+}
+
+export function fetchCodeFiles(
+  workspace: string,
+): Promise<{ ok: boolean; error?: string; files?: string[]; truncated?: boolean }> {
+  return getJson(`/api/code/files?${codeQuery({ workspace })}`);
+}
+
+export function fetchCodeFile(
+  workspace: string,
+  path: string,
+  known = "",
+): Promise<CodeFileResponse> {
+  return getJson(`/api/code/file?${codeQuery({ workspace, path, known })}`);
+}
+
+export type PythonQuery = {
+  workspace: string;
+  path: string;
+  version: string;
+  /** 编辑器里没保存的内容;不传表示以磁盘为准 */
+  content?: string;
+  line?: number;
+  character?: number;
+  trigger?: string;
+  retrigger?: boolean;
+};
+
+/** 代码查看器的 POST:{ok:false} 是正常结果(版本冲突、语义功能关闭),交给调用方处理 */
+async function postCode<T>(url: string, body: unknown, init: RequestInit = {}): Promise<T> {
+  const res = await apiFetch(url, {
+    ...init,
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return (await res.json()) as T;
+}
+
+export function fetchPython(
+  feature: PythonFeature,
+  query: PythonQuery,
+  signal?: AbortSignal,
+): Promise<PythonResponse> {
+  return postCode(`/api/code/python/${feature}`, query, { signal });
+}
+
+export function saveCodeFile(
+  workspace: string,
+  path: string,
+  content: string,
+  base: string,
+): Promise<{ ok: boolean; error?: string; conflict?: boolean; version?: string }> {
+  return postCode("/api/code/file", { workspace, path, content, base });
+}
+
+/** 放弃未保存的修改。keepalive:关页面时也要发得出去 */
+export function releaseCodeFile(workspace: string, path: string): Promise<{ ok: boolean }> {
+  return postCode("/api/code/release", { workspace, path }, { keepalive: true });
+}
+
+export type PyEnvInfo = {
+  id: string;
+  kind: "venv" | "conda" | "python";
+  label: string;
+  version: string;
+  manager: string;
+  path: string;
+  /** 环境目录在工作区里面 */
+  local: boolean;
+};
+
+export type EnvSource = "manual" | "config" | "project" | "environment.yml" | "activated" | "system" | "none";
+
+export type EnvResponse = {
+  ok: boolean;
+  error?: string;
+  envs: PyEnvInfo[];
+  /** 当前生效的;auto 是不做手动选择时会用的那个 */
+  active: (PyEnvInfo & { source: EnvSource }) | null;
+  auto: (PyEnvInfo & { source: EnvSource }) | null;
+  manual: boolean;
+  /** 之前选的环境没了、environment.yml 指的环境不存在等 */
+  note: string;
+  warning: string;
+};
+
+export function fetchEnvironments(workspace: string, refresh: boolean): Promise<EnvResponse> {
+  return getJson(`/api/code/env?${codeQuery({ workspace, refresh: String(refresh) })}`);
+}
+
+/** id 传空串表示回到自动选择 */
+export function selectEnvironment(workspace: string, id: string): Promise<EnvResponse> {
+  return postCode("/api/code/env", { workspace, id });
+}

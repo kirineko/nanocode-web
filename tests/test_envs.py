@@ -5,8 +5,10 @@ import sys
 from pathlib import Path
 
 import pytest
+from fastapi.testclient import TestClient
 
 from graphcode import envs
+from graphcode.api.app import app
 from graphcode.envs import environments, pet
 
 WINDOWS = sys.platform == "win32"
@@ -220,3 +222,22 @@ def test_download_failure_is_remembered(world, monkeypatch):
         with pytest.raises(OSError, match="下载失败"):
             pet.executable()
     assert len(calls) == 1
+
+
+def test_env_api_lists_and_selects(world):
+    ws = world["ws"]
+    venv(ws / ".venv")
+    with TestClient(app, base_url="http://127.0.0.1:8001", client=("127.0.0.1", 50000)) as client:
+        body = client.get("/api/code/env", params={"workspace": str(ws)}).json()
+        assert body["active"]["label"] == ".venv" and body["active"]["source"] == "project"
+        assert not body["manual"]
+        assert {"dl", "base", ".venv"} <= {item["label"] for item in body["envs"]}
+
+        def select(env_id):
+            return client.post("/api/code/env", json={"workspace": str(ws), "id": env_id}).json()
+
+        assert not select("/usr/bin/evil")["ok"]
+        body = select(str(world["dl"]))
+        assert body["manual"] and body["active"]["label"] == "dl" and body["auto"]["label"] == ".venv"
+        assert body["active"]["version"] == "3.12.1"
+        assert not select("")["manual"]

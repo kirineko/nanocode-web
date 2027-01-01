@@ -9,11 +9,15 @@
 要不要拼工作区:绝对路径(含 `~` 展开后的)直接用,相对路径才拼工作区。
 """
 
+import threading
 from pathlib import Path
 
 from graphcode import config
 from graphcode.common.artifacts import session_dir
 from graphcode.common.runtime import current_session_id, workspace
+
+# 查看器保存和 Agent 的读改写必须互斥,目录删除也会影响子路径,所以共用进程锁。
+file_write_lock = threading.Lock()
 
 VIRTUAL_ROOTS = ("/workspace", "/artifacts", "/memories")
 

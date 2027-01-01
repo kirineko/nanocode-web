@@ -4,6 +4,7 @@
 import { useMemo, useRef, useState } from "react";
 import { ApprovalModal } from "./components/ApprovalModal";
 import { ChatArea } from "./components/ChatArea";
+import { CodeDock } from "./components/CodeDock";
 import { Composer } from "./components/Composer";
 import { ConfigModal } from "./components/ConfigModal";
 import { HeaderBar } from "./components/HeaderBar";
@@ -15,6 +16,7 @@ import { useAppShell } from "./hooks/useAppShell";
 import { useAttachments } from "./hooks/useAttachments";
 import { cancelQueued, useChatRun } from "./hooks/useChatRun";
 import { useChatStore } from "./hooks/useChatStore";
+import { useCodePanel } from "./hooks/useCodePanel";
 import { useRunControl } from "./hooks/useRunControl";
 import { useSessions } from "./hooks/useSessions";
 import { useSidebar } from "./hooks/useSidebar";
@@ -43,6 +45,7 @@ export default function App() {
   const slash = useSlashCommands(store.input, store.setInput, shell.currentWorkspace);
 
   const sidebar = useSidebar();
+  const code = useCodePanel();
 
   // 后台任务(服务)抽屉:开关 + 角标计数(总数/运行中)
   const [showJobs, setShowJobs] = useState(false);
@@ -69,7 +72,9 @@ export default function App() {
 
   return (
     <div
-      className={`app ${sidebar.narrow ? "narrow" : ""} ${sidebar.open ? "" : "sidebar-closed"}`}
+      className={`app ${sidebar.narrow ? "narrow" : ""} ${sidebar.open ? "" : "sidebar-closed"} ${
+        code.open ? "code-open" : ""
+      } ${code.maximized ? "code-max" : ""}`}
     >
       <Sidebar
         groups={groups}
@@ -118,6 +123,8 @@ export default function App() {
           onOpenConfig={() => shell.setShowConfig(true)}
           jobCounts={jobCounts}
           onToggleJobs={() => setShowJobs((v) => !v)}
+          codeOpen={code.open}
+          onToggleCode={code.toggle}
           sessionId={store.sessionId}
           context={store.context}
           usage={store.usage}
@@ -197,6 +204,16 @@ export default function App() {
           }
         />
       </div>
+
+      {code.open && (
+        <CodeDock
+          workspace={shell.currentWorkspace}
+          running={store.streaming || store.remoteRunning}
+          maximized={code.maximized}
+          onToggleMaximize={code.toggleMaximize}
+          onClose={code.close}
+        />
+      )}
 
       {store.approval && (
         <ApprovalModal

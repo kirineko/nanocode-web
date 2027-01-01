@@ -1,5 +1,6 @@
 /* 主区域 */
-.main {
+/* 类名限定父级:Monaco 内部也用 .main / .header,裸类名会把补全列表排坏 */
+.app > .main {
   flex: 1;
   min-width: 0;
   display: flex;
@@ -10,7 +11,7 @@
 }
 
 /* 顶栏 */
-.header {
+.main > .header {
   display: flex;
   align-items: center;
   justify-content: space-between;

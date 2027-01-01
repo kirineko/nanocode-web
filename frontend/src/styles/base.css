@@ -28,7 +28,7 @@
   box-sizing: border-box;
 }
 
-.icon {
+svg.icon {
   flex-shrink: 0;
   vertical-align: -2px;
 }

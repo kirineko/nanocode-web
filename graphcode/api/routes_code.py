@@ -1,0 +1,321 @@
+"""代码查看器接口:目录树、文件清单、读写文件、Python 语义查询与补全。
+
+语义查询用 POST:编辑器里没保存的内容要随请求带上。app.py 把成功的查询记在 DEBUG。
+"""
+
+import hashlib
+import logging
+import os
+from pathlib import Path
+
+from fastapi import APIRouter
+from pydantic import BaseModel
+
+from graphcode import envs
+from graphcode.agent.tools.diagnostics import lsp_enabled
+from graphcode.common.runtime import resolve_workspace
+from graphcode.settings import (
+    CODE_COMPLETION_DOC_CHARS,
+    CODE_COMPLETION_MAX,
+    CODE_DIAGNOSTICS_MAX,
+    CODE_FILE_BYTES,
+    CODE_LIST_MAX,
+    DEFAULT_CWD,
+)
+from graphcode.viewer import files, pyls
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter()
+
+PYTHON_SUFFIXES = (".py", ".pyi")
+# 对外的功能名 → (LSP 方法, 是否需要光标位置)
+FEATURES = {
+    "tokens": ("textDocument/semanticTokens/full", False),
+    "symbols": ("textDocument/documentSymbol", False),
+    "definition": ("textDocument/definition", True),
+    "references": ("textDocument/references", True),
+    "hover": ("textDocument/hover", True),
+    "highlights": ("textDocument/documentHighlight", True),
+    "completion": ("textDocument/completion", True),
+    "signature": ("textDocument/signatureHelp", True),
+    "diagnostics": ("textDocument/diagnostic", False),
+}
+# 敲这些字符弹出的补全,要告诉 ty 是被哪个字符触发的
+COMPLETION_TRIGGERS = (".", '"', "'")
+# pet 的环境种类名 → 界面上的来源说明,没列的原样显示
+MANAGERS = {
+    "globalpaths": "系统",
+    "linuxglobal": "系统",
+    "windowsregistry": "系统",
+    "windowsstore": "Microsoft Store",
+    "maccommandlinetools": "Xcode 命令行工具",
+    "macxcode": "Xcode",
+    "macpythonorg": "python.org",
+    "pyenvvirtualenv": "pyenv",
+}
+
+
+def _root(workspace: str) -> Path:
+    resolved, error = resolve_workspace(workspace.strip() or DEFAULT_CWD)
+    if error:
+        raise files.ViewerError(error)
+    return Path(resolved or DEFAULT_CWD).resolve()
+
+
+def _fail(error: Exception) -> dict:
+    return {"ok": False, "error": str(error)}
+
+
+@router.get("/api/code/tree")
+def code_tree(workspace: str = "", path: str = ""):
+    try:
+        return {"ok": True, "entries": files.list_dir(_root(workspace), path)}
+    except files.ViewerError as err:
+        return _fail(err)
+
+
+@router.get("/api/code/files")
+def code_files(workspace: str = ""):
+    """快速打开用的全量文件清单。"""
+    try:
+        root = _root(workspace)
+    except files.ViewerError as err:
+        return _fail(err)
+    paths = [files.display_path(root, Path(e.path)) for e in files.walk_files(root)]
+    return {"ok": True, "files": paths, "truncated": len(paths) >= CODE_LIST_MAX}
+
+
+@router.get("/api/code/file")
+def code_file(path: str, workspace: str = "", known: str = ""):
+    """读一个文件。known 是前端手里的版本号,没变就不回传内容。"""
+    try:
+        root = _root(workspace)
+        target = files.resolve_file(root, path)
+        text, version, editable = files.read_text(root, target)
+    except files.MissingFile as err:
+        return {**_fail(err), "missing": True}
+    except files.ViewerError as err:
+        return _fail(err)
+    body = {
+        "ok": True,
+        "path": files.display_path(root, target),
+        "version": version,
+        "external": not target.is_relative_to(root),
+    }
+    if known == version:
+        return {**body, "unchanged": True}
+    return {**body, "content": text, "editable": editable}
+
+
+def _locations(root: Path, result) -> list[dict]:
+    """Location / LocationLink 两种形状统一成 {path, range};工作区外的目标登记放行。"""
+    items = result if isinstance(result, list) else [result] if result else []
+    out = []
+    for item in items:
+        uri = item.get("targetUri") or item.get("uri", "")
+        if not uri.startswith("file:"):
+            continue
+        target = Path.from_uri(uri).resolve()
+        if not target.is_relative_to(root):
+            files.allow_external(target)
+        out.append(
+            {
+                "path": files.display_path(root, target),
+                "range": item.get("targetSelectionRange") or item["range"],
+            }
+        )
+    return out
+
+
+class SaveBody(BaseModel):
+    path: str
+    content: str
+    base: str  # 编辑所基于的磁盘版本;空串表示文件已不存在
+    workspace: str = ""
+
+
+@router.post("/api/code/file")
+def code_save(body: SaveBody):
+    try:
+        root = _root(body.workspace)
+        target = files.resolve_file(root, body.path)
+        saved, version = files.write_text(root, target, body.content, body.base)
+    except files.ViewerError as err:
+        return _fail(err)
+    if not saved:
+        return {"ok": False, "conflict": True, "version": version, "error": "磁盘上的文件已经变了"}
+    logger.info("查看器保存文件 %s(%d 字符)", files.display_path(root, target), len(body.content))
+    return {"ok": True, "version": version}
+
+
+class ReleaseBody(BaseModel):
+    path: str
+    workspace: str = ""
+
+
+@router.post("/api/code/release")
+def code_release(body: ReleaseBody):
+    """放弃未保存的修改:语言服务器里那份编辑器内容要丢掉。"""
+    try:
+        root = _root(body.workspace)
+        pyls.release(root, files.resolve_file(root, body.path))
+    except files.ViewerError as err:
+        return _fail(err)
+    return {"ok": True}
+
+
+def _describe(env: envs.PyEnv, root: Path) -> dict:
+    prefix = Path(env.prefix)
+    local = prefix.is_relative_to(root)
+    if local:
+        label = prefix.relative_to(root).as_posix()
+    elif env.kind == "python":
+        label = f"Python {env.version}".strip()
+    else:
+        label = env.name
+    where = env.executable if env.kind == "python" else env.prefix
+    home = str(Path.home())
+    if where.startswith(home + os.sep):
+        where = "~" + where[len(home) :]
+    return {
+        "id": env.id,
+        "kind": env.kind,
+        "label": label,
+        "version": env.version,
+        "manager": MANAGERS.get(env.manager, env.manager),
+        "path": where,
+        "local": local,
+    }
+
+
+def _environments(root: Path, refresh: bool) -> dict:
+    found, warning = envs.discover(root, refresh)
+    items = [_describe(env, root) for env in found]
+    by_id = {item["id"]: item for item in items}
+
+    def pick(choice: envs.Choice) -> dict | None:
+        if choice.env is None:
+            return None
+        # 清单里的条目带 pet 给的版本和来源,比按路径认出来的全
+        return {**(by_id.get(choice.env.id) or _describe(choice.env, root)), "source": choice.source}
+
+    current = envs.resolve(root, root)
+    return {
+        "ok": True,
+        "envs": items,
+        "active": pick(current),
+        "auto": pick(envs.automatic(root, root)),
+        "manual": current.source == "manual",
+        "note": current.note,
+        "warning": warning,
+    }
+
+
+@router.get("/api/code/env")
+def code_env(workspace: str = "", refresh: bool = False):
+    """当前工作区用的 Python 环境和可选清单。"""
+    try:
+        return _environments(_root(workspace), refresh)
+    except files.ViewerError as err:
+        return _fail(err)
+
+
+class EnvBody(BaseModel):
+    id: str  # 空串表示回到自动选择
+    workspace: str = ""
+
+
+@router.post("/api/code/env")
+def code_env_select(body: EnvBody):
+    try:
+        root = _root(body.workspace)
+    except files.ViewerError as err:
+        return _fail(err)
+    # 选中的解释器会进命令的 PATH,只接受发现清单里的
+    if body.id and body.id not in {env.id for env in envs.discover(root, refresh=False)[0]}:
+        return _fail(ValueError("这个环境已经不在清单里,请刷新后再选"))
+    envs.save_choice(root, body.id)
+    pyls.drop(root)
+    logger.info("工作区 Python 环境:%s", "手动选择" if body.id else "自动")
+    return _environments(root, refresh=False)
+
+
+class PythonBody(BaseModel):
+    path: str
+    workspace: str = ""
+    version: str = ""
+    content: str | None = None  # 编辑器里没保存的内容;None 表示以磁盘为准
+    line: int = 0  # 按 LSP 约定:从 0 起
+    character: int = 0  # UTF-16 码元
+    trigger: str = ""  # 触发补全或签名提示的字符
+    retrigger: bool = False
+
+
+def _params(feature: str, body: PythonBody) -> dict:
+    extra: dict = {}
+    if FEATURES[feature][1]:
+        extra["position"] = {"line": max(0, body.line), "character": max(0, body.character)}
+    if feature == "references":
+        extra["context"] = {"includeDeclaration": True}
+    elif feature == "completion":
+        typed = body.trigger in COMPLETION_TRIGGERS
+        extra["context"] = {"triggerKind": 2, "triggerCharacter": body.trigger} if typed else {"triggerKind": 1}
+    elif feature == "signature":
+        context: dict = {"triggerKind": 2 if body.trigger else 1, "isRetrigger": body.retrigger}
+        if body.trigger:
+            context["triggerCharacter"] = body.trigger
+        extra["context"] = context
+    return extra
+
+
+def _completion(result) -> dict:
+    """裁掉过长的文档和多余的候选。裁过候选就标记不完整,让编辑器继续敲字时重新查。"""
+    if isinstance(result, dict):
+        items, incomplete = result.get("items", []), bool(result.get("isIncomplete"))
+    else:
+        items, incomplete = result or [], False
+    if len(items) > CODE_COMPLETION_MAX:
+        items = sorted(items, key=lambda item: item.get("sortText") or item["label"])[:CODE_COMPLETION_MAX]
+        incomplete = True
+    for item in items:
+        doc = item.get("documentation")
+        if isinstance(doc, dict) and len(doc.get("value", "")) > CODE_COMPLETION_DOC_CHARS:
+            doc["value"] = doc["value"][:CODE_COMPLETION_DOC_CHARS] + " …"
+    return {"items": items, "incomplete": incomplete}
+
+
+@router.post("/api/code/python/{feature}")
+def code_python(feature: str, body: PythonBody):
+    """Python 语义查询。"""
+    if feature not in FEATURES:
+        return _fail(ValueError("未知的查询类型"))
+    try:
+        root = _root(body.workspace)
+        if not lsp_enabled(str(root)):
+            return _fail(ValueError("GRAPHCODE_LSP_ROOTS 未包含当前工作区,语义功能已关闭"))
+        target = files.resolve_file(root, body.path)
+        if target.suffix not in PYTHON_SUFFIXES:
+            return _fail(ValueError("只支持 Python 文件"))
+        if body.content is None:
+            text, current, _ = files.read_text(root, target)
+            # 前端内容过期时行列号对不上,让它先刷新
+            if body.version and body.version != current:
+                return {"ok": True, "stale": True}
+        else:
+            data = body.content.encode()
+            if len(data) > CODE_FILE_BYTES:
+                return _fail(ValueError("文件太大,语义功能已关闭"))
+            text, current = body.content, "buffer:" + hashlib.sha256(data).hexdigest()[:16]
+        result, legend = pyls.query(root, FEATURES[feature][0], target, text, current, _params(feature, body))
+    except (files.ViewerError, pyls.PyLsError) as err:
+        return _fail(err)
+    if feature == "tokens":
+        return {"ok": True, "legend": legend, "data": (result or {}).get("data", [])}
+    if feature in ("definition", "references"):
+        return {"ok": True, "locations": _locations(root, result)}
+    if feature == "completion":
+        return {"ok": True, **_completion(result)}
+    if feature == "diagnostics":
+        return {"ok": True, "result": (result or {}).get("items", [])[:CODE_DIAGNOSTICS_MAX]}
+    return {"ok": True, "result": result}

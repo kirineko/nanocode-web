@@ -287,6 +287,21 @@ LSP_POLL = 0.05  # 等待语言服务器时也要及时响应暂停
 LSP_MAX_ITEMS = 8  # 每个文件优先保留错误,防止一个文件挤掉其他诊断
 LSP_MESSAGE_CHARS = 240  # 类型展开可能很长,保留位置与错误码方便复查
 
+# ------------------------------------------------------------- 代码查看器(网页端)
+CODE_FILE_BYTES = 2 * 1024 * 1024  # 超过不打开:整份内容要进浏览器,还要交给语言服务器
+CODE_LIST_MAX = 20_000  # 快速打开与改动扫描最多看这么多文件(广度优先,丢的是深层文件)
+# 目录树与清单里不显示的缓存和系统文件,和 IGNORE_DIRS 叠加
+CODE_HIDDEN_NAMES = {".DS_Store", ".ruff_cache", ".pytest_cache", ".mypy_cache"}
+CODE_TY_SERVERS = 2  # 常驻语言服务器个数(一个工作区一个),超出关掉最久没用的
+CODE_TY_DOCS = 32  # 单个服务器保持打开的文档数
+CODE_TY_TIMEOUT = 10.0  # 单次查询秒数;本仓库实测跳转/悬停 <10ms,首次语义着色约 120ms
+CODE_TY_FRAME_BYTES = 32 * 1024 * 1024  # 大文件的语义着色比诊断回包大得多
+CODE_SYNC_INTERVAL = 1.0  # 两次磁盘改动扫描的最短间隔,连续悬停不重复扫
+# 补全每敲一个字请求一次。实测 ty 的自动导入一次回 178 项 80KB,大头是文档
+CODE_COMPLETION_MAX = 300
+CODE_COMPLETION_DOC_CHARS = 2000
+CODE_DIAGNOSTICS_MAX = 500  # 单个文件最多标这么多处问题
+
 # ---- Python 环境发现(见 graphcode/envs)
 # 六个平台的 ms-python.python VSIX 实测 8.6~10.8 MiB,pet 解出来 4.8~16 MB。
 PET_DOWNLOAD_BYTES = 16 * 1024 * 1024

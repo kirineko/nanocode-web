@@ -13,7 +13,7 @@
   overflow-anchor: none;
 }
 
-.empty {
+.main .empty {
   margin: auto;
   color: var(--muted);
   text-align: center;
