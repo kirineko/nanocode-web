@@ -8,6 +8,7 @@ checkpoint 里存的是「模型的上下文」——压缩会把旧消息换成
   human  {"text": "...", "images": ["data:image/...", ...]}
   ai     {"text": "...", "reasoning": "...", "tool_calls": [{"id","name","args"}, ...]}
   tool   {"tool_call_id": "...", "name": "...", "result": "..."}
+  notice {"id": "...", "text": "...", "notice": {...}}  # 后台事实,不是用户/助手发言
 
 payload 进库前先 zlib 压缩(存成 BLOB):文本类内容能压到原来的 1/3 左右(中文/代码重复度高),
 图片 data URL 只能压掉 base64 带来的膨胀(约 1/4)。
@@ -24,7 +25,7 @@ import time
 import zlib
 from typing import Any
 
-from langchain.messages import AIMessage, HumanMessage, ToolMessage
+from langchain.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.messages import BaseMessage
 
 from graphcode.common.text import image_urls, message_text
@@ -33,6 +34,7 @@ from graphcode.storage.db import _conn
 HUMAN = "human"
 AI = "ai"
 TOOL = "tool"
+NOTICE = "notice"
 
 # zlib 档位:6 与 1 的体积几乎一样(实测真实数据 48% vs 51%),6 更省空间、速度也够
 ZLEVEL = 6
@@ -65,6 +67,8 @@ def _dedup_key(record: dict) -> str:
         return f"h:{record.get('id') or ''}"
     if kind == TOOL:
         return f"t:{record.get('tool_call_id') or ''}"
+    if kind == NOTICE:
+        return f"n:{record.get('id') or ''}"
     if record.get("id"):
         return f"a:{record['id']}"
     body = json.dumps(
@@ -77,6 +81,13 @@ def _dedup_key(record: dict) -> str:
 
 def serialize(message: BaseMessage) -> dict | None:
     """LangChain 消息 → 流水记录(不认识的消息类型返回 None)。"""
+    if isinstance(message, SystemMessage) and message.additional_kwargs.get("graphcode_notice"):
+        return {
+            "kind": NOTICE,
+            "id": message.id,
+            "text": message_text(message.content),
+            "notice": message.additional_kwargs["graphcode_notice"],
+        }
     if isinstance(message, HumanMessage):
         return {
             "kind": HUMAN,

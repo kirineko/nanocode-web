@@ -181,8 +181,41 @@ def pump_job(job: Job) -> None:
             pass
     code = proc.wait()
     # stop() 会先把状态改成 stopped;只在仍是 running 时才算「自己结束」
+    # 只在自然退出时记录 ended_at;stop() 已设置 stopped/ended_at,不能伪装成失败。
     with job.lock:
         if job.status == "running":
             job.status = "exited"
             job.exit_code = code
             job.ended_at = time.time()
+        elif job.status == "stopped":
+            return
+    # 非零退出只带末尾少量日志,帮助模型定位;完整日志仍按需 job_logs,避免通知塞爆上下文。
+    from graphcode.common.notices import publish
+    from graphcode.common.runtime import reset_session_id, set_session_id, publish_runtime
+    from graphcode.common.text import middle_truncate
+    from graphcode.settings import JOB_NOTICE_LOG_CHARS, JOB_NOTICE_LOG_LINES
+
+    token = set_session_id(job.session_id)
+    try:
+        event = {
+            "type": "job_notice",
+            "id": f"{job.id}:exited:{code}",
+            "job_id": job.id,
+            "name": job.name,
+            "status": "failed" if code else "exited",
+            "exit_code": code,
+            "message": (
+                f"后台任务 {job.name} 失败退出(exit={code})。请检查日志。"
+                if code
+                else f"后台任务 {job.name} 已完成(exit=0)。"
+            ),
+            "log_tail": (
+                middle_truncate(job.tail(JOB_NOTICE_LOG_LINES), JOB_NOTICE_LOG_CHARS)
+                if code
+                else ""
+            ),
+        }
+        publish(job.session_id, event)
+        publish_runtime(event)
+    finally:
+        reset_session_id(token)

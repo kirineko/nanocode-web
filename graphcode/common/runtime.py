@@ -42,6 +42,7 @@ def reset_event_queue(token) -> None:
 
 
 def publish_runtime(event: dict) -> None:
+    """发送运行时 UI 事件;需要模型感知的事件必须先显式进 notices。"""
     events = _events.get()
     if events is not None:
         events.put(event)

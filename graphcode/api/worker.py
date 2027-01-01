@@ -350,20 +350,17 @@ def agent_worker(
     # (`forced_approval`):恢复时 LangGraph 要重跑整个 tool_node、闸门得再成立一次才能
     # 消费 resume 值。以前这里是「有挂起就把开关整个强制打开」——批完一次之后这条会话
     # 所有工具调用都要审批,用户明明关着开关也逃不掉。
-    tokens = [
-        set_session_id(session.session_id),
-        set_event_queue(events),
-        set_stop_event(session.stop_signal.event),
-        set_approval_switch(session.approval_switch),
-        set_forced_approval(pending_approval(session.session_id)),
-        set_reasoning_effort(session.reasoning_effort),
-        set_workspace(session.workspace),
-        # 本会话绑定的模型服务:config.api_key() / model_name() / context_window() 都按它
-        # (空串 = 回落到全局默认那家)
-        set_provider(session.provider),
-        # job_start 产生的后台任务记在这个会话名下(抽屉按会话过滤)
-        jobs.set_session(session.session_id),
-    ]
+    # 命名保存 token:此前新增 event_queue 后,按数字 reset 会把 stop/workspace 恢复错;
+    # 上下文越来越多,不能再靠人肉维护索引。
+    session_token = set_session_id(session.session_id)
+    events_token = set_event_queue(events)
+    stop_token = set_stop_event(session.stop_signal.event)
+    approval_token = set_approval_switch(session.approval_switch)
+    forced_token = set_forced_approval(pending_approval(session.session_id))
+    effort_token = set_reasoning_effort(session.reasoning_effort)
+    workspace_token = set_workspace(session.workspace)
+    provider_token = set_provider(session.provider)
+    jobs_token = jobs.set_session(session.session_id)
     interrupted = False
     # 第一轮就顺带起个线程让模型命名会话(和本轮生成并行,不占首屏时间)。
     # 这里在 try 之前,所以自己兜住异常:要是抛出去,finally 里的解锁就不会执行,
@@ -414,15 +411,15 @@ def agent_worker(
             storage.prune_checkpoints(session.session_id)
         except Exception:
             pass  # 清理只是省空间,不能因此把后面的收尾(尤其是 done 事件)一起带走
-        reset_event_queue(tokens[1])
-        reset_session_id(tokens[-1])
-        reset_stop_event(tokens[0])
-        reset_approval_switch(tokens[1])
-        reset_forced_approval(tokens[2])
-        reset_reasoning_effort(tokens[3])
-        reset_workspace(tokens[4])
-        reset_provider(tokens[5])
-        jobs.reset_session(tokens[6])
+        reset_event_queue(events_token)
+        reset_session_id(session_token)
+        reset_stop_event(stop_token)
+        reset_approval_switch(approval_token)
+        reset_forced_approval(forced_token)
+        reset_reasoning_effort(effort_token)
+        reset_workspace(workspace_token)
+        reset_provider(provider_token)
+        jobs.reset_session(jobs_token)
         # 运行期间用户发了新消息(插队 interrupt / 排队 enqueue,入队逻辑在
         # routes_chat.chat):接着自动续跑一轮消费它们。插队(被打断)和排队(自然跑完)
         # 走同一条路,区别只在「有没有把当前这轮打断」:那种情况不重发 stopped 事件,

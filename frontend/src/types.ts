@@ -37,7 +37,14 @@ export type ApprovalRequest = {
   target?: string;
 };
 
-export type Part = TextPart | ImagePart | ReasoningPart | ToolPart;
+/** 后台事件等系统事实;独立 part,不能混进助手 Markdown 或用户消息 */
+export type NoticePart = {
+  kind: "notice";
+  id: string;
+  text: string;
+};
+
+export type Part = TextPart | ImagePart | ReasoningPart | ToolPart | NoticePart;
 
 /** 运行中发出的、还在后端队列里等着被消费的消息(界面先画个「排队中」的占位气泡) */
 export type QueuedInput = {
@@ -53,7 +60,8 @@ export type QueuedInput = {
 };
 
 export type Turn = {
-  role: "user" | "assistant";
+  /** system 仅用于后台事件等系统事实,不能按用户消息撤销或当作模型指令 */
+  role: "user" | "assistant" | "system";
   parts: Part[];
   /** 后端历史流水里的消息序号(前端拿它当稳定 key;流式期间本地拼出来的回合没有) */
   seq?: number;

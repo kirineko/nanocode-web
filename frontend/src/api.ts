@@ -55,6 +55,16 @@ export type AgentEvent =
       target?: string;
     }
   | { type: "stopped"; resumable?: boolean }
+  | {
+      type: "job_notice";
+      id: string;
+      job_id: string;
+      name: string;
+      status: "ready" | "exited" | "failed" | "stopped";
+      message: string;
+      exit_code?: number;
+      port?: number;
+    }
   | { type: "error"; content: string }
   /** 模型给会话自动起好了标题(侧栏里那一行直接换掉,不用等列表刷新) */
   | { type: "title"; session_id: string; title: string }

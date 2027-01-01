@@ -139,7 +139,7 @@ def records_to_turns(
     """界面历史流水(记录)→ 前端 turns。
 
     human 记录 → 用户回合(文本 + 图片);ai 记录 → 助手回合(思考 + 文本 + 工具卡片);
-    tool 记录 → 回填到同批里对应 tool 卡片的 result 字段。
+    notice 记录 → 独立系统提示,不计入提问分页;tool 记录 → 回填对应 tool 卡片。
 
     返回 (turns, tool_results):tool_results 是这一批里找不到调用方的工具结果
     (增量拉取时调用在更早的页里,前端按 id 回填已有卡片)。
@@ -154,7 +154,24 @@ def records_to_turns(
 
     for record in records:
         kind = record.get("kind")
-        if kind == storage.history.HUMAN:
+        if kind == storage.history.NOTICE:
+            notice = record.get("notice") or {}
+            # 持久化的是模型已消费的事实;实时事件只负责提前提示,两者文案保持一致。
+            message = str(notice.get("message") or record.get("text") or "后台任务状态已更新")
+            turns.append(
+                {
+                    "role": "system",
+                    "parts": [
+                        {
+                            "kind": "notice",
+                            "id": str(record.get("id") or ""),
+                            "text": f"后台任务 · {message}",
+                        }
+                    ],
+                    "seq": record.get("seq", 0),
+                }
+            )
+        elif kind == storage.history.HUMAN:
             user_parts: list[dict] = []
             text = str(record.get("text") or "")
             if text:

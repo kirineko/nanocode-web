@@ -29,6 +29,16 @@ export function createEventHandler(store: ChatStore, slice: ChatSlice, parts: Pa
   // queue_consumed 之前的入队快照可能稍后才被前端处理;已被正式消费的消息不能
   // 因那份旧快照重新出现。只过滤本批 id,不掩掉交接期间新来的下一批消息。
   const consumedIds = new Set<string>();
+  const appendSystemNotice = (id: string, text: string) => {
+    const existing = slice.turnsRef.current.find((turn) =>
+      turn.role === "system" && turn.parts.some((part) => part.kind === "notice" && part.id === id),
+    );
+    if (existing) return;
+    slice.applyTurns([
+      ...slice.turnsRef.current,
+      { role: "system", parts: [{ kind: "notice", id, text }] },
+    ]);
+  };
   const commit = () => {
     const prev = slice.turnsRef.current;
     slice.applyTurns([...prev.slice(0, -1), { role: "assistant", parts: [...parts] }]);
@@ -153,6 +163,13 @@ export function createEventHandler(store: ChatStore, slice: ChatSlice, parts: Pa
           rule: event.rule,
           target: event.target,
         });
+        break;
+      }
+      case "job_notice": {
+        // 后台事件不是助手正文:独立系统回合,后续历史按同一 id 去重。
+        const text = `后台任务 · ${event.message}`;
+        appendSystemNotice(event.id, text);
+        slice.setBanner(text);
         break;
       }
       case "stopped": {

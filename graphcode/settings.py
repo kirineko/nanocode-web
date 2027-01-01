@@ -100,6 +100,11 @@ WEB_RETRY_BACKOFF = 1.5  # 重试退避基数(秒),第 n 次等 BACKOFF * 2**n
 MODEL_RETRIES = 2
 MODEL_RETRY_BACKOFF = 0.5
 MODEL_RETRY_JITTER = 0.2  # 随机抖动上限(秒),避免多会话同时撞 429/服务恢复
+# 后台事件只缓存状态摘要,不缓存完整日志;空闲会话最多保留 32 条,失败摘要最多 4000 字符。
+# 不自动另起模型请求:下次 llm_call 消费,避免一个服务反复退出导致无人值守的 token 消耗。
+MAX_NOTICES_PER_SESSION = 32
+JOB_NOTICE_LOG_LINES = 12
+JOB_NOTICE_LOG_CHARS = 4_000
 
 # Agent loop:工具循环步数上限(按 LLM 调用次数计,不用 LangGraph 的 recursion_limit 兜底)
 MAX_LLM_CALLS = 200

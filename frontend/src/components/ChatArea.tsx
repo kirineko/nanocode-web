@@ -292,6 +292,12 @@ const TurnView = memo(function TurnView(props: {
     <div className={`turn ${turn.role}`}>
       {turn.role === "user" ? (
         <UserTurn turn={turn} skillNames={props.skillNames} />
+      ) : turn.role === "system" ? (
+        <div className="system-notice" role="status">
+          {turn.parts.filter((part) => part.kind === "notice").map((part, index) => (
+            <span key={index}>{part.text}</span>
+          ))}
+        </div>
       ) : (
         <AssistantTurn turn={turn} liveTurn={liveTurn} />
       )}
@@ -357,8 +363,8 @@ const AssistantTurn = memo(function AssistantTurn(props: { turn: Turn; liveTurn:
             </div>
           ) : null;
         }
-        // 图片只出现在用户回合里
-        if (part.kind === "image") return null;
+        // 图片在用户回合、notice 在系统回合,助手只渲染正文/思考/工具卡片。
+        if (part.kind === "image" || part.kind === "notice") return null;
         return <ToolCard key={part.id || j} part={part} />;
       })}
     </div>

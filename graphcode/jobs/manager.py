@@ -12,6 +12,8 @@ import threading
 import time
 import uuid
 
+from graphcode.common.notices import publish
+from graphcode.common.runtime import publish_runtime, set_session_id
 from graphcode.jobs.job import (
     MAX_JOBS,
     STARTUP_PROBE_SECONDS,
@@ -24,6 +26,19 @@ from graphcode.jobs.job import (
 
 _session: contextvars.ContextVar[str] = contextvars.ContextVar("jobs_session", default="")
 CLI_SESSION = "cli"
+
+
+def _notify_in_session(session_id: str, event: dict) -> None:
+    """job 的 pump/stop 线程不继承 worker ContextVar,按 job 归属显式绑定后发布。"""
+    token = set_session_id(session_id)
+    try:
+        # 先保存待注入事实,再推实时 UI;worker 不在线时也不会丢掉模型通知。
+        publish(session_id, event)
+        publish_runtime(event)
+    finally:
+        from graphcode.common.runtime import reset_session_id
+
+        reset_session_id(token)
 
 
 def set_session(session_id: str | None):
@@ -115,6 +130,21 @@ class JobManager:
             if job.proc.poll() is not None:
                 break
             time.sleep(0.05)
+        # 启动探针存活 + 有端口 = 服务可能已就绪。只是信号,不替代 HTTP 健康检查;
+        # 模型仍需按需 curl/读日志,不能把「端口猜到了」说成已验证可用。
+        if job.port and job.proc.poll() is None:
+            _notify_in_session(
+                session_id,
+                {
+                    "type": "job_notice",
+                    "id": f"{job.id}:ready:{job.restarts}",
+                    "job_id": job.id,
+                    "name": job.name,
+                    "status": "ready",
+                    "port": job.port,
+                    "message": f"后台服务 {job.name} 仍在运行,检测到端口 {job.port};请按需验证 HTTP 健康。",
+                },
+            )
         return job, ""
 
     def stop(self, job_id: str) -> tuple[Job | None, str]:
@@ -134,6 +164,18 @@ class JobManager:
         with job.lock:
             job.exit_code = job.proc.returncode
             job.ended_at = time.time()
+        _notify_in_session(
+            job.session_id,
+            {
+                "type": "job_notice",
+                "id": f"{job.id}:stopped",
+                "job_id": job.id,
+                "name": job.name,
+                "status": "stopped",
+                "exit_code": job.exit_code,
+                "message": f"后台任务 {job.name} 已按请求停止(exit={job.exit_code})。",
+            },
+        )
         return job, ""
 
     def restart(self, job_id: str) -> tuple[Job | None, str]:

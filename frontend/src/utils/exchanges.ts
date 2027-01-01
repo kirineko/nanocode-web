@@ -38,6 +38,7 @@ export function groupExchanges(turns: Turn[], live: boolean): Exchange[] {
   let user: Turn | null = null;
   let acc: Turn[] = [];
   for (const turn of turns) {
+    if (turn.role === "system") continue; // 后台事件独立显示,不参与问答折叠
     if (turn.role === "user") {
       if (user || acc.length) groups.push({ user, turns: acc });
       user = turn;

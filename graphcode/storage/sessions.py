@@ -149,6 +149,9 @@ def delete_session(session_id: str) -> bool:
         pass  # checkpointer 侧没有该 thread 时可能报错,忽略
     history.delete(session_id)
     usage.delete(session_id)
+    from graphcode.common import notices
+
+    notices.clear(session_id)  # 已删会话不能在下次复用 id 时收到旧后台事件
     try:
         from graphcode.common import artifacts
 

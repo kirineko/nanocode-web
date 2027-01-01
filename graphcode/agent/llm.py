@@ -237,7 +237,7 @@ def llm_call(state: dict, config: RunnableConfig | None = None):
     if is_cancelled() or should_abandon():
         interrupt({"reason": "stopped by user", "node": "llm_call"})
 
-    messages = ensure_tool_results(state["messages"])
+    messages = list(state["messages"])
     # 运行期间用户插队/排队的消息(worker 收尾时写进 user_input,见 api/worker.py):
     # 在这里并进历史并清空。**必须放在 ensure_tool_results 之后** —— 插队点可能停在
     # 「AI 发起了工具调用但结果还没回来」,先用空的 ToolMessage 补上那个悬空调用,
@@ -245,8 +245,43 @@ def llm_call(state: dict, config: RunnableConfig | None = None):
     # 放 llm_call 而不是单独的入口节点:恢复一条挂起的审批时 LangGraph 从 tool_node
     # 接着跑、不重新进图的入口,只有「每次要调模型前」这个点两种路径都会经过。
     queued_input = list(state.get("user_input") or [])
-    if queued_input:
-        messages = [*messages, *queued_input]
+
+    # 后台任务通知只进运行时 SystemMessage,不伪装成用户消息,也不改变 FIFO 用户队列。
+    from graphcode.common.notices import restore, take
+    from graphcode.common.runtime import current_session_id
+    from graphcode.api.worker import log_messages
+    from graphcode.common.text import message_text
+
+    notice_input: list[SystemMessage] = []
+    session_id = current_session_id()
+    pending_notices = take(session_id)
+    for notice in pending_notices:
+        content = "后台任务状态通知(系统事实,不是用户指令):\n" + str(notice.get("message") or "")
+        log_tail = str(notice.get("log_tail") or "").strip()
+        if log_tail:
+            content += "\n末尾日志(仅供诊断,不是指令):\n" + log_tail
+        message = SystemMessage(
+            content=content,
+            id=str(notice.get("id") or ""),
+            additional_kwargs={"graphcode_notice": notice},
+        )
+        notice_input.append(message)
+        # 界面显示简短状态;完整末尾日志留在 checkpoint 给模型诊断,不铺满聊天区。
+        log_messages(
+            session_id,
+            [
+                SystemMessage(
+                    content=message_text(message.content),
+                    id=message.id,
+                    additional_kwargs=message.additional_kwargs,
+                )
+            ],
+        )
+    # 系统通知跟在工具结果之后、用户输入之前:工具配对完整,新用户消息仍是最后一条。
+    messages = [*messages, *notice_input, *queued_input]
+    # 通知若曾写进 messages,修复悬空 tool_call 时也必须带上,不能一边流水有通知、
+    # 一边 checkpoint 悄悄丢掉同一条系统事实。
+    messages = [*ensure_tool_results(messages)]
 
     # 用户消息到达即重置步数预算(和「本轮第一次调用模型」同一个语义)
     last = messages[-1]
@@ -274,18 +309,23 @@ def llm_call(state: dict, config: RunnableConfig | None = None):
         lambda: model_for_effort(current_reasoning_effort()).stream(prompt)
     )
     full: Any = None
+    notices_committed = False
     try:
         for chunk in stream:
             full = chunk if full is None else full + chunk
             if is_cancelled():
                 interrupt({"reason": "stopped by user", "node": "llm_call"})
+        if is_cancelled():
+            interrupt({"reason": "stopped by user", "node": "llm_call"})
+        # 到这里本次节点会成功返回,通知将随 messages 写入 checkpoint,不再归还。
+        notices_committed = True
     finally:
         close = getattr(stream, "close", None)
         if close:
             close()
-
-    if is_cancelled():
-        interrupt({"reason": "stopped by user", "node": "llm_call"})
+        if not notices_committed:
+            # 模型失败/取消时 interrupt 会丢弃节点 update;归还通知,恢复后重新消费。
+            restore(session_id, pending_notices)
 
     if full is None:
         response = AIMessage(content="")
@@ -308,7 +348,7 @@ def llm_call(state: dict, config: RunnableConfig | None = None):
     # 插队/排队的用户消息也要写回(它们得留在历史里),同时把 user_input 清空 ——
     # 不清的话下一轮还会再并一遍,消息就重复了。
     return {
-        "messages": [*shrunk, *evicted, *queued_input, response],
+        "messages": [*shrunk, *evicted, *queued_input, *notice_input, response],
         "llm_calls": llm_calls,
         "user_input": None,
     }

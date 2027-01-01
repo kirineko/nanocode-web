@@ -28,6 +28,7 @@ from graphcode.api.schemas import (
 from graphcode.api.snapshot import has_pending_work, pending_approval
 from graphcode.api.stream import conflict_response, error_stream, stream_response
 from graphcode.api.worker import agent_worker
+from graphcode.common.notices import subscribe, unsubscribe
 from graphcode.common.runtime import resolve_workspace
 from graphcode.common.skills import strip_command
 from graphcode.common.text import user_content
@@ -176,6 +177,8 @@ def chat(req: ChatRequest):
             },
         )
     events: EventQueue = EventQueue()
+    # job pump 是独立线程,靠会话订阅找到活流;worker 的 ContextVar 不会传过去。
+    notice_subscription = subscribe(session.session_id, events.put)
     handed_off = False  # 锁是否已交给 worker(交给它之后本函数绝不能再释放)
     try:
         # 人工审批开关 / 思考强度 / 工作区:请求里带了就以它为准,没有就沿用会话当前值
@@ -232,6 +235,7 @@ def chat(req: ChatRequest):
         finally:
             if session.run_events is events:
                 session.run_events = None
+            unsubscribe(session.session_id, notice_subscription)
 
     return StreamingResponse(watched(), media_type=response.media_type)
 
