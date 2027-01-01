@@ -47,6 +47,7 @@ frontend/src/
 ├─ App.tsx          页面装配(只连线)
 ├─ api.ts           后端接口调用
 ├─ constants.ts / types.ts
+├─ index.css + styles/  样式按区域分文件;index.css 只有 @import,顺序就是层叠顺序(responsive.css 必须最后)
 ├─ hooks/           useChatStore(状态容器)、useChatRun(发消息 + 事件流)、useRunControl(审批/继续/停止/压缩)、
 │                   useSessions(会话切换/工作区/开关)、useAttachments(图片)、useAppShell(启动加载 + 滚动 + 轮询)、useSidebar(开合与抽屉)
 ├─ components/      Sidebar、HeaderBar(含 Logo/审批开关/界面模式)、ChatArea(含 Markdown/思考块/工具卡/
@@ -591,7 +592,7 @@ worker 还要从它读出 reasoning 写进**界面历史流水**)。为什么放
   260px 的栏在 390px 手机上只给对话区留 130px。抽屉打开时主区域 `inert`,Esc 或点遮罩关闭,
   焦点还给开关;收着时别的会话有待审批,开关上显示提示点。
 
-几个视觉上的取舍(`Sidebar.tsx` / `index.css`):
+几个视觉上的取舍(`Sidebar.tsx` / `styles/sidebar.css`):
 
 - **一行一条**:两行卡片在 900px 高的窗口只放得下 13 条,单行放得下 17 条;
 - **打开和删除是两个并排的 `button`**:整行做成可点的 `div` 时键盘根本到不了;
