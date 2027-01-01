@@ -284,13 +284,17 @@ uv run uvicorn graphcode.api.app:app --host 127.0.0.1 --port 8001
 cd frontend && npm install && npm run dev
 ```
 
-检查与构建：
+检查与构建（和 CI 跑的是同一套）：
 
 ```bash
+uv run ruff check                  # Python lint
 uv run ty check graphcode          # Python 静态检查
+uv run pytest                      # 测试（tests/）
 cd frontend && npm run typecheck   # 前端只查类型(tsgo,比 build 快)
 cd frontend && npm run build       # 前端类型检查 + 构建
 ```
+
+推 `main` 或开 PR 时,`.github/workflows/ci.yml` 会自动跑上面这些(Python 与前端两个任务)。
 
 发布（分发名 `graphcode-cli`,**发布前必须先构建前端**,产物会打进 wheel）:
 

@@ -1677,6 +1677,37 @@ API Key(就是 DeepSeek 那一份,状态行写着 `已保存 sk-…d250 · 与�
 
 安装与常用命令见 [README.md](README.md)。
 
+## 质量门禁(lint / 类型检查 / 测试 / CI)
+
+四道门禁在本地和 CI 用**同一批命令**跑,顺序也一样,不存在「本地过、CI 红」的偏差:
+`uv run ruff check` → `uv run ty check graphcode` → `uv run pytest` → 前端
+`npm run typecheck` / `npm run build`(`ci.yml` 里拆成 Python、前端两个 job 并行)。
+本地先跑一遍是纪律:`ci.yml` 只在推 `main` / 开 PR / 手动 `workflow_dispatch` 时触发,
+推别的分支不跑(同一提交在分支和 PR 上各跑一遍纯属浪费 runner);同一 ref 连着推时
+`concurrency` 取消上一次未完成的,结论只看最新提交。
+
+`ruff` 的规则写在 `pyproject.toml` 的 `[tool.ruff]` / `[tool.ruff.lint]`,`line-length`
+按 120 列但**不卡 `E501`**:系统提示词(`agent/llm.py`)和 codemode 的工具说明
+(`agent/tools/codemode.py`)是逐行写死在字符串里的,中文注释也常是一整句「为什么」,
+硬折行只会让 diff 更吵。选 `E/F/I/B/UP/SIM/RUF` 而**不选** `ANN`、`BLE`:`ANN` 会把
+全仓补类型注解那件事混进来(`ty` 已经在管类型),`BLE` 会把清理/收尾路径上故意用的
+宽泛 `except Exception` 全标红(实测 52 处,写日志、关进程失败都不该打断主流程)。
+`RUF001`~`RUF003`(易混淆字符)是给中文全角标点留的,`SIM105` 是给 `try/except/pass`
+里那句「为什么忽略」的注释留的。
+
+其余取舍:
+
+- **`__init__.py` 放开 `F401`**:`agent/`、`storage/`、`jobs/` 的包入口只做统一出口
+  (见各自 docstring),import 是故意「不用」的,否则每个文件都得维护 `__all__`;
+- **`tests/` 还在补**:`ci.yml` 的 pytest 那步先判 `[ -d tests ]`,目录还没落地时跳过,
+  不让 CI 假红;测试补完这段判断可以删;
+- **`uv sync --locked`**:`uv.lock` 与 `pyproject.toml` 不一致时 CI 直接失败,不允许
+  runner 上偷偷重锁;
+- **ruff / pytest 在 `dev` 依赖组**(`uv sync` 默认装),版本由 `uv.lock` 锁死,本地与
+  CI 用同一个 ruff 版本,不会出现「本地新规则、CI 旧规则」的差异;
+- **`uv` 自己按 `.python-version` 装 Python 3.14**(硬门槛,见 README),CI 不用再
+  `setup-python`;前端 job 用 Node 24,与开发机一致(vite 7 要求 ≥20.19 或 ≥22.12)。
+
 ## 界面模式(精简 / 详细)
 
 顶栏右侧的「精简 / 详细」按钮控制消息区怎么显示,**默认精简**;选择存在 `localStorage`

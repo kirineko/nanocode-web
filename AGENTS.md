@@ -7,13 +7,19 @@
 ## 常用命令
 
 ```bash
-uv sync                                          # 装 Python 依赖
+uv sync                                          # 装 Python 依赖(含 dev 组:ruff / pytest)
 uv run uvicorn graphcode.api.app:app --port 8001 # 后端(开发用,带 reload 请加 --reload)
 cd frontend && npm run dev                       # 前端(vite 把 /api 代理到 8001)
 cd frontend && npm run build                     # 前端类型检查(tsgo --noEmit)+ 构建
+uv run ruff check                                # Python lint(改完必跑;加 --fix 自动改)
 uv run ty check graphcode                        # Python 静态检查(改完必跑)
+uv run pytest                                    # 测试(tests/,配置在 pyproject 的 tool.pytest)
 cd frontend && npm run typecheck                 # 只查类型,不构建(tsgo,比 build 快)
 ```
+
+CI 在 `.github/workflows/ci.yml`,跑的就是上面这几条(ruff → ty → pytest,前端 npm ci →
+build),推 `main` 或开 PR 时自动触发;**本地跑过再推**,别指望 CI 帮你发现问题。
+本地没网/不想等 CI 时按同样顺序手跑一遍即可,两边命令一致。
 
 发版走 `./release.sh`,它不进版本库(在 `.git/info/exclude` 里),别手动改它。
 
@@ -29,14 +35,23 @@ cd frontend && npm run typecheck                 # 只查类型,不构建(tsgo,�
 - 改系统提示词只改 `agent/llm.py: build_system_prompt` 一处:`llm_call`、分叉摘要
   (`compact.summarize`)、用量估算(`usage.context_usage`)都调它,三处自动一致。
 - 上下文压缩会动 checkpoint 里的消息,**界面历史流水(`messages` 表)只追加、不要删**。
+- lint 规则集中在 `pyproject.toml` 的 `[tool.ruff]` / `[tool.ruff.lint]`:加规则要么先把
+  存量改完再开,要么进 `ignore` 并写明为什么不开(实测数量、取舍)。别用 `# noqa` 悄悄绕过,
+  被忽略的规则会记在 `RUF100` 里还要再删一遍。`**/__init__.py` 的 `F401` 已放开:那些包
+  只做统一出口(见各文件 docstring),import 是故意「不用」的。
 
 ## 测试与验证
 
-仓库**没有测试框架**(零测试),所以验证靠三件套:
+验证靠四件套,全部在 `pyproject.toml` 与 `.github/workflows/ci.yml` 里固定下来:
 
-1. `uv run ty check graphcode` —— 必须通过;
-2. 前端改动:`cd frontend && npm run typecheck`(tsgo,TypeScript 原生编译器);
-3. 用临时脚本驱动真实函数/真实图跑一遍(见下)。
+1. `uv run ruff check` —— lint,必须通过;
+2. `uv run ty check graphcode` —— 静态类型检查,必须通过;
+3. `uv run pytest` —— `tests/` 下的单元测试(用临时库/临时工作区,见 `tests/conftest.py`
+   的 fixture,绝不碰真实 `~/.graphcode/`);
+4. 前端改动:`cd frontend && npm run typecheck`(tsgo,TypeScript 原生编译器)+ 下面的构建。
+
+测试覆盖不到的东西(真实图跑一遍、真实进程、界面行为)再按老办法用临时脚本验(见下),
+验完的临时文件照样要删。
 
 **前端交付前必须构建(硬要求)**:只要动了 `frontend/`,除了 `typecheck`,还必须跑
 `cd frontend && npm run build`,并确认退出码为 0。不能只报「类型检查通过」就交付:
@@ -46,6 +61,8 @@ cd frontend && npm run typecheck                 # 只查类型,不构建(tsgo,�
 
 写验证脚本的规矩:
 
+- 能沉淀成单元测试的(`tests/` 里跑得快、不碰真实环境)就写测试,别留一次性脚本;
+  脚本只留给真实图/真实进程/界面这类测试覆盖不到的东西;
 - 放 `/tmp/`(如 `/tmp/verify_xxx.py`),因为 `/tmp` 在路径级审批的豁免根里
   (见 `agent/permissions.py`),写文件不会弹审批;
 - 涉及数据库的脚本,第一行就设 `GRAPHCODE_DB` 指向临时文件
@@ -88,6 +105,8 @@ git status --short          # 除了你打算提交的改动,应该没有别的�
   `docs:` / `chore:` / `perf:`;正文分条列出改了什么、**为什么**,能放实测数字就放;
 - 代码与文档(`DESIGN.md` / `README.md`)分两个提交;一个主题一个提交,别把无关改动混进来;
 - **不要 `git push`**,除非用户明确要求;也不要用 `git commit --amend` 改已推送的提交;
+- 推之前本地把 CI 那几条跑一遍(`ruff check` / `ty check` / `pytest` / 前端 `build`),
+  CI(`.github/workflows/ci.yml`)红了先修再继续,别把红的分支往上堆提交;
 - 别提交临时文件(见上)、`dist/`、`.venv/`、数据库文件。
 
 ## 改动要同步文档
