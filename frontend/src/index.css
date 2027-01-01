@@ -1070,6 +1070,92 @@ body {
   opacity: 0.6;
 }
 
+.task-list-wrap {
+  position: relative;
+}
+
+.task-list-count {
+  color: var(--muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.task-list-panel {
+  position: absolute;
+  z-index: 30;
+  right: 0;
+  bottom: calc(100% + 8px);
+  width: min(360px, calc(100vw - 32px));
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+  box-shadow: 0 12px 36px rgb(0 0 0 / 14%);
+}
+
+.task-list-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border);
+  font-size: 13px;
+}
+
+.task-list-head > span {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.task-list-close {
+  border: 0;
+  color: var(--muted);
+  background: none;
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.task-list-items {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-height: 320px;
+  overflow-y: auto;
+  padding-top: 12px;
+}
+
+.task-list-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.task-list-mark {
+  flex: 0 0 18px;
+  color: var(--muted);
+  text-align: center;
+}
+
+.task-list-item.in_progress .task-list-mark {
+  color: var(--accent);
+}
+
+.task-list-item.done .task-list-content {
+  color: var(--muted);
+  text-decoration: line-through;
+}
+
+.task-list-note {
+  margin-top: 3px;
+  color: var(--muted);
+  font-size: 12px;
+  white-space: pre-wrap;
+}
+
 .system-notice {
   align-self: center;
   max-width: 90%;

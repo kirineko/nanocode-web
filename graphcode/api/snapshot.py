@@ -97,6 +97,7 @@ def session_state(session_id: str, running: bool = False) -> dict:
         "compaction": compaction if isinstance(compaction, dict) else None,
         # 本会话累计用量(缓存命中率用它):每次模型调用在 llm_call / summarize 里累加
         "usage": storage.usage.get(session_id),
+        "task_list": values.get("task_list") or {"items": [], "done": 0, "total": 0},
     }
 
 

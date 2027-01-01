@@ -46,6 +46,20 @@ export type NoticePart = {
 
 export type Part = TextPart | ImagePart | ReasoningPart | ToolPart | NoticePart;
 
+/** 会话级轻量任务清单:checkpoint 的当前快照,不是聊天消息 */
+export type TaskListItem = {
+  id: string;
+  content: string;
+  status: "pending" | "in_progress" | "done";
+  note: string;
+};
+
+export type TaskList = {
+  items: TaskListItem[];
+  done: number;
+  total: number;
+};
+
 /** 运行中发出的、还在后端队列里等着被消费的消息(界面先画个「排队中」的占位气泡) */
 export type QueuedInput = {
   /** 后端生成的队列 id:撤销必须按 id,相同文本可能排多次 */
@@ -96,6 +110,7 @@ export type SessionStatus = {
   compaction: CompactionInfo | null;
   /** 本会话累计用量(缓存命中率) */
   usage?: SessionUsage;
+  task_list: TaskList;
   /** after_seq 之后的新回合(追加到窗口末尾) */
   turns: Turn[];
   /** 回填到已有卡片上的工具结果 */
@@ -226,6 +241,7 @@ export type SessionDetail = SessionMeta & {
   /** 压缩后的历史摘要(空串 = 还没压缩过) */
   summary: string;
   compaction: CompactionInfo | null;
+  task_list: TaskList;
   /** 本会话累计用量(缓存命中率) */
   usage?: SessionUsage;
 };

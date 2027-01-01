@@ -183,6 +183,9 @@ export function createEventHandler(store: ChatStore, slice: ChatSlice, parts: Pa
         if (event.resumable !== undefined) slice.setCanResume(event.resumable);
         break;
       }
+      case "task_list":
+        slice.setTaskList(event.task_list);
+        break;
       case "context":
         // 后端估算的上下文占用:每次模型调用/压缩后更新
         slice.setContext((prev) => ({ ...(prev ?? DEFAULT_CONTEXT), ...event.context }));

@@ -103,6 +103,10 @@ MODEL_RETRY_JITTER = 0.2  # 随机抖动上限(秒),避免多会话同时撞 429
 # 后台事件只缓存状态摘要,不缓存完整日志;空闲会话最多保留 32 条,失败摘要最多 4000 字符。
 # 不自动另起模型请求:下次 llm_call 消费,避免一个服务反复退出导致无人值守的 token 消耗。
 MAX_NOTICES_PER_SESSION = 32
+# 轻量任务清单只保留当前执行状态,不承担项目管理:12 项、每项正文/备注各 160 字符,
+# 防止模型把整份计划书和验证日志复制进 checkpoint,反而加重上下文与状态漂移。
+TASK_LIST_MAX_ITEMS = 12
+TASK_LIST_TEXT_MAX = 160
 JOB_NOTICE_LOG_LINES = 12
 JOB_NOTICE_LOG_CHARS = 4_000
 

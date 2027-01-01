@@ -27,6 +27,7 @@ import type {
   SessionDetail,
   SessionMeta,
   SessionUsage,
+  TaskList,
   ToolResultUpdate,
   QueuedInput,
   Turn,
@@ -65,6 +66,7 @@ export type SessionState = {
   usage: SessionUsage | null;
   summary: string;
   compaction: CompactionInfo | null;
+  taskList: TaskList;
   compacting: boolean;
   /** 输入框草稿:切走再切回来不会丢 */
   input: string;
@@ -94,6 +96,7 @@ const emptyState = (): SessionState => ({
   usage: null,
   summary: "",
   compaction: null,
+  taskList: { items: [], done: 0, total: 0 },
   compacting: false,
   input: "",
   suggestion: "",
@@ -136,6 +139,8 @@ export type ChatSlice = {
   setSummary: Dispatch<SetStateAction<string>>;
   compaction: CompactionInfo | null;
   setCompaction: Dispatch<SetStateAction<CompactionInfo | null>>;
+  taskList: TaskList;
+  setTaskList: Dispatch<SetStateAction<TaskList>>;
   compacting: boolean;
   setCompacting: Dispatch<SetStateAction<boolean>>;
   input: string;
@@ -175,6 +180,7 @@ export type ChatSlice = {
     context: ContextUsage;
     summary: string;
     compaction: CompactionInfo | null;
+    task_list: TaskList;
     usage?: SessionUsage;
   }) => void;
   /** 流结束后用后端流水对齐本桶已加载的窗口(从窗口第一条开始取,不重传没加载的部分) */
@@ -322,6 +328,10 @@ export function useChatStore(): ChatStore {
         return read(k()).compaction;
       },
       setCompaction: field(k, "compaction"),
+      get taskList() {
+        return read(k()).taskList;
+      },
+      setTaskList: field(k, "taskList"),
       get compacting() {
         return read(k()).compacting;
       },
@@ -394,6 +404,7 @@ export function useChatStore(): ChatStore {
           usage: detail.usage ?? null,
           summary: detail.summary ?? "",
           compaction: detail.compaction ?? null,
+          taskList: detail.task_list ?? { items: [], done: 0, total: 0 },
           approvalRequired: Boolean(detail.approval_required),
           ...(detail.reasoning_effort ? { reasoningEffort: detail.reasoning_effort } : {}),
           ...(detail.provider ? { provider: detail.provider } : {}),
@@ -409,6 +420,7 @@ export function useChatStore(): ChatStore {
           context: status.context ?? null,
           summary: status.summary ?? "",
           compaction: status.compaction ?? null,
+          taskList: status.task_list ?? { items: [], done: 0, total: 0 },
           ...(status.usage ? { usage: status.usage } : {}),
         });
       },
@@ -563,6 +575,9 @@ export function useChatStore(): ChatStore {
     get compaction() {
       return active.compaction;
     },
+    get taskList() {
+      return active.taskList;
+    },
     get compacting() {
       return active.compacting;
     },
@@ -599,6 +614,7 @@ export function useChatStore(): ChatStore {
     setUsage: active.setUsage,
     setSummary: active.setSummary,
     setCompaction: active.setCompaction,
+    setTaskList: active.setTaskList,
     setCompacting: active.setCompacting,
     setInput: active.setInput,
     setSuggestion: active.setSuggestion,

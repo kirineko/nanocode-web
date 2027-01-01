@@ -315,6 +315,7 @@ def compact_node(state: dict, config: RunnableConfig | None = None) -> dict:
                 "skipped": True,
                 "at": time.time(),
             },
+            "task_list": state.get("task_list") or {"items": [], "done": 0, "total": 0},
         }
 
     # 上一轮压缩留下的历史文件路径(主请求的 system 提示词里就带着它,分叉摘要要复用同一前缀)
@@ -361,4 +362,6 @@ def compact_node(state: dict, config: RunnableConfig | None = None) -> dict:
         "summary": new_summary,
         "compact_request": None,
         "compaction": compaction,
+        # 清单是独立状态快照,不随被压缩的消息一起删除。
+        "task_list": state.get("task_list") or {"items": [], "done": 0, "total": 0},
     }

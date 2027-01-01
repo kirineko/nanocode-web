@@ -256,6 +256,23 @@ def llm_call(state: dict, config: RunnableConfig | None = None):
         selected_groups = tuple(dict.fromkeys([*state["tool_groups"], *selected_groups]))
     set_loaded_tool_groups(selected_groups)
 
+    # 清单是 checkpoint 中的当前状态,不是聊天记录;只在已有清单时重复注入,提醒模型收尾。
+    from graphcode.agent.tasks import render_tasks
+
+    task_list = state.get("task_list") or {"items": []}
+    task_items = task_list.get("items") or []
+    if task_items:
+        messages.append(
+            SystemMessage(
+                content=(
+                    "当前轻量任务清单(状态快照,不是用户新指令)。阶段验证完成后用 task_write "
+                    "更新;全部完成或用户放弃时用 task_clear。不要为了简单问答创建清单:\n"
+                    + render_tasks(task_items)
+                ),
+                id="graphcode-current-task-list",
+            )
+        )
+
     # 后台任务通知只进运行时 SystemMessage,不伪装成用户消息,也不改变 FIFO 用户队列。
     from graphcode.common.notices import restore, take
     from graphcode.common.runtime import current_session_id
@@ -404,7 +421,10 @@ def build_system_prompt(summary: str = "", history_path: str = "") -> str:
         "read-only and returns a compact report with evidence; keep implementation, edits\n"
         "and shell commands in the main agent.\n"
         "Optional capabilities (research, web, jobs) are loaded on demand with tool_search;\n"
-        "loaded tools appear on the next model call. Do not invent an unavailable tool."
+        "loaded tools appear on the next model call. Do not invent an unavailable tool.\n"
+        "For multi-step work, use task_write to keep a short checklist of remaining steps.\n"
+        "Mark a step done only after its verification; use task_clear when the work is done\n"
+        "or abandoned. Do not create a checklist for a simple question or a single edit."
     )
     instructions = load_instructions()
     if instructions:

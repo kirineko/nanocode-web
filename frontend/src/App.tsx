@@ -153,6 +153,7 @@ export default function App() {
               remoteRunning={store.remoteRunning}
               compacting={store.compacting}
               compaction={store.compaction}
+              taskList={store.taskList}
               summary={store.summary}
               onCompact={() => void control.compact()}
               compactDisabled={store.streaming || store.remoteRunning}

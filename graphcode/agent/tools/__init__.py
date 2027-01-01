@@ -12,6 +12,7 @@ from graphcode.agent.tools.background import job_list, job_logs, job_start, job_
 from graphcode.agent.tools.discovery import tool_search
 from graphcode.agent.tools.files import delete, edit, glob, grep, ls, read, write
 from graphcode.agent.tools.shell import bash
+from graphcode.agent.tools.tasks import task_clear, task_write
 from graphcode.agent.tools.web import web_fetch, web_search
 from graphcode.common.runtime import active_skill_tools, loaded_tool_groups
 
@@ -27,6 +28,8 @@ TOOL_GROUPS = {
 
 tools = [
     tool_search,
+    task_write,
+    task_clear,
     research_task,
     bash,
     ls,
@@ -47,7 +50,7 @@ tools = [
 tools_by_name = {each.name: each for each in tools}
 
 
-CORE_TOOLS = [tool_search, bash, ls, read, write, edit, delete, grep, glob]
+CORE_TOOLS = [tool_search, task_write, task_clear, bash, ls, read, write, edit, delete, grep, glob]
 
 
 def active_tools() -> list:

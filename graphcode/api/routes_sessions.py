@@ -154,6 +154,7 @@ def session_detail(
         "compaction": state["compaction"],
         # 本会话累计用量(缓存命中率):{calls, input_tokens, cache_hit_tokens, output_tokens, hit_rate}
         "usage": state["usage"],
+        "task_list": state["task_list"],
     }
 
 
@@ -205,6 +206,7 @@ def session_status(session_id: str, after_seq: int = 0):
         "summary": state["summary"],
         "compaction": state["compaction"],
         "usage": state["usage"],
+        "task_list": state["task_list"],
         "turns": turns,
         "tool_results": tool_results,
         # 增量被上限截断:前端不要用这批增量,改为整体对齐一次已加载窗口

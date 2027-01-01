@@ -6,7 +6,7 @@
 
 import { useState } from "react";
 import { EFFORT_HINTS, EFFORT_LABELS } from "../constants";
-import type { CompactionInfo, ProviderView, ReasoningEffort } from "../types";
+import type { CompactionInfo, ProviderView, ReasoningEffort, TaskList } from "../types";
 import { formatTokens } from "./ContextBar";
 import { SummaryPanel } from "./SummaryPanel";
 
@@ -25,6 +25,7 @@ type Props = {
   remoteRunning: boolean;
   compacting: boolean;
   compaction: CompactionInfo | null;
+  taskList: TaskList;
   summary: string;
   onCompact: () => void;
   compactDisabled: boolean;
@@ -32,6 +33,7 @@ type Props = {
 
 export function SessionTools(props: Props) {
   const [showSummary, setShowSummary] = useState(false);
+  const [showTasks, setShowTasks] = useState(false);
   return (
     <div className="session-tools">
       <ApprovalToggle
@@ -60,6 +62,19 @@ export function SessionTools(props: Props) {
 
       {props.sessionId && (
         <div className="session-tools-right">
+          {props.taskList.total > 0 && (
+            <div className="task-list-wrap">
+              <button
+                className={`context-btn task-list-toggle ${showTasks ? "active" : ""}`}
+                onClick={() => setShowTasks((value) => !value)}
+                aria-expanded={showTasks}
+                title="查看本次任务的轻量清单"
+              >
+                ☷ 清单 <span className="task-list-count">{props.taskList.done}/{props.taskList.total}</span>
+              </button>
+              {showTasks && <TaskListPanel taskList={props.taskList} onClose={() => setShowTasks(false)} />}
+            </div>
+          )}
           {props.summary && (
             <button
               className={`context-btn ${showSummary ? "active" : ""}`}
@@ -91,6 +106,32 @@ export function SessionTools(props: Props) {
           )}
         </div>
       )}
+    </div>
+  );
+}
+
+/** 当前任务清单的轻量弹出层:只读展示,模型通过工具更新,不让 UI 伪造完成状态。 */
+function TaskListPanel({ taskList, onClose }: { taskList: TaskList; onClose: () => void }) {
+  return (
+    <div className="task-list-panel" role="dialog" aria-label="任务清单">
+      <div className="task-list-head">
+        <strong>任务清单</strong>
+        <span>{taskList.done}/{taskList.total} 已完成</span>
+        <button className="task-list-close" onClick={onClose} aria-label="关闭任务清单">×</button>
+      </div>
+      <div className="task-list-items">
+        {taskList.items.map((task) => (
+          <div className={`task-list-item ${task.status}`} key={task.id}>
+            <span className="task-list-mark" aria-hidden>
+              {task.status === "done" ? "✓" : task.status === "in_progress" ? "→" : "○"}
+            </span>
+            <div>
+              <div className="task-list-content">{task.content}</div>
+              {task.note && <div className="task-list-note">{task.note}</div>}
+            </div>
+          </div>
+        ))}
+      </div>
     </div>
   );
 }

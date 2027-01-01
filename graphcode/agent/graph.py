@@ -48,6 +48,8 @@ class MessagesState(TypedDict):
     user_input: list[AnyMessage] | None
     # 本次连续任务实际绑定的可选工具组;恢复/压缩沿用,避免 schema 与主请求不一致。
     tool_groups: list[str] | None
+    # 当前用户请求的轻量清单:状态快照随 checkpoint 恢复,不进只追加消息流水。
+    task_list: dict | None
 
 
 SKIPPED_TOOL_RESULT = "error: tool call skipped (step limit reached)"
@@ -134,6 +136,7 @@ def tool_node(state: dict, config: RunnableConfig | None = None):
 
     tool = tools_by_name.get(name)
     discovered_groups: list[str] | None = None
+    task_update: dict | None = None
     if tool is None:
         observation = f"error: unknown tool: {name}"
     else:
@@ -144,6 +147,10 @@ def tool_node(state: dict, config: RunnableConfig | None = None):
                 # StructuredTool.invoke 会恢复 ContextVar,所以发现工具用结构化结果
                 # 把选择交给外层节点,而不是依赖工具内部 set ContextVar 泄漏。
                 discovered_groups = [str(group) for group in observation.get("tool_groups") or []]
+                observation = str(observation.get("content") or "")
+            elif name in {"task_write", "task_clear"} and isinstance(observation, dict):
+                # 校验失败返回 task_list=None:保留旧清单,不能让半份非法输入覆盖状态。
+                task_update = observation.get("task_list")
                 observation = str(observation.get("content") or "")
         except Exception as err:
             # 单个工具失败也必须返回 ToolMessage,否则历史会缺少配对结果
@@ -168,6 +175,17 @@ def tool_node(state: dict, config: RunnableConfig | None = None):
         # 工具发现只更新运行时状态还不够:必须进 checkpoint,下一轮 llm_call 才会
         # 用同一组工具重建 schema;普通工具调用不扩大工具集。
         update["tool_groups"] = discovered_groups
+    if task_update is not None:
+        update["task_list"] = task_update
+        if config is not None:
+            session_id = str((config.get("configurable") or {}).get("thread_id") or "")
+            # 清单只在工具节点写回时发事件;模型流无法伪造界面进度。
+            from graphcode.api.runtime import SESSIONS, SESSIONS_LOCK
+
+            with SESSIONS_LOCK:
+                session = SESSIONS.get(session_id)
+            if session is not None and session.run_events is not None:
+                session.run_events.put({"type": "task_list", "task_list": task_update})
     return update
 
 
