@@ -15,6 +15,8 @@ dependencies = [
     "langgraph>=1.0",
     "fastapi>=0.110,<1.0",
     "uvicorn>=0.27,<1.0",
+    # 网页终端走 WebSocket;只装 uvicorn 不带任何 WebSocket 实现,别靠间接依赖
+    "websockets>=14",
     "langgraph-checkpoint-sqlite>=3.2.0",
     "httpx>=0.27,<1.0",
     "wcmatch>=13.0",
@@ -26,6 +28,7 @@ dependencies = [
     "ty>=1.5.0",
     "pydantic-monty==1.7.0",
     "pywin32>=311 ; sys_platform == 'win32'",
+    "pywinpty>=3.0 ; sys_platform == 'win32'",
 ]
 
 [project.scripts]

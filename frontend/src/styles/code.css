@@ -887,6 +887,112 @@
 }
 
 /* 面板窄时文件树浮在代码上(与 CodePanel 的 NARROW_PANEL 一致) */
+/* ---------------- 终端面板 */
+.code-terminal {
+  position: relative;
+  flex: 0 0 auto;
+  /* 拖得再高也给标签栏、工具栏和几行代码留地方 */
+  max-height: calc(100% - 160px);
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--border);
+  background: #fff;
+}
+
+.code-terminal-resize {
+  position: absolute;
+  top: -3px;
+  left: 0;
+  right: 0;
+  height: 6px;
+  cursor: ns-resize;
+  z-index: 3;
+  touch-action: none;
+}
+
+.code-terminal-resize:hover,
+.code-terminal-resize:active {
+  background: var(--accent);
+  opacity: 0.35;
+}
+
+.code-terminal-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  flex: 0 0 auto;
+  padding: 0 6px 0 10px;
+}
+
+.code-terminal-title {
+  font-weight: 600;
+  margin-right: 4px;
+}
+
+.code-terminal-tabs {
+  display: flex;
+  gap: 2px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.code-terminal-tab {
+  display: flex;
+  align-items: center;
+  border-radius: 6px;
+  color: var(--muted);
+}
+
+.code-terminal-tab.active {
+  background: rgba(129, 139, 152, 0.16);
+  color: var(--text);
+}
+
+.code-panel .code-terminal-tab button {
+  border: none;
+  background: none;
+  cursor: pointer;
+  padding: 2px 4px 2px 8px;
+  white-space: nowrap;
+}
+
+.code-panel .code-terminal-tab button + button {
+  padding: 2px 6px 2px 2px;
+  opacity: 0.55;
+}
+
+.code-panel .code-terminal-tab button + button:hover {
+  opacity: 1;
+}
+
+.code-terminal-env {
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.code-terminal-screen {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.code-terminal-host {
+  width: 100%;
+  height: 100%;
+}
+
+.code-terminal-host .xterm {
+  height: 100%;
+  padding: 2px 0 2px 10px;
+}
+
+/* xterm.css 把视口层写死成黑色,四周留白处会露出来 */
+.code-terminal-host .xterm .xterm-viewport {
+  background-color: #fff;
+}
+
 @container (max-width: 560px) {
   .code-tree {
     position: absolute;

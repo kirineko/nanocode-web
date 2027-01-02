@@ -18,6 +18,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from graphcode import terminal
 from graphcode.api import (
     routes_aux,
     routes_chat,
@@ -26,6 +27,7 @@ from graphcode.api import (
     routes_jobs,
     routes_sessions,
     routes_skills,
+    routes_terminal,
 )
 from graphcode.api.security import SecurityMiddleware
 from graphcode.common.logging_setup import setup_logging
@@ -89,6 +91,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     path = setup_logging()
     logger.info("服务就绪(日志 %s)", path or "仅终端")
     yield
+    terminal.shutdown_all()
     pyls.shutdown_all()
     logger.info("服务退出")
 
@@ -160,6 +163,7 @@ for module in (
     routes_aux,
     routes_skills,
     routes_code,
+    routes_terminal,
 ):
     app.include_router(module.router)
 

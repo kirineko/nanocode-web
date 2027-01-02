@@ -26,6 +26,18 @@ async function apiFetch(url: string, init: RequestInit = {}): Promise<Response> 
   return fetch(url, { ...init, headers, mode: "same-origin" });
 }
 
+/** WebSocket 握手设不了请求头,token 放进子协议;放查询串会进服务端日志。 */
+export function openSocket(path: string): WebSocket {
+  const url = new URL(path, window.location.href);
+  url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+  const protocols = ["graphcode"];
+  if (apiToken) {
+    const encoded = btoa(String.fromCharCode(...new TextEncoder().encode(apiToken)));
+    protocols.push(`token.${encoded.replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "")}`);
+  }
+  return new WebSocket(url, protocols);
+}
+
 /** img 无法设置凭据头,用与历史接口相同的请求方式读取会话图片。 */
 export async function fetchSessionImage(src: string, signal: AbortSignal): Promise<Blob> {
   const response = await apiFetch(src, { signal, redirect: "error" });

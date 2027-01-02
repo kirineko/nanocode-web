@@ -297,6 +297,19 @@ CODE_TY_DOCS = 32  # 单个服务器保持打开的文档数
 CODE_TY_TIMEOUT = 10.0  # 单次查询秒数;本仓库实测跳转/悬停 <10ms,首次语义着色约 120ms
 CODE_TY_FRAME_BYTES = 32 * 1024 * 1024  # 大文件的语义着色比诊断回包大得多
 CODE_SYNC_INTERVAL = 1.0  # 两次磁盘改动扫描的最短间隔,连续悬停不重复扫
+
+# ---- 终端(代码查看器底部,见 terminal/pty.py)
+TERMINAL_MAX = 8  # 同时存在的终端数,防止页面出错时无限起 shell
+TERMINAL_STOP_TIMEOUT = 1.0  # 关闭时发 SIGHUP 后等多久再 SIGKILL;交互 shell 正常几十毫秒就退出
+# 发给页面还没渲染完的字节数超过 HIGH 就暂停读取(程序写满终端缓冲后自然阻塞),降到 LOW 再继续。
+# 不限的话 `yes` 这类输出会让浏览器内存暴涨,Ctrl+C 也要等积压渲染完才生效。
+TERMINAL_OUTPUT_HIGH = 512 * 1024
+TERMINAL_OUTPUT_LOW = 128 * 1024
+TERMINAL_INPUT_MAX = 4 * 1024 * 1024  # 程序不读输入时最多积压这么多,超出丢弃(正常粘贴远小于它)
+# 激活命令要等 shell 的启动脚本跑完再发:有过输出且安静 QUIET 秒算就绪,最多等 TIMEOUT 秒。
+# 本机登录 zsh 约 1.1s 出现提示符。
+TERMINAL_READY_QUIET = 0.3
+TERMINAL_READY_TIMEOUT = 5.0
 # 补全每敲一个字请求一次。实测 ty 的自动导入一次回 178 项 80KB,大头是文档
 CODE_COMPLETION_MAX = 300
 CODE_COMPLETION_DOC_CHARS = 2000

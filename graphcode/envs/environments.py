@@ -7,6 +7,7 @@
 import json
 import logging
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -387,18 +388,69 @@ def _activate(variables: dict[str, str], env: PyEnv) -> None:
     variables["PATH"] = os.pathsep.join([*dirs, variables.get("PATH", "")])
 
 
+def _drop_own(variables: dict[str, str]) -> None:
+    """`uv run graphcode` 把应用自身环境排在 PATH 最前,子进程里的 python 会用到它的依赖。"""
+    if (current := variables.get("VIRTUAL_ENV")) and _is_own(current):
+        _deactivate(variables, "VIRTUAL_ENV", "venv")
+
+
 def process_env(cwd: str) -> dict[str, str] | None:
     """工作区里运行命令用的完整环境变量;None 表示原样继承。出错不能挡住命令本身。"""
     try:
         base = Path(cwd).resolve()
         choice = resolve(base, base)
         variables = dict(os.environ)
-        # `uv run graphcode` 把应用自身环境排在 PATH 最前,命令里的 python 会用到它的依赖
-        if (current := variables.get("VIRTUAL_ENV")) and _is_own(current):
-            _deactivate(variables, "VIRTUAL_ENV", "venv")
+        _drop_own(variables)
         if choice.env and choice.source in APPLIED_SOURCES:
             _activate(variables, choice.env)
         return None if variables == dict(os.environ) else variables
     except Exception:
         logger.warning("准备 Python 环境变量失败,沿用当前环境", exc_info=True)
         return None
+
+
+# ---------------------------------------------------------------- 终端
+def terminal_env(cwd: str) -> tuple[dict[str, str], Choice]:
+    """交互终端的环境变量和实际选中的环境。
+
+    POSIX 下不预先激活:登录 shell 的启动脚本会重排 PATH(macOS 的 path_helper、conda init),
+    要等 shell 起来后执行 activation_command;提前改变量还会让 deactivate 复原不干净。
+    Windows 的 PowerShell / cmd 不重排,直接改变量。
+    """
+    try:
+        base = Path(cwd).resolve()
+        choice = resolve(base, base)
+    except Exception:
+        logger.warning("解析终端的 Python 环境失败", exc_info=True)
+        choice = Choice(None, "none")
+    variables = dict(os.environ)
+    _drop_own(variables)
+    if WINDOWS and choice.env and choice.source in APPLIED_SOURCES:
+        _activate(variables, choice.env)
+    return variables, choice
+
+
+def activation_command(shell: str, choice: Choice) -> str:
+    """在已经启动的 POSIX shell 里激活所选环境的一行命令;不需要激活时返回空串。"""
+    env = choice.env
+    if WINDOWS or not env or choice.source not in APPLIED_SOURCES:
+        return ""
+    name = Path(shell).name
+    bin_dir = _bin_dirs(env.kind, Path(env.prefix), env.executable)[0]
+    if name == "fish":
+        prepend = f"set -gx PATH {shlex.quote(bin_dir)} $PATH"
+    elif name in ("csh", "tcsh"):
+        prepend = f"setenv PATH {shlex.quote(bin_dir)}:$PATH"
+    else:
+        prepend = f"export PATH={shlex.quote(bin_dir)}:\"$PATH\""
+    if env.kind == "venv":
+        suffix = {"fish": "activate.fish", "csh": "activate.csh", "tcsh": "activate.csh"}.get(name, "activate")
+        script = Path(bin_dir) / suffix
+        if script.is_file():
+            source = "." if name in ("sh", "dash") else "source"
+            return f"{source} {shlex.quote(str(script))}"
+    if env.kind == "conda" and name not in ("csh", "tcsh"):
+        activate = f"conda activate {shlex.quote(env.prefix)}"
+        # 没做过 conda init 的 shell 里 conda activate 会失败,退回只改 PATH
+        return f"{activate}; or {prepend}" if name == "fish" else f"{activate} || {prepend}"
+    return prepend

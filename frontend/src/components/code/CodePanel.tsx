@@ -9,6 +9,15 @@ import { baseName, FileIcon } from "./FileIcon";
 import { FileTree } from "./FileTree";
 import { FontPicker } from "./FontPicker";
 import { QuickOpen } from "./QuickOpen";
+import TerminalPanel, { readTerminalHeight } from "./TerminalPanel";
+import {
+  hideTerminals,
+  newTerminal,
+  runInTerminal,
+  setTerminalFont,
+  showTerminals,
+  useTerminals,
+} from "./terminals";
 import {
   diagnose,
   discardDoc,
@@ -107,6 +116,8 @@ export default function CodePanel(props: Props) {
   const [font, setFont] = useState(readCodeFont);
   const [quick, setQuick] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
+  const [terminalHeight, setTerminalHeight] = useState(readTerminalHeight);
+  const terminals = useTerminals(workspace);
   const panelRef = useRef<HTMLDivElement>(null);
   const hostRef = useRef<HTMLDivElement>(null);
   const editorRef = useRef<monaco.editor.IStandaloneCodeEditor | null>(null);
@@ -262,6 +273,26 @@ export default function CodePanel(props: Props) {
     scheduleDiagnose();
   };
 
+  const inTerminal = () => Boolean(document.activeElement?.closest(".code-terminal-screen"));
+  // 和 VSCode 的 ⌃` 一样:没打开就打开,打开了但焦点不在终端就聚焦,在终端里就收起
+  const toggleTerminal = () => {
+    if (terminals.open && inTerminal()) {
+      hideTerminals(workspace);
+      editorRef.current?.focus();
+    } else {
+      showTerminals(workspace);
+    }
+  };
+  const runFile = async () => {
+    const path = memory.active;
+    await save();
+    const doc = findDoc(workspace, path);
+    // 保存冲突时磁盘上不是眼前的内容,别拿旧版本去跑
+    if (!doc || isDirty(doc)) return;
+    runInTerminal(workspace, path);
+    editorRef.current?.focus();
+  };
+
   const closeTab = (path: string) => {
     const doc = findDoc(workspace, path);
     const unsaved = doc !== undefined && isDirty(doc);
@@ -322,6 +353,7 @@ export default function CodePanel(props: Props) {
   const changeFont = (next: CodeFont) => {
     saveCodeFont(next);
     setFont(next);
+    setTerminalFont(next);
   };
   const showOutline = () => {
     editorRef.current?.focus();
@@ -459,10 +491,17 @@ export default function CodePanel(props: Props) {
       event.stopPropagation();
       action();
     };
+    if (event.ctrlKey && !event.metaKey && !event.altKey && event.code === "Backquote") {
+      return handle(() => (event.shiftKey ? newTerminal(workspace) : toggleTerminal()));
+    }
+    const terminalFocused = inTerminal();
+    // Windows / Linux 的 Ctrl 组合键在终端里是给 shell 的(Ctrl+P 是上一条命令)
+    if (terminalFocused && !IS_MAC) return;
     const mod = IS_MAC ? event.metaKey : event.ctrlKey;
     if (mod && !event.shiftKey && !event.altKey && event.code === "KeyP") {
       return handle(() => setQuick(true));
     }
+    if (terminalFocused) return;
     // 其余快捷键只在焦点位于查看器里时接管,别抢输入框的按键
     if (!panelRef.current?.contains(document.activeElement)) return;
     if (mod && !event.shiftKey && !event.altKey && event.code === "KeyS") {
@@ -619,6 +658,21 @@ export default function CodePanel(props: Props) {
             ))}
           </div>
         </nav>
+        {isPython && !library && (
+          <button type="button" className="code-text-btn code-run" onClick={() => void runFile()} title="保存并在终端里运行当前文件">
+            ▷ 运行
+          </button>
+        )}
+        <button
+          type="button"
+          className={`code-text-btn ${terminals.open ? "on" : ""}`}
+          aria-pressed={terminals.open}
+          disabled={!ready}
+          onClick={() => (terminals.open ? hideTerminals(workspace) : showTerminals(workspace))}
+          title="终端 (⌃`)"
+        >
+          终端
+        </button>
         {dirty && (
           <button type="button" className="code-text-btn code-save" onClick={() => void save()} title={`保存 (${MOD}S)`}>
             保存
@@ -698,6 +752,8 @@ export default function CodePanel(props: Props) {
                   <dd>⇧F12</dd>
                   <dt>跳到类或函数</dt>
                   <dd>{MOD}⇧O</dd>
+                  <dt>终端</dt>
+                  <dd>⌃`</dd>
                 </dl>
               ) : (
                 "载入编辑器…"
@@ -717,6 +773,10 @@ export default function CodePanel(props: Props) {
           />
         )}
       </div>
+
+      {terminals.open && ready && (
+        <TerminalPanel workspace={workspace} height={terminalHeight} onHeight={setTerminalHeight} />
+      )}
 
       <div className="code-status">
         <span className="code-status-root" title={workspace}>
