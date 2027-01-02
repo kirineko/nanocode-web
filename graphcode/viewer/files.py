@@ -9,8 +9,15 @@ import threading
 from contextlib import suppress
 from pathlib import Path
 
+from graphcode.common.images import sniff_mime
 from graphcode.common.paths import file_write_lock
-from graphcode.settings import CODE_FILE_BYTES, CODE_HIDDEN_NAMES, CODE_LIST_MAX, IGNORE_DIRS
+from graphcode.settings import (
+    CODE_FILE_BYTES,
+    CODE_HIDDEN_NAMES,
+    CODE_IMAGE_BYTES,
+    CODE_LIST_MAX,
+    IGNORE_DIRS,
+)
 
 HIDDEN = IGNORE_DIRS | CODE_HIDDEN_NAMES
 
@@ -60,18 +67,23 @@ def _digest(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()[:16]
 
 
-def _read_bytes(path: Path) -> bytes:
+def _read_capped(path: Path, limit: int) -> bytes:
     try:
         if not stat.S_ISREG(path.stat().st_mode):
             raise ViewerError("只能打开普通文件")
         with path.open("rb") as f:
-            data = f.read(CODE_FILE_BYTES + 1)
+            data = f.read(limit + 1)
     except FileNotFoundError as exc:
         raise MissingFile("文件不存在或已删除") from exc
     except OSError as exc:
         raise ViewerError(f"读取失败: {exc.strerror or exc}") from exc
-    if len(data) > CODE_FILE_BYTES:
-        raise ViewerError(f"文件超过 {CODE_FILE_BYTES // 1024 // 1024} MB,不在查看器里打开")
+    if len(data) > limit:
+        raise ViewerError(f"文件超过 {limit // 1024 // 1024} MB,不在查看器里打开")
+    return data
+
+
+def _read_bytes(path: Path) -> bytes:
+    data = _read_capped(path, CODE_FILE_BYTES)
     if b"\0" in data:
         raise ViewerError("二进制文件,无法显示")
     return data
@@ -89,6 +101,16 @@ def read_text(root: Path, path: Path) -> tuple[str, str, bool]:
         return data.decode("utf-8-sig"), _digest(data), _own_source(root, path)
     except UnicodeDecodeError:
         return data.decode("utf-8-sig", errors="replace"), _digest(data), False
+
+
+def read_image(root: Path, path: Path) -> tuple[bytes, str, str]:
+    """预览用的图片:返回 (内容, MIME, 版本号)。类型看文件头,SVG 是文本,只能看后缀。"""
+    with file_write_lock:
+        data = _read_capped(path, CODE_IMAGE_BYTES)
+    media = "image/svg+xml" if path.suffix.lower() == ".svg" else sniff_mime(data)
+    if media is None:
+        raise ViewerError("不是有效的 PNG / JPEG / GIF / WebP 图片")
+    return data, media, _digest(data)
 
 
 def _existing(path: Path) -> bytes | None:
@@ -139,6 +161,46 @@ def write_text(root: Path, path: Path, content: str, base: str) -> tuple[bool, s
         except OSError as exc:
             raise ViewerError(f"保存失败: {exc.strerror or exc}") from exc
         return True, _digest(data)
+
+
+def create_entry(root: Path, parent: str, name: str, directory: bool) -> str:
+    """在工作区里新建空文件或目录,返回显示路径。名字可以带 `/`,缺的上级目录一起建。"""
+    name = name.strip()
+    relative = Path(name)
+    if not relative.parts:
+        raise ViewerError("请输入名称")
+    if relative.anchor or ".." in relative.parts:
+        raise ViewerError("名称不能是绝对路径,也不能包含 ..")
+    if not directory and name.endswith(("/", os.sep)):
+        raise ViewerError("文件名不能以 / 结尾")
+    wanted = resolve_file(root, parent or ".") / relative
+    try:
+        path = wanted.resolve()
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise ViewerError("路径无法解析") from exc
+    if not path.is_relative_to(root):
+        raise ViewerError("只能在工作区内新建")
+    # 保留对输入名称的检查,也查父目录和符号链接的实际目标,免得建出树里看不到的只读文件。
+    hidden = HIDDEN.intersection(relative.parts) | HIDDEN.intersection(path.relative_to(root).parts)
+    if hidden:
+        raise ViewerError(f"「{min(hidden)}」是查看器忽略的名称,建出来也看不到")
+    with file_write_lock:
+        try:
+            # lexists:指向不存在目标的符号链接也算占了名字
+            if os.path.lexists(wanted):
+                raise FileExistsError
+            if blocker := next((p for p in path.parents if p.is_file()), None):
+                raise ViewerError(f"「{display_path(root, blocker)}」是文件,不能在它下面新建")
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if directory:
+                path.mkdir()
+            else:
+                path.open("xb").close()
+        except FileExistsError as exc:
+            raise ViewerError(f"「{name}」已经存在") from exc
+        except OSError as exc:
+            raise ViewerError(f"新建失败: {exc.strerror or exc}") from exc
+    return display_path(root, path)
 
 
 def list_dir(root: Path, raw: str) -> list[dict]:

@@ -8,7 +8,7 @@ import logging
 import os
 from pathlib import Path
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Response
 from pydantic import BaseModel
 
 from graphcode import envs
@@ -87,11 +87,14 @@ def code_files(workspace: str = ""):
 
 
 @router.get("/api/code/file")
-def code_file(path: str, workspace: str = "", known: str = ""):
+def code_file(path: str, workspace: str = "", known: str = "", resolve_only: bool = False):
     """读一个文件。known 是前端手里的版本号,没变就不回传内容。"""
     try:
         root = _root(workspace)
         target = files.resolve_file(root, path)
+        # 图片建标签前也要和源码共用规范路径,但不能按文本读取二进制或大图。
+        if resolve_only:
+            return {"ok": True, "path": files.display_path(root, target)}
         text, version, editable = files.read_text(root, target)
     except files.MissingFile as err:
         return {**_fail(err), "missing": True}
@@ -106,6 +109,28 @@ def code_file(path: str, workspace: str = "", known: str = ""):
     if known == version:
         return {**body, "unchanged": True}
     return {**body, "content": text, "editable": editable}
+
+
+@router.get("/api/code/image")
+def code_image(path: str, workspace: str = "", known: str = ""):
+    """图片原始字节;版本号没变回 204,出错回 JSON。"""
+    try:
+        root = _root(workspace)
+        data, media, version = files.read_image(root, files.resolve_file(root, path))
+    except files.MissingFile as err:
+        return {**_fail(err), "missing": True}
+    except files.ViewerError as err:
+        return _fail(err)
+    headers = {
+        "X-Graphcode-Version": version,
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
+        # SVG 能带脚本:直接访问这个地址时不能让它以本应用的身份运行
+        "Content-Security-Policy": "sandbox",
+    }
+    if known == version:
+        return Response(status_code=204, headers=headers)
+    return Response(data, media_type=media, headers=headers)
 
 
 def _locations(root: Path, result) -> list[dict]:
@@ -147,6 +172,24 @@ def code_save(body: SaveBody):
         return {"ok": False, "conflict": True, "version": version, "error": "磁盘上的文件已经变了"}
     logger.info("查看器保存文件 %s(%d 字符)", files.display_path(root, target), len(body.content))
     return {"ok": True, "version": version}
+
+
+class CreateBody(BaseModel):
+    name: str
+    parent: str = ""  # 工作区内的目录,空串是工作区根
+    directory: bool = False
+    workspace: str = ""
+
+
+@router.post("/api/code/create")
+def code_create(body: CreateBody):
+    try:
+        root = _root(body.workspace)
+        path = files.create_entry(root, body.parent, body.name, body.directory)
+    except files.ViewerError as err:
+        return _fail(err)
+    logger.info("查看器新建%s %s", "目录" if body.directory else "文件", path)
+    return {"ok": True, "path": path}
 
 
 class ReleaseBody(BaseModel):

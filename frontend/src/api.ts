@@ -744,6 +744,39 @@ export function fetchCodeFile(
   return getJson(`/api/code/file?${codeQuery({ workspace, path, known })}`);
 }
 
+export function resolveCodePath(
+  workspace: string,
+  path: string,
+): Promise<{ ok: true; path: string } | { ok: false; error: string }> {
+  return getJson(`/api/code/file?${codeQuery({ workspace, path, resolve_only: "true" })}`);
+}
+
+export type CodeImageResponse =
+  | { kind: "same" }
+  | { kind: "image"; blob: Blob; version: string }
+  | { kind: "error"; error: string; missing: boolean };
+
+/** 图片原始字节;要带 token 头,所以不能直接拿地址当 img 的 src */
+export async function fetchCodeImage(
+  workspace: string,
+  path: string,
+  known: string,
+  signal: AbortSignal,
+): Promise<CodeImageResponse> {
+  const res = await apiFetch(`/api/code/image?${codeQuery({ workspace, path, known })}`, { signal });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  if (res.status === 204) return { kind: "same" };
+  if (res.headers.get("content-type")?.startsWith("application/json")) {
+    const body = (await res.json()) as { error?: string; missing?: boolean };
+    return { kind: "error", error: body.error || "读取失败", missing: Boolean(body.missing) };
+  }
+  return {
+    kind: "image",
+    blob: await res.blob(),
+    version: res.headers.get("x-graphcode-version") ?? "",
+  };
+}
+
 export type PythonQuery = {
   workspace: string;
   path: string;
@@ -783,6 +816,15 @@ export function saveCodeFile(
   base: string,
 ): Promise<{ ok: boolean; error?: string; conflict?: boolean; version?: string }> {
   return postCode("/api/code/file", { workspace, path, content, base });
+}
+
+export function createCodeEntry(
+  workspace: string,
+  parent: string,
+  name: string,
+  directory: boolean,
+): Promise<{ ok: boolean; error?: string; path?: string }> {
+  return postCode("/api/code/create", { workspace, parent, name, directory });
 }
 
 /** 放弃未保存的修改。keepalive:关页面时也要发得出去 */

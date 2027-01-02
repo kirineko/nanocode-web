@@ -3,11 +3,14 @@
  *  没保存的内容留在 monaco.ts 的文件模型里。 */
 
 import { useEffect, useReducer, useRef, useState } from "react";
+import { resolveCodePath } from "../../api";
 import { readFlag, saveFlag } from "../../constants";
 import { EnvPicker } from "./EnvPicker";
 import { baseName, FileIcon } from "./FileIcon";
 import { FileTree } from "./FileTree";
 import { FontPicker } from "./FontPicker";
+import { ImageView, isImagePath } from "./ImageView";
+import type { ImageInfo } from "./ImageView";
 import { QuickOpen } from "./QuickOpen";
 import TerminalPanel, { readTerminalHeight } from "./TerminalPanel";
 import {
@@ -66,6 +69,8 @@ type Memory = {
   active: string;
   expanded: Set<string>;
   views: Map<string, monaco.editor.ICodeEditorViewState | null>;
+  /** 选择看源码的 SVG;其余图片和 SVG 默认走预览 */
+  source: Set<string>;
   back: Spot[];
   forward: Spot[];
 };
@@ -83,10 +88,24 @@ function crumbParts(path: string, library: boolean): string[] {
   return stdlib >= 0 ? parts.slice(stdlib) : parts;
 }
 
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
+
 function memoryOf(workspace: string): Memory {
   let memory = memories.get(workspace);
   if (!memory) {
-    memory = { tabs: [], active: "", expanded: new Set(), views: new Map(), back: [], forward: [] };
+    memory = {
+      tabs: [],
+      active: "",
+      expanded: new Set(),
+      views: new Map(),
+      source: new Set(),
+      back: [],
+      forward: [],
+    };
     memories.set(workspace, memory);
   }
   return memory;
@@ -117,6 +136,9 @@ export default function CodePanel(props: Props) {
   const [quick, setQuick] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
   const [terminalHeight, setTerminalHeight] = useState(readTerminalHeight);
+  const [imageTick, setImageTick] = useState(0);
+  const [imageInfo, setImageInfo] = useState<ImageInfo | null>(null);
+  const [actualSize, setActualSize] = useState(false);
   const terminals = useTerminals(workspace);
   const panelRef = useRef<HTMLDivElement>(null);
   const hostRef = useRef<HTMLDivElement>(null);
@@ -124,6 +146,8 @@ export default function CodePanel(props: Props) {
   const ticketRef = useRef(0);
   const diagnoseTimerRef = useRef(0);
 
+  const showsImage = (path: string) => isImagePath(path) && !memory.source.has(path);
+  const preview = memory.active !== "" && showsImage(memory.active);
   const activeDoc = memory.active ? findDoc(workspace, memory.active) : undefined;
   const isPython = activeDoc?.model.getLanguageId() === "python";
   const dirty = activeDoc ? isDirty(activeDoc) : false;
@@ -175,12 +199,21 @@ export default function CodePanel(props: Props) {
       scheduleDiagnose,
     );
   };
-  const refreshActive = () => void refresh(findDoc(workspace, memory.active));
+  const refreshActive = () => {
+    setImageTick((n) => n + 1);
+    void refresh(findDoc(workspace, memory.active));
+  };
   const onEnvironmentChange = () => {
     refreshSemantics();
     scheduleDiagnose();
     void updateCrumbs();
   };
+
+  /** 当前看的位置,记进前进/后退历史;图片没有光标,记在开头 */
+  const here = (): Spot | null =>
+    memory.active
+      ? { path: memory.active, position: editorRef.current?.getPosition() ?? { lineNumber: 1, column: 1 } }
+      : null;
 
   const openPath = async (
     path: string,
@@ -190,42 +223,68 @@ export default function CodePanel(props: Props) {
     const editor = editorRef.current;
     if (!editor) return;
     const ticket = ++ticketRef.current;
-    let doc: Doc;
+    const stale = () => ticket !== ticketRef.current || editor !== editorRef.current;
+    let doc: Doc | undefined;
     try {
-      doc = await loadDoc(workspace, path);
+      // 图片不经过 loadDoc。首次打开先解析别名,让标签、源码模式和草稿共用一个键。
+      if (isImagePath(path) && !memory.tabs.includes(path)) {
+        const resolved = await resolveCodePath(workspace, path);
+        if (stale()) return;
+        if (!resolved.ok) throw new Error(resolved.error);
+        path = resolved.path;
+      }
+      doc = showsImage(path) ? findDoc(workspace, path) : await loadDoc(workspace, path);
     } catch (error) {
+      if (stale()) return;
       setBanner(`${baseName(path)}:${error instanceof Error ? error.message : String(error)}`);
+      // SVG 源码打不开(比如太大)时退回预览,别留一个空白编辑区
+      if (memory.source.delete(path)) render();
       return;
     }
-    // 连点两个文件时只认后点的那个
-    if (ticket !== ticketRef.current || editor !== editorRef.current) {
+    if (stale()) {
       scheduleCleanup();
       return;
     }
-    doc.tab = true;
+    if (doc) doc.tab = true;
+    const opened = doc?.path ?? path;
     setBanner("");
     const model = editor.getModel();
     const current = model ? docOf(model.uri) : undefined;
-    const position = editor.getPosition();
-    if (record && current && position && (current !== doc || target)) {
-      memory.back = [...memory.back, { path: current.path, position }].slice(-HISTORY_LIMIT);
+    const from = here();
+    if (record && from && (from.path !== opened || target)) {
+      memory.back = [...memory.back, from].slice(-HISTORY_LIMIT);
       memory.forward = [];
     }
-    if (!memory.tabs.includes(doc.path)) {
+    if (!memory.tabs.includes(opened)) {
       const at = memory.tabs.indexOf(memory.active) + 1;
-      memory.tabs = [...memory.tabs.slice(0, at), doc.path, ...memory.tabs.slice(at)];
+      memory.tabs = [...memory.tabs.slice(0, at), opened, ...memory.tabs.slice(at)];
     }
-    memory.active = doc.path;
-    if (!doc.external) {
-      const parts = doc.path.split("/");
+    if (memory.active !== opened) {
+      setImageInfo(null);
+      setActualSize(false);
+    }
+    memory.active = opened;
+    if (!doc?.external) {
+      const parts = opened.split("/");
       for (let i = 1; i < parts.length; i++) memory.expanded.add(parts.slice(0, i).join("/"));
     }
-    if (current !== doc) {
+    const shown = showsImage(opened) ? undefined : doc;
+    if (current !== shown) {
       if (current) memory.views.set(current.path, editor.saveViewState());
-      editor.setModel(doc.model);
-      applyAccess(doc);
-      const view = memory.views.get(doc.path);
-      if (view && !target) editor.restoreViewState(view);
+      editor.setModel(shown?.model ?? null);
+      if (shown) {
+        applyAccess(shown);
+        const view = memory.views.get(shown.path);
+        if (view && !target) editor.restoreViewState(view);
+        // 换模型不触发光标事件,不同步的话状态栏还是上一个文件的行列
+        setCursor(editor.getPosition() ?? { lineNumber: 1, column: 1 });
+      }
+    }
+    if (!shown) {
+      setCrumbs([]);
+      render();
+      void refresh(doc);
+      return;
     }
     if (target) {
       if ("startLineNumber" in target) {
@@ -239,7 +298,7 @@ export default function CodePanel(props: Props) {
     editor.focus();
     render();
     void updateCrumbs();
-    void refresh(doc).then(scheduleDiagnose);
+    void refresh(shown).then(scheduleDiagnose);
   };
   const openRef = useRef(openPath);
   openRef.current = openPath;
@@ -248,6 +307,17 @@ export default function CodePanel(props: Props) {
     setQuick(false);
     if ((panelRef.current?.clientWidth ?? 0) < NARROW_PANEL) setTreeOpen(false);
     void openPath(path);
+  };
+  const onCreated = (path: string, directory: boolean) => {
+    const parts = path.split("/");
+    for (let i = 1; i < parts.length; i++) memory.expanded.add(parts.slice(0, i).join("/"));
+    setRefreshKey((n) => n + 1);
+    // 新建的 SVG 是空文件,直接进源码好往里写
+    if (/\.svg$/i.test(path)) memory.source.add(path);
+    if (directory) render();
+    else openFromList(path);
+    // 新模块会让别的文件里「找不到导入」的报错消失
+    scheduleDiagnose();
   };
 
   const save = async (force = false) => {
@@ -302,6 +372,7 @@ export default function CodePanel(props: Props) {
     const index = memory.tabs.indexOf(path);
     memory.tabs = memory.tabs.filter((tab) => tab !== path);
     memory.views.delete(path);
+    memory.source.delete(path);
     if (memory.active === path) {
       memory.active = "";
       editorRef.current?.setModel(null);
@@ -319,11 +390,15 @@ export default function CodePanel(props: Props) {
     const from = direction === "back" ? memory.back : memory.forward;
     const spot = from.pop();
     if (!spot) return;
-    const position = editorRef.current?.getPosition();
-    if (memory.active && position) {
-      (direction === "back" ? memory.forward : memory.back).push({ path: memory.active, position });
-    }
+    const current = here();
+    if (current) (direction === "back" ? memory.forward : memory.back).push(current);
     void openPath(spot.path, spot.position, false);
+  };
+
+  const togglePreview = () => {
+    const path = memory.active;
+    if (!memory.source.delete(path)) memory.source.add(path);
+    void openPath(path, undefined, false);
   };
 
   const toggleTree = () => {
@@ -678,13 +753,26 @@ export default function CodePanel(props: Props) {
             保存
           </button>
         )}
-        <button type="button" className="code-text-btn" disabled={!isPython} onClick={showOutline} title={`大纲:跳到类或函数 (${MOD}⇧O)`}>
-          大纲
-        </button>
-        <button type="button" className={`code-text-btn ${wrap ? "on" : ""}`} aria-pressed={wrap} onClick={toggleWrap} title={`自动换行 (${IS_MAC ? "⌥" : "Alt+"}Z)`}>
-          换行
-        </button>
-        <FontPicker font={font} onChange={changeFont} />
+        {/\.svg$/i.test(memory.active) && (
+          <button type="button" className={`code-text-btn ${preview ? "on" : ""}`} aria-pressed={preview} onClick={togglePreview} title="在图片预览和源码之间切换">
+            预览
+          </button>
+        )}
+        {preview ? (
+          <button type="button" className={`code-text-btn ${actualSize ? "on" : ""}`} aria-pressed={actualSize} onClick={() => setActualSize(!actualSize)} title="关闭时缩放到适应窗口">
+            原始大小
+          </button>
+        ) : (
+          <>
+            <button type="button" className="code-text-btn" disabled={!isPython} onClick={showOutline} title={`大纲:跳到类或函数 (${MOD}⇧O)`}>
+              大纲
+            </button>
+            <button type="button" className={`code-text-btn ${wrap ? "on" : ""}`} aria-pressed={wrap} onClick={toggleWrap} title={`自动换行 (${IS_MAC ? "⌥" : "Alt+"}Z)`}>
+              换行
+            </button>
+            <FontPicker font={font} onChange={changeFont} />
+          </>
+        )}
         <button type="button" className="code-text-btn" onClick={refreshAll} title="重新读取磁盘上的文件">
           刷新
         </button>
@@ -732,10 +820,22 @@ export default function CodePanel(props: Props) {
               render();
             }}
             onOpen={openFromList}
+            onCreated={onCreated}
           />
         )}
         <div className="code-editor-wrap">
           <div className="code-editor" ref={hostRef} />
+          {preview && ready && (
+            <ImageView
+              key={memory.active}
+              workspace={workspace}
+              path={memory.active}
+              revision={refreshKey + imageTick}
+              draft={activeDoc && dirty ? activeDoc.model.getValue() : undefined}
+              actualSize={actualSize}
+              onInfo={setImageInfo}
+            />
+          )}
           {!memory.active && (
             <div className="code-empty">
               {ready ? (
@@ -799,7 +899,15 @@ export default function CodePanel(props: Props) {
         )}
         <span className="code-status-space" />
         <EnvPicker workspace={workspace} running={running} onChange={onEnvironmentChange} />
-        {activeDoc && (
+        {preview && imageInfo && (
+          <>
+            <span>
+              {imageInfo.width} × {imageInfo.height}
+            </span>
+            <span>{formatBytes(imageInfo.bytes)}</span>
+          </>
+        )}
+        {activeDoc && !preview && (
           <>
             <span>
               行 {cursor.lineNumber},列 {cursor.column}
@@ -815,7 +923,9 @@ export default function CodePanel(props: Props) {
             )}
           </>
         )}
-        {activeDoc && <span>{!activeDoc.editable ? "只读" : dirty ? "未保存" : "可编辑"}</span>}
+        {activeDoc && (!preview || dirty) && (
+          <span>{!activeDoc.editable ? "只读" : dirty ? "未保存" : "可编辑"}</span>
+        )}
       </div>
     </div>
   );

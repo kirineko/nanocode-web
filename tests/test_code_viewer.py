@@ -1,5 +1,6 @@
 """代码查看器:读写的边界,以及真实 ty 语言服务器上的跳转、补全与磁盘同步。"""
 
+import base64
 import os
 from pathlib import Path
 
@@ -281,3 +282,99 @@ def test_agent_writes_share_viewer_lock(root, monkeypatch):
     write.invoke({"path": "main.py", "content": "one"})
     edit.invoke({"path": "main.py", "old_text": "one", "new_text": "two"})
     assert calls == [("write", True), ("read", True), ("write", True)]
+
+
+def test_create_file_and_directory(client, root):
+    made = post(client, "create", root, parent="pkg", name="new.py")
+    assert made == {"ok": True, "path": "pkg/new.py"}
+    opened = get(client, "file", root, path=made["path"])
+    assert opened["content"] == "" and opened["editable"] is True
+    assert post(client, "create", root, name=" a/b/c.py ")["path"] == "a/b/c.py"
+    assert post(client, "create", root, parent="a", name="empty/", directory=True)["path"] == "a/empty"
+    assert (root / "a" / "empty").is_dir()
+
+
+def test_create_refuses_bad_or_taken_names(client, root, tmp_path):
+    for body, message in (
+        ({"name": "  "}, "请输入名称"),
+        ({"name": "../escape.py"}, ".."),
+        ({"name": str(tmp_path / "abs.py")}, "绝对路径"),
+        ({"name": "main.py"}, "已经存在"),
+        ({"name": "pkg", "directory": True}, "已经存在"),
+        ({"name": "main.py/x.py"}, "是文件"),
+        ({"name": "dir/"}, "结尾"),
+        ({"name": "build/x.py"}, "忽略"),
+        ({"name": "x.py", "parent": "node_modules/pkg"}, "忽略"),
+        ({"name": "x.py", "parent": str(tmp_path)}, "工作区"),
+    ):
+        result = post(client, "create", root, **body)
+        assert result["ok"] is False and message in result["error"], (body, result)
+    assert (root / "main.py").read_text(encoding="utf-8") == MAIN
+    assert not (tmp_path / "escape.py").exists() and not (tmp_path / "x.py").exists()
+    assert not (root / "node_modules" / "pkg").exists()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Windows 建符号链接要管理员权限")
+def test_create_rejects_hidden_link_target(client, root):
+    (root / "vendor").symlink_to(root / "node_modules", target_is_directory=True)
+    for parent, name in (("", "vendor/pkg/a.py"), ("vendor", "pkg/a.py")):
+        result = post(client, "create", root, parent=parent, name=name)
+        assert result["ok"] is False and "忽略" in result["error"]
+    assert not list((root / "node_modules").iterdir())
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Windows 建符号链接要管理员权限")
+def test_preview_resolves_same_path_as_source(client, root, tmp_path, monkeypatch):
+    (root / "pkg" / "real.svg").write_text("<svg/>")
+    (root / "alias.svg").symlink_to(root / "pkg" / "real.svg")
+    source = get(client, "file", root, path="alias.svg")
+    # 预览只解析路径,不能受文本大小限制,也不能绕过工作区检查。
+    monkeypatch.setattr("graphcode.viewer.files.CODE_FILE_BYTES", 1)
+    preview = get(client, "file", root, path="alias.svg", resolve_only=True)
+    assert preview == {"ok": True, "path": source["path"]}
+    assert preview["path"] == "pkg/real.svg"
+    (root / "outside.svg").symlink_to(tmp_path / "outside.svg")
+    assert not get(client, "file", root, path="outside.svg", resolve_only=True)["ok"]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Windows 建符号链接要管理员权限")
+def test_create_does_not_follow_links_out(client, root, tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (root / "link").symlink_to(outside)
+    (root / "dangling.py").symlink_to(outside / "later.py")
+    for name in ("link/x.py", "dangling.py"):
+        assert post(client, "create", root, name=name)["ok"] is False
+    assert not list(outside.iterdir())
+
+
+PNG = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+)
+
+
+def fetch_image(client, root, **params):
+    return client.get("/api/code/image", params={"workspace": str(root), **params})
+
+
+def test_image_bytes_version_and_svg_sandbox(client, root):
+    (root / "dot.jpg").write_bytes(PNG)  # 类型看文件头,后缀写错也认得
+    first = fetch_image(client, root, path="dot.jpg")
+    assert first.content == PNG and first.headers["content-type"] == "image/png"
+    again = fetch_image(client, root, path="dot.jpg", known=first.headers["x-graphcode-version"])
+    assert again.status_code == 204 and not again.content
+    (root / "a.svg").write_text('<svg xmlns="http://www.w3.org/2000/svg"/>')
+    svg = fetch_image(client, root, path="a.svg")
+    assert svg.headers["content-type"] == "image/svg+xml"
+    assert svg.headers["content-security-policy"] == "sandbox"
+
+
+def test_image_refusals(client, root, tmp_path, monkeypatch):
+    (tmp_path / "secret.png").write_bytes(PNG)
+    (root / "fake.png").write_text("not an image")
+    (root / "dot.png").write_bytes(PNG)
+    assert "工作区" in fetch_image(client, root, path=str(tmp_path / "secret.png")).json()["error"]
+    assert "有效" in fetch_image(client, root, path="fake.png").json()["error"]
+    assert fetch_image(client, root, path="gone.png").json()["missing"] is True
+    monkeypatch.setattr("graphcode.viewer.files.CODE_IMAGE_BYTES", 8)
+    assert "超过" in fetch_image(client, root, path="dot.png").json()["error"]

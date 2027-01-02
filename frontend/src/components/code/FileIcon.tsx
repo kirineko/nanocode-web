@@ -17,6 +17,11 @@ const KINDS: Record<string, [label: string, color: string]> = {
   css: ["#", "#8250df"],
   html: ["<>", "#bc4c00"],
   svg: ["<>", "#bc4c00"],
+  png: ["▣", "#1a7f37"],
+  jpg: ["▣", "#1a7f37"],
+  jpeg: ["▣", "#1a7f37"],
+  gif: ["▣", "#1a7f37"],
+  webp: ["▣", "#1a7f37"],
   sh: ["$", "#1a7f37"],
 };
 

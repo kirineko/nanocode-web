@@ -75,6 +75,12 @@ def _probe(data: bytes) -> tuple[str, int, int] | None:
     return None
 
 
+def sniff_mime(data: bytes) -> str | None:
+    """按文件头认 PNG / JPEG / GIF / WebP,认不出返回 None。"""
+    parsed = _probe(data)
+    return IMAGE_MIMES[parsed[0]] if parsed else None
+
+
 def is_complete(image: ImageFile) -> bool:
     """有没有写完。自动收集时后台进程可能正写到一半,只看文件头会收进半张图。"""
     data = image.data
