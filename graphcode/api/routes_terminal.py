@@ -13,6 +13,7 @@ import shlex
 import sys
 from pathlib import Path
 
+import anyio
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
 from graphcode import envs, terminal
@@ -180,9 +181,11 @@ async def terminal_socket(websocket: WebSocket, workspace: str = "", cols: int =
     argv = terminal.default_shell()
     try:
         variables, choice = await asyncio.to_thread(envs.terminal_env, root)
-        term = await asyncio.to_thread(
-            terminal.open_terminal, argv, root, _variables(variables), _size(cols), _size(rows),
-        )
+        # 线程已经开始创建进程时,先拿到句柄再响应断开,否则无法回收。
+        with anyio.CancelScope(shield=True):
+            term = await asyncio.to_thread(
+                terminal.open_terminal, argv, root, _variables(variables), _size(cols), _size(rows),
+            )
     except (OSError, ImportError, terminal.TerminalLimit) as failure:
         logger.warning("打开终端失败: %s", failure)
         await websocket.send_json({"type": "error", "message": f"打开终端失败:{failure}"})
@@ -211,10 +214,12 @@ async def terminal_socket(websocket: WebSocket, workspace: str = "", cols: int =
             if failure and not isinstance(failure, (WebSocketDisconnect, RuntimeError)):
                 logger.warning("终端连接出错", exc_info=failure)
     finally:
-        for task in tasks:
-            task.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await asyncio.gather(*tasks, return_exceptions=True)
-        term.detach()
-        await asyncio.to_thread(terminal.close_terminal, term)
-        logger.info("终端关闭 pid=%d", term.pid)
+        # ASGI 连接的取消会反复打断等待,甚至取消还没在线程池里开始的关闭操作。
+        with anyio.CancelScope(shield=True):
+            for task in tasks:
+                task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await asyncio.gather(*tasks, return_exceptions=True)
+            term.detach()
+            await asyncio.to_thread(terminal.close_terminal, term)
+            logger.info("终端关闭 pid=%d", term.pid)

@@ -211,10 +211,20 @@ def test_close_never_signals_own_process_group(isolated, monkeypatch, command):
 
 def test_terminal_limit(client, isolated, monkeypatch):
     monkeypatch.setattr("graphcode.terminal.pty.TERMINAL_MAX", 1)
+    # 断开与打开下一条连接相邻时,前一个会话必须已经释放名额。
+    close = terminal.close_terminal
+
+    def slow_close(term):
+        time.sleep(0.15)
+        close(term)
+
+    monkeypatch.setattr(terminal, "close_terminal", slow_close)
     with connect(client, isolated["workspace"]) as first:
         until(first, control="ready")
         with connect(client, isolated["workspace"]) as second:
             assert "上限" in until(second, control="error")
+    with connect(client, isolated["workspace"]) as replacement:
+        until(replacement, control="ready")
 
 
 # ---------------------------------------------------------------- 激活命令
