@@ -14,6 +14,7 @@ import subprocess
 import threading
 import time
 from collections import OrderedDict
+from collections.abc import Callable
 from concurrent.futures import Future
 from contextlib import suppress
 from pathlib import Path
@@ -35,6 +36,11 @@ logger = logging.getLogger(__name__)
 WATCHED_SUFFIXES = (".py", ".pyi")
 WATCHED_NAMES = ("pyproject.toml", "ty.toml")
 CREATED, CHANGED, DELETED = 1, 2, 3
+
+
+# 函数补全后带上括号并把光标放进去。ty 自己判断上下文:实测装饰器、基类列表、except、
+# 类型注解、后面已有 `(` 时都不加。单独放在这里,不进 self._options(那份要用来判断环境是否变了)
+SERVER_OPTIONS = {"completions": {"completeFunctionParentheses": True}}
 
 
 class PyLsError(RuntimeError):
@@ -104,17 +110,19 @@ class TyServer:
                     "processId": os.getpid(),
                     "rootUri": self.root.as_uri(),
                     "workspaceFolders": [{"uri": self.root.as_uri(), "name": self.root.name}],
-                    **({"initializationOptions": self._options} if self._options else {}),
+                    "initializationOptions": {**(self._options or {}), **SERVER_OPTIONS},
                     "capabilities": {
                         "workspace": {"didChangeWatchedFiles": {"dynamicRegistration": True}},
                         "textDocument": {
                             "hover": {"contentFormat": ["markdown"]},
                             "documentSymbol": {"hierarchicalDocumentSymbolSupport": True},
                             "definition": {"linkSupport": True},
+                            "typeDefinition": {"linkSupport": True},
                             "completion": {
                                 "completionItem": {
                                     "documentationFormat": ["markdown"],
                                     "labelDetailsSupport": True,
+                                    "snippetSupport": True,
                                 },
                                 "contextSupport": True,
                             },
@@ -124,6 +132,11 @@ class TyServer:
                                     "parameterInformation": {"labelOffsetSupport": True},
                                 }
                             },
+                            "codeAction": {
+                                "codeActionLiteralSupport": {"codeActionKind": {"valueSet": ["quickfix"]}},
+                                "isPreferredSupport": True,
+                            },
+                            "inlayHint": {},
                             # 声明拉取诊断后 ty 就不再主动推送
                             "diagnostic": {},
                             "semanticTokens": {
@@ -288,6 +301,14 @@ class TyServer:
             future = self._start(method, {"textDocument": {"uri": path.as_uri()}, **(extra or {})})
         return self._wait(future)
 
+    def symbols(self, query: str):
+        with self._state_lock:
+            self._sync()
+            if self.stale:
+                raise PyLsError("依赖已变化,语言服务器需要重启")
+            future = self._start("workspace/symbol", {"query": query})
+        return self._wait(future)
+
     def release(self, path: Path) -> None:
         """丢掉某个文件的编辑器内容,让服务器改回读磁盘。"""
         with self._state_lock:
@@ -334,16 +355,25 @@ def server_for(root: Path) -> TyServer:
         return server
 
 
-def query(root: Path, method: str, path: Path, text: str, version: str, extra: dict | None = None):
-    """向该工作区的服务器发一次查询;服务器死了或过期了就换一个重试一次。返回 (结果, legend)。"""
+def _retry[T](root: Path, call: Callable[[TyServer], T]) -> T:
+    """服务器死了或过期了就换一个重试一次。"""
     for attempt in (1, 2):
         server = server_for(root)
         try:
-            return server.query(method, path, text, version, extra), server.legend
+            return call(server)
         except PyLsError:
             if attempt == 2 or server.alive:
                 raise
     raise AssertionError("unreachable")
+
+
+def query(root: Path, method: str, path: Path, text: str, version: str, extra: dict | None = None):
+    """向该工作区的服务器发一次查询,返回 (结果, legend)。"""
+    return _retry(root, lambda server: (server.query(method, path, text, version, extra), server.legend))
+
+
+def workspace_symbols(root: Path, text: str):
+    return _retry(root, lambda server: server.symbols(text))
 
 
 def drop(root: Path) -> None:

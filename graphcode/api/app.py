@@ -32,7 +32,7 @@ from graphcode.api import (
 from graphcode.api.security import SecurityMiddleware
 from graphcode.common.logging_setup import setup_logging
 from graphcode.settings import VITE_ORIGINS
-from graphcode.viewer import pyls
+from graphcode.viewer import fim, pyls
 
 logger = logging.getLogger(__name__)
 
@@ -93,6 +93,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     yield
     terminal.shutdown_all()
     pyls.shutdown_all()
+    await fim.close()
     logger.info("服务退出")
 
 
@@ -125,7 +126,9 @@ class AccessLogMiddleware:
             ):
                 complete = True
                 # 状态和历史每 1.5 秒轮询一次,补全每敲一个字查一次,成功时只在调试级记录。
-                quiet = status < 400 and (method in ("GET", "HEAD") or path.startswith("/api/code/python/"))
+                quiet = status < 400 and (
+                    method in ("GET", "HEAD") or path.startswith(("/api/code/python/", "/api/code/complete"))
+                )
                 logger.log(
                     logging.DEBUG if quiet else logging.INFO,
                     "%s %s → %d %.0fms", method, path, status, (time.perf_counter() - started) * 1000,

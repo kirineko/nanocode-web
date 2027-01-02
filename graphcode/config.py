@@ -15,7 +15,8 @@
       },
       "search": {                                  ← 联网工具(web_search / web_fetch)的开关
         "providers": {"deepseek": {"enabled": true}}
-      }
+      },
+      "completion": {"enabled": true}              ← 代码查看器的灰字补全(DeepSeek FIM)开关
     }
 
 **不传名字时用哪一家**:本次运行绑定的(`common.runtime.current_provider()`,worker 按会话设置)
@@ -88,6 +89,7 @@ def _normalize(raw: object) -> dict:
             "auto_compact_percent": _default_auto_compact_percent(),
             "providers": {},
             "search": {"providers": {}},
+            "completion": {},
         }
 
     providers: dict[str, dict] = {}
@@ -126,7 +128,13 @@ def _normalize(raw: object) -> dict:
         "auto_compact_percent": _normalize_auto_compact_percent(raw),
         "providers": providers,
         "search": _normalize_search(raw.get("search")),
+        "completion": _normalize_completion(raw.get("completion")),
     }
+
+
+def _normalize_completion(raw: object) -> dict:
+    enabled = raw.get("enabled") if isinstance(raw, dict) else None
+    return {"enabled": enabled} if isinstance(enabled, bool) else {}
 
 
 def _normalize_search(raw: object) -> dict:
@@ -478,6 +486,25 @@ def search_set_enabled(name: str, enabled: bool | None) -> None:
             fields["enabled"] = bool(enabled)
         if not fields:
             providers.pop(name, None)
+        _save(data)
+
+
+# ------------------------------------------------------------------ 代码补全(DeepSeek FIM,见 viewer/fim.py)
+#
+# 代码会自动发往云端,已有聊天或搜索凭据不能代替用户开启代码补全。
+
+def fim_enabled() -> bool:
+    return fim_enabled_saved() is True and bool(api_key("deepseek"))
+
+
+def fim_enabled_saved() -> bool | None:
+    return _load()["completion"].get("enabled")
+
+
+def fim_set_enabled(enabled: bool) -> None:
+    with _lock:
+        data = _load()
+        data["completion"] = {"enabled": bool(enabled)}
         _save(data)
 
 

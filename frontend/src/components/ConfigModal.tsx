@@ -37,6 +37,7 @@ import {
   saveAutoCompactPercent,
   saveFallback,
   saveProvider,
+  saveCompletion,
   saveSearchProvider,
   setActiveProvider,
 } from "../api";
@@ -67,7 +68,7 @@ type Notice = { kind: "ok" | "warn" | "err"; text: string };
 type KeyHint = { className: string; text: string; title?: string };
 
 /** 左栏选中的是哪一项(模型服务 / 搜索服务,按名字) */
-type Section = { kind: "model" | "search" | "fallback" | "general"; name: string };
+type Section = { kind: "model" | "search" | "completion" | "fallback" | "general"; name: string };
 
 export function ConfigModal(props: Props) {
   const {
@@ -228,6 +229,16 @@ export function ConfigModal(props: Props) {
                 <span className="config-nav-name">联网搜索</span>
               </button>
             ))}
+            {config && (
+              <button
+                aria-current={section.kind === "completion"}
+                className={`config-nav-item ${section.kind === "completion" ? "active" : ""}`}
+                onClick={() => select({ kind: "completion", name: "completion" })}
+              >
+                <span className={`config-nav-dot ${dotOf(config.completion)}`} />
+                <span className="config-nav-name">代码补全</span>
+              </button>
+            )}
             <button
               aria-current={section.kind === "general"}
               className={`config-nav-item ${section.kind === "general" ? "active" : ""}`}
@@ -343,9 +354,35 @@ export function ConfigModal(props: Props) {
                   </div>
                   <div className="config-pane-hint">网页搜索与读取，使用 DeepSeek API</div>
                 </div>
-                <SearchForm
+                <KeyFeatureForm
                   key={`search:${selectedSearch.name}`}
-                  provider={selectedSearch}
+                  view={selectedSearch}
+                  title="联网搜索"
+                  description="允许模型搜索网页与读取网页正文。"
+                  notes={{ on: "已开启联网", off: "已关闭联网（web_search / web_fetch 不再暴露给模型）" }}
+                  save={(patch) => saveSearchProvider(selectedSearch.name, patch)}
+                  onChange={onChange}
+                  onDirtyChange={setDirty}
+                />
+              </>
+            )}
+            {section.kind === "completion" && config && (
+              <>
+                <div className="config-pane-head">
+                  <div className="config-pane-title-row">
+                    <span className="config-pane-title">代码补全</span>
+                  </div>
+                  <div className="config-pane-hint">
+                    代码查看器里的 AI 灰字补全,使用 DeepSeek FIM（{config.completion.model}）
+                  </div>
+                </div>
+                <KeyFeatureForm
+                  key="completion"
+                  view={config.completion}
+                  title="AI 代码补全"
+                  description="停顿时把光标前后的代码和相关模块签名发给 DeepSeek,Tab 接受灰字。按量计费。"
+                  notes={{ on: "已开启代码补全", off: "已关闭代码补全" }}
+                  save={saveCompletion}
                   onChange={onChange}
                   onDirtyChange={setDirty}
                 />
@@ -442,7 +479,7 @@ function FormStatus({ dirty, notice }: { dirty: boolean; notice: Notice | null }
 }
 
 /** 搜索那一项的圆点:看联网是不是真的生效(有 Key 且没被关掉) */
-function dotOf(item: SearchProviderView): string {
+function dotOf(item: { enabled: boolean }): string {
   return item.enabled ? "saved" : "none";
 }
 
@@ -834,19 +871,32 @@ function ProviderForm({
   );
 }
 
-/** 一个搜索服务的表单:联网开关 + 共用的 DeepSeek API Key(web_search / web_fetch 打它)。
+type KeyFeatureView = Pick<
+  SearchProviderView,
+  | "enabled" | "enabled_saved" | "api_key_set" | "api_key_source" | "env_key_name" | "env_key_hint"
+  | "saved_key_set" | "saved_key_hint"
+>;
+
+/** 靠 DeepSeek Key 工作的功能(联网搜索、代码补全):开关 + 共用的 API Key。
  *
- *  搜索跟同名模型服务**共用一份凭据**(DeepSeek 的 API Key 本质是一套):这里的 Key 就是
- *  `providers.deepseek.api_key`,在「模型」或「搜索」哪边填都行、清也一样。
- *  配置里只多存一个「开不开」:开了才把 web_search / web_fetch 绑给模型(见
- *  agent/tools/__init__.py 的 active_tools)。没动过开关时,有 key 就默认算开。
+ *  两者都跟 DeepSeek 模型服务**共用一份凭据**(`providers.deepseek.api_key`),在哪边填、清都一样。
+ *  未手动设置时跟随后端默认值,联网搜索与代码补全的默认策略不同。
  */
-function SearchForm({
-  provider,
+function KeyFeatureForm({
+  view: provider,
+  title,
+  description,
+  notes,
+  save: submit,
   onChange,
   onDirtyChange,
 }: {
-  provider: SearchProviderView;
+  view: KeyFeatureView;
+  title: string;
+  description: string;
+  /** 开关打开、关闭后的提示语 */
+  notes: { on: string; off: string };
+  save: (patch: { api_key?: string; enabled?: boolean }) => ReturnType<typeof saveCompletion>;
   onChange: (config: ConfigView) => void;
   onDirtyChange: (dirty: boolean) => void;
 }) {
@@ -874,23 +924,18 @@ function SearchForm({
     }
   };
 
-  // 开关的显示值:用户动过就按他存的,没动过就按「有 key 就开」
-  const enabled = provider.enabled_saved ?? provider.api_key_set;
+  const enabled = provider.enabled_saved ?? provider.enabled;
 
   /** 勾选框立即生效(跟「界面辅助」那两个一样,不用再点保存) */
   const toggle = (next: boolean) =>
     run(async () => {
-      const res = await saveSearchProvider(provider.name, { enabled: next });
+      const res = await submit({ enabled: next });
       if (!res.ok) {
         setNotice({ kind: "err", text: res.error || "保存失败" });
         return;
       }
       if (res.config) onChange(res.config);
-      setNotice(
-        next
-          ? { kind: "ok", text: "已开启联网" }
-          : { kind: "ok", text: "已关闭联网（web_search / web_fetch 不再暴露给模型）" },
-      );
+      setNotice({ kind: "ok", text: next ? notes.on : notes.off });
     });
 
   const save = () =>
@@ -900,7 +945,7 @@ function SearchForm({
         setNotice({ kind: "warn", text: "先填一个 DeepSeek API Key" });
         return;
       }
-      const res = await saveSearchProvider(provider.name, { api_key: text });
+      const res = await submit({ api_key: text });
       if (!res.ok) {
         setNotice({ kind: "err", text: res.error || "保存失败" });
         return;
@@ -914,7 +959,7 @@ function SearchForm({
 
   const clear = () =>
     run(async () => {
-      const res = await clearSearchProviderKey(provider.name);
+      const res = await clearSearchProviderKey("deepseek");
       if (res.config) onChange(res.config);
       setNotice({ kind: "ok", text: "已清除 Key（与 DeepSeek 模型服务共用，那边也一起清了）" });
     });
@@ -932,16 +977,17 @@ function SearchForm({
 
   return (
     <div className="provider-form">
-      <section className="settings-card" aria-label="联网搜索设置">
+      <section className="settings-card" aria-label={`${title}设置`}>
         <div className="settings-card-row">
           <div className="settings-card-copy">
-            <strong>启用联网搜索</strong>
-            <p>允许模型搜索网页与读取网页正文。</p>
+            {/* 中英文之间留空格:「启用 AI 代码补全」/「启用联网搜索」 */}
+            <strong>启用{/^[A-Za-z]/.test(title) ? ` ${title}` : title}</strong>
+            <p>{description}</p>
           </div>
           <label className="settings-switch">
             <input
               type="checkbox"
-              aria-label="启用联网搜索"
+              aria-label={`启用${title}`}
               checked={enabled}
               onChange={(e) => void toggle(e.target.checked)}
               disabled={busy}

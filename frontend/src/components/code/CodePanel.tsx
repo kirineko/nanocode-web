@@ -3,12 +3,15 @@
  *  没保存的内容留在 monaco.ts 的文件模型里。 */
 
 import { useEffect, useReducer, useRef, useState } from "react";
-import { resolveCodePath } from "../../api";
+import { resolveCodePath, saveCompletion } from "../../api";
 import { readFlag, saveFlag } from "../../constants";
+import type { CompletionView, ConfigView } from "../../types";
 import { EnvPicker } from "./EnvPicker";
 import { baseName, FileIcon } from "./FileIcon";
 import { FileTree } from "./FileTree";
 import { FontPicker } from "./FontPicker";
+import { addGhostActions, onGhostStatus, setGhostEnabled } from "./ghost";
+import type { GhostStatus } from "./ghost";
 import { ImageView, isImagePath } from "./ImageView";
 import type { ImageInfo } from "./ImageView";
 import { QuickOpen } from "./QuickOpen";
@@ -52,6 +55,7 @@ import type { CodeFont } from "./theme";
 
 const TREE_KEY = "graphcode.code.tree";
 const WRAP_KEY = "graphcode.code.wrap";
+const HINTS_KEY = "graphcode.code.inlayHints";
 /** 手动拨过的「保存时格式化」,按工作区记;没拨过就看项目有没有 ruff 配置 */
 const FORMAT_KEY = "graphcode.code.formatOnSave";
 /** 面板窄于它时文件树盖在代码上面,选完文件就收起(与 code.css 的容器查询一致) */
@@ -131,6 +135,9 @@ type Props = {
   maximized: boolean;
   onToggleMaximize: () => void;
   onClose: () => void;
+  completion: CompletionView | null;
+  onConfig: (config: ConfigView) => void;
+  onOpenConfig: () => void;
 };
 
 export default function CodePanel(props: Props) {
@@ -145,6 +152,7 @@ export default function CodePanel(props: Props) {
   const [semanticError, setSemanticError] = useState("");
   const [treeOpen, setTreeOpen] = useState(() => readFlag(TREE_KEY, true));
   const [wrap, setWrap] = useState(() => readFlag(WRAP_KEY, false));
+  const [hints, setHints] = useState(() => readFlag(HINTS_KEY, true));
   const [font, setFont] = useState(readCodeFont);
   const [formatChoice, setFormatChoice] = useState<boolean | undefined>(() => formatChoices()[workspace]);
   const [quick, setQuick] = useState(false);
@@ -154,6 +162,7 @@ export default function CodePanel(props: Props) {
   const [imageInfo, setImageInfo] = useState<ImageInfo | null>(null);
   const [actualSize, setActualSize] = useState(false);
   const terminals = useTerminals(workspace);
+  const [ghost, setGhost] = useState<GhostStatus>({ busy: false, error: "" });
   const panelRef = useRef<HTMLDivElement>(null);
   const hostRef = useRef<HTMLDivElement>(null);
   const editorRef = useRef<monaco.editor.IStandaloneCodeEditor | null>(null);
@@ -170,7 +179,9 @@ export default function CodePanel(props: Props) {
   const dirtyRef = useRef(dirty);
   dirtyRef.current = dirty;
   const markers = activeDoc
-    ? monaco.editor.getModelMarkers({ resource: activeDoc.model.uri, owner: "ty" })
+    ? monaco.editor
+        .getModelMarkers({ resource: activeDoc.model.uri })
+        .filter((marker) => marker.owner === "ty" || marker.owner === "ruff")
     : [];
   const errors = markers.filter((m) => m.severity === monaco.MarkerSeverity.Error).length;
   const warnings = markers.filter((m) => m.severity === monaco.MarkerSeverity.Warning).length;
@@ -318,10 +329,10 @@ export default function CodePanel(props: Props) {
   const openRef = useRef(openPath);
   openRef.current = openPath;
 
-  const openFromList = (path: string) => {
+  const openFromList = (path: string, target?: monaco.IRange) => {
     setQuick(false);
     if ((panelRef.current?.clientWidth ?? 0) < NARROW_PANEL) setTreeOpen(false);
-    void openPath(path);
+    void openPath(path, target);
   };
   const onCreated = (path: string, directory: boolean) => {
     const parts = path.split("/");
@@ -440,6 +451,10 @@ export default function CodePanel(props: Props) {
     saveFlag(WRAP_KEY, !wrap);
     setWrap(!wrap);
   };
+  const toggleHints = () => {
+    saveFlag(HINTS_KEY, !hints);
+    setHints(!hints);
+  };
   const toggleFormat = (doc: Doc) => {
     const next = !formats(doc);
     // 拨回和项目配置一致时不再记,之后接着跟配置走
@@ -483,6 +498,9 @@ export default function CodePanel(props: Props) {
           readOnlyMessage: { value: "只读:依赖库、工作区外和非 UTF-8 的文件不能在这里改" },
           // 只用语言服务器的候选,不拿文件里出现过的单词凑数
           wordBasedSuggestions: "off",
+          // Monaco 默认有灰字时不弹候选列表,AI 补全一开类型补全就「消失」了;两者同时给,
+          // 列表里选中哪项,灰字跟着续写哪项
+          quickSuggestions: { other: "on", comments: "off", strings: "off" },
           automaticLayout: true,
           ...fontOptions(font),
           fontLigatures: false,
@@ -505,6 +523,7 @@ export default function CodePanel(props: Props) {
         });
         sizeSuggestWidget(editor);
         addOrganizeImports(editor);
+        addGhostActions(editor);
         editorRef.current = editor;
         const created = editor;
         const later = () => {
@@ -564,6 +583,10 @@ export default function CodePanel(props: Props) {
   }, [ready, wrap]);
 
   useEffect(() => {
+    if (ready) editorRef.current?.updateOptions({ inlayHints: { enabled: hints ? "on" : "off" } });
+  }, [ready, hints]);
+
+  useEffect(() => {
     if (!ready) return;
     const options = fontOptions(font);
     editorRef.current?.updateOptions(options);
@@ -574,6 +597,24 @@ export default function CodePanel(props: Props) {
   }, [ready, font]);
 
   useEffect(() => onSemanticStatus(setSemanticError), []);
+  useEffect(() => onGhostStatus(setGhost), []);
+  useEffect(() => setGhostEnabled(Boolean(props.completion?.enabled)), [props.completion?.enabled]);
+
+  const toggleCompletion = async () => {
+    const view = props.completion;
+    if (!view) return;
+    if (!view.api_key_set) return props.onOpenConfig();
+    if (view.enabled_saved === null && !window.confirm(
+      "开启后，输入停顿时会把光标附近的代码、导入和相关模块签名发送给 DeepSeek，按量计费。确认开启 AI 代码补全？",
+    )) return;
+    try {
+      const result = await saveCompletion({ enabled: !view.enabled });
+      if (result.config) props.onConfig(result.config);
+      else setBanner(result.error || "保存失败");
+    } catch (error) {
+      setBanner(error instanceof Error ? error.message : String(error));
+    }
+  };
   useEffect(() => onFormatResult((error) => setBanner(error && `格式化失败:${error}`)), []);
 
   useEffect(() => {
@@ -819,6 +860,11 @@ export default function CodePanel(props: Props) {
             <button type="button" className="code-text-btn" disabled={!isPython} onClick={showOutline} title={`大纲:跳到类或函数 (${MOD}⇧O)`}>
               大纲
             </button>
+            {isPython && (
+              <button type="button" className={`code-text-btn ${hints ? "on" : ""}`} aria-pressed={hints} onClick={toggleHints} title="行内显示推断出的类型和参数名">
+                类型提示
+              </button>
+            )}
             <button type="button" className={`code-text-btn ${wrap ? "on" : ""}`} aria-pressed={wrap} onClick={toggleWrap} title={`自动换行 (${IS_MAC ? "⌥" : "Alt+"}Z)`}>
               换行
             </button>
@@ -900,12 +946,22 @@ export default function CodePanel(props: Props) {
                   <dd>⇧⌥F / ⇧⌥O</dd>
                   <dt>补全</dt>
                   <dd>边打边出 / ⌃Space</dd>
+                  {props.completion?.enabled && (
+                    <>
+                      <dt>接受 AI 灰字</dt>
+                      <dd>Tab</dd>
+                    </>
+                  )}
                   <dt>跳转到定义</dt>
                   <dd>{MOD}点击 / F12</dd>
                   <dt>查找引用</dt>
                   <dd>⇧F12</dd>
                   <dt>跳到类或函数</dt>
                   <dd>{MOD}⇧O</dd>
+                  <dt>全项目搜索符号</dt>
+                  <dd>{MOD}P 后输入 #</dd>
+                  <dt>快速修复</dt>
+                  <dd>{MOD}.</dd>
                   <dt>终端</dt>
                   <dd>⌃`</dd>
                 </dl>
@@ -952,6 +1008,36 @@ export default function CodePanel(props: Props) {
           </button>
         )}
         <span className="code-status-space" />
+        {props.completion && (
+          <button
+            type="button"
+            className={`code-status-ghost ${props.completion.enabled ? "on" : ""} ${
+              props.completion.enabled && ghost.error ? "error" : ""
+            }`}
+            aria-pressed={props.completion.enabled}
+            onClick={() => void toggleCompletion()}
+            title={
+              !props.completion.api_key_set
+                ? "代码补全需要 DeepSeek API Key,点击去配置"
+                : props.completion.enabled && ghost.error
+                  ? `${ghost.error}(点击关闭)`
+                  : [
+                      `AI 灰字补全(${props.completion.model}):${props.completion.enabled ? "已开启" : "已关闭"},点击切换`,
+                      `Tab 接受 · ${IS_MAC ? "⌘" : "Ctrl+"}→ 接受一个词 · Esc 忽略 · ${IS_MAC ? "⌥" : "Alt+"}\\ 手动触发`,
+                    ].join("\n")
+            }
+          >
+            {!props.completion.api_key_set
+              ? "AI 补全:未配置"
+              : !props.completion.enabled
+                ? "AI 补全:关"
+                : ghost.error
+                  ? "AI 补全:出错"
+                  : ghost.busy
+                    ? "AI 补全 …"
+                    : "✦ AI 补全"}
+          </button>
+        )}
         <EnvPicker workspace={workspace} running={running} onChange={onEnvironmentChange} />
         {preview && imageInfo && (
           <>

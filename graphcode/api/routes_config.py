@@ -26,7 +26,13 @@ from graphcode.providers import (
     Provider,
     SearchProvider,
 )
-from graphcode.settings import AUTO_COMPACT_PERCENT_OPTIONS, DEFAULT_CWD, MAX_LLM_CALLS, TASK_SEGMENT_OPTIONS
+from graphcode.settings import (
+    AUTO_COMPACT_PERCENT_OPTIONS,
+    DEFAULT_CWD,
+    FIM_MODEL,
+    MAX_LLM_CALLS,
+    TASK_SEGMENT_OPTIONS,
+)
 
 router = APIRouter()
 
@@ -85,6 +91,24 @@ def search_view(provider: SearchProvider) -> dict:
     }
 
 
+def completion_view() -> dict:
+    """代码补全(DeepSeek FIM)的配置概览;凭据就是 DeepSeek 模型服务那份。"""
+    model = MODEL_PROVIDERS["deepseek"]
+    key = config.api_key(model.name)
+    return {
+        "enabled": config.fim_enabled(),
+        "enabled_saved": config.fim_enabled_saved(),
+        "model": FIM_MODEL,
+        "api_key_set": bool(key),
+        "api_key_source": config.api_key_source(model.name),
+        "api_key_hint": config.mask_api_key(key),
+        "env_key_name": model.env_key,
+        "env_key_hint": config.mask_api_key(config.env_api_key(model.name)),
+        "saved_key_set": bool(config.saved_api_key(model.name)),
+        "saved_key_hint": config.mask_api_key(config.saved_api_key(model.name)),
+    }
+
+
 def config_view() -> dict:
     """配置概览:模型服务与搜索服务各一份(脱敏)。"""
     active = config.active_provider()
@@ -105,6 +129,7 @@ def config_view() -> dict:
                 search_view(provider) for provider in SEARCH_PROVIDERS.values()
             ],
         },
+        "completion": completion_view(),
         "config_path": config.CONFIG_PATH,
         # 全局默认那家的 key 是否就绪(界面按当前会话绑定的那家算,见 HeaderBar)
         "api_key_set": bool(config.api_key()),
@@ -259,6 +284,25 @@ def update_search_provider(name: str, req: SearchPatchRequest):
         config.set_fields(model.name, api_key=api_key)
     if req.enabled is not None:
         config.search_set_enabled(name, req.enabled)
+    if not api_key and req.enabled is None:
+        return {"ok": False, "error": "没有要保存的内容"}
+    return {"ok": True, "config": config_view(), "warning": warning}
+
+
+@router.post("/api/config/completion")
+def update_completion(req: SearchPatchRequest):
+    """代码补全开关,以及那份共用的 DeepSeek key(校验规则同搜索)。"""
+    api_key = req.api_key.strip() if req.api_key is not None else None
+    warning = ""
+    if api_key:
+        verdict, message = config.verify_api_key(api_key, config.base_url("deepseek"))
+        if verdict is False:
+            return {"ok": False, "error": message}
+        if not verdict:
+            warning = message
+        config.set_fields("deepseek", api_key=api_key)
+    if req.enabled is not None:
+        config.fim_set_enabled(req.enabled)
     if not api_key and req.enabled is None:
         return {"ok": False, "error": "没有要保存的内容"}
     return {"ok": True, "config": config_view(), "warning": warning}

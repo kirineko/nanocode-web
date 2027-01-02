@@ -711,6 +711,12 @@
   background: var(--user-bubble);
 }
 
+.code-quick-kind {
+  flex: 0 0 28px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
 .code-quick-name {
   flex: 0 0 auto;
   font-size: 13px;
@@ -774,6 +780,29 @@
 
 .code-status-lsp {
   color: var(--green);
+}
+
+.code-status-ghost {
+  padding: 0 6px;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.code-status-ghost:hover {
+  background: var(--bg);
+}
+
+.code-status-ghost.on {
+  color: var(--accent);
+}
+
+.code-status-ghost.error {
+  color: var(--red);
 }
 
 .code-status-lsp.error {

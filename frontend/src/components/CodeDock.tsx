@@ -3,6 +3,8 @@
 import { Component, lazy, Suspense, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
 
+import type { CompletionView, ConfigView } from "../types";
+
 const CodePanel = lazy(() => import("./code/CodePanel"));
 
 const WIDTH_KEY = "graphcode.code.width";
@@ -48,6 +50,9 @@ export function CodeDock(props: {
   maximized: boolean;
   onToggleMaximize: () => void;
   onClose: () => void;
+  completion: CompletionView | null;
+  onConfig: (config: ConfigView) => void;
+  onOpenConfig: () => void;
 }) {
   const [width, setWidth] = useState(readWidth);
 

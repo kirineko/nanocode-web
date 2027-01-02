@@ -241,6 +241,21 @@ export type SearchProviderView = {
   saved_key_hint: string;
 };
 
+/** 代码灰字补全(DeepSeek FIM)的配置概览;Key 就是 DeepSeek 模型服务那份 */
+export type CompletionView = {
+  /** 生效值:用户已开启且有 key */
+  enabled: boolean;
+  enabled_saved: boolean | null;
+  model: string;
+  api_key_set: boolean;
+  api_key_source: "saved" | "env" | "none";
+  api_key_hint: string;
+  env_key_name: string;
+  env_key_hint: string;
+  saved_key_set: boolean;
+  saved_key_hint: string;
+};
+
 /** 配置概览(/api/config):模型服务 + 搜索服务(都脱敏) */
 export type ConfigView = {
   segment_options: number[];
@@ -256,6 +271,7 @@ export type ConfigView = {
   providers: ProviderView[];
   /** 搜索服务(目前只有 DeepSeek 一家) */
   search: { providers: SearchProviderView[] };
+  completion: CompletionView;
   config_path: string;
   /** 全局默认那家的 key 是否就绪(界面按当前会话绑定的那家再判断) */
   api_key_set: boolean;

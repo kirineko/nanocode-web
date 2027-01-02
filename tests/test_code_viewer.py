@@ -457,3 +457,66 @@ def test_format_only_trusts_manually_selected_env(root):
     # 项目 ty 配置指定的环境来自仓库内容,不执行它里面的程序
     (root / "ty.toml").write_text('[environment]\npython = ".venv"\n')
     assert formatting.ruff_binary(root, root / "m.py") == bundled
+
+
+def test_lint_returns_fixes_in_editor_columns(client, root):
+    content = 'import os\n\nprint("😀", f"x", missing)\n'
+    found = post(client, "lint", root, path="main.py", content=content)["result"]
+    by_code = {item["code"]: item for item in found}
+    # ty 可能没启动,只有前端拿到两边的结果后才能去重。
+    assert "F821" in by_code
+    assert by_code["F401"]["fix"]["safe"] and by_code["F401"]["ignore"]["newText"] == "  # noqa: F401"
+    # 表情符号在 UTF-16 里占两个位置
+    assert by_code["F541"]["range"]["start"] == {"line": 2, "character": 12}
+
+
+def test_lint_merges_noqa_with_fix_only(client, root):
+    (root / "ruff.toml").write_text('fix-only = true\n[lint]\nselect = ["E401", "F401"]\n')
+    content = "import os, sys  # 😀 # noqa: E401  # 保留说明\n"
+    found = post(client, "lint", root, path="main.py", content=content)["result"]
+    edit = next(item["ignore"] for item in found if item["code"] == "F401")
+    index = content.index("  # 保留")
+    assert edit["range"]["start"] == {"line": 0, "character": index + 1}
+    assert edit["newText"] == ", F401"
+    fixed = content[:index] + edit["newText"] + content[index:]
+    assert not post(client, "lint", root, path="main.py", content=fixed)["result"]
+
+
+def test_lint_preserves_syntax_errors_and_string_literals(client, root):
+    found = post(client, "lint", root, path="main.py", content="if :\n")["result"]
+    assert found and all(item["ignore"] is None for item in found)
+    content = 'print(f"# noqa: E401")\n'
+    item = post(client, "lint", root, path="main.py", content=content)["result"][0]
+    assert item["ignore"]["newText"] == "  # noqa: F541"
+    assert item["ignore"]["range"]["start"]["character"] == len(content.rstrip())
+
+
+def test_quick_fix_adds_import(client, root):
+    content = 'p = Path(".")\n'
+    result = post(
+        client, "python/actions", root, path="main.py", content=content, line=0, character=4, end_line=0, end_character=8
+    )["result"]
+    action = next(a for a in result if a["title"] == "import pathlib.Path")
+    assert any("from pathlib import Path" in edit["newText"] for edit in action["edits"])
+
+
+def test_inlay_hints_skip_unknown(client, root):
+    content = 'x = missing()\ny = len("a")\n'
+    hints = post(client, "python/inlay", root, path="main.py", content=content, end_line=2)["result"]
+    # x 推不出类型,提示被滤掉
+    assert [h["position"]["line"] for h in hints] == [1]
+
+
+def test_type_definition_and_workspace_symbols(client, root):
+    content = "class Order:\n    pass\n\n\nmine = Order()\nmine\n"
+    found = post(client, "python/typedef", root, path="main.py", content=content, line=5, character=1)
+    assert found["locations"][0]["range"]["start"]["line"] == 0
+    symbols = get(client, "symbols", root, query="greet")["symbols"]
+    assert [(s["name"], s["path"]) for s in symbols] == [("greet", "pkg/util.py")]
+
+
+def test_completion_adds_parentheses(client, root):
+    content = "from pkg.util import greet\n\ngre"
+    items = post(client, "python/completion", root, path="main.py", content=content, line=2, character=3)["items"]
+    greet = next(item for item in items if item["label"] == "greet")
+    assert greet["insertTextFormat"] == 2 and greet["insertText"] == "greet($0)"

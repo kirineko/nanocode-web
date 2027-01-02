@@ -605,6 +605,28 @@ export async function clearSearchProviderKey(
   return res.json();
 }
 
+/** 保存代码补全开关和 DeepSeek Key(给了 key 会先校验) */
+export async function saveCompletion(
+  patch: { api_key?: string; enabled?: boolean },
+): Promise<{ ok: boolean; config?: ConfigView; error?: string; warning?: string }> {
+  return postJson<{ ok: boolean; config?: ConfigView; warning?: string }>("/api/config/completion", patch);
+}
+
+/** 灰字补全。取消(用户又敲了字)时后端会连带中断对 DeepSeek 的请求 */
+export async function completeCode(
+  body: { workspace: string; path: string; prefix: string; suffix: string },
+  signal: AbortSignal,
+): Promise<{ ok: boolean; text?: string; disabled?: boolean; error?: string }> {
+  const res = await apiFetch("/api/code/complete", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+    signal,
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+
 // ------------------------------------------------------------------ 后台任务(服务)
 
 /** 后台任务(服务)列表:sessionId 为空 = 列全部 */
@@ -691,7 +713,10 @@ export type PythonFeature =
   | "highlights"
   | "completion"
   | "signature"
-  | "diagnostics";
+  | "diagnostics"
+  | "typedef"
+  | "inlay"
+  | "actions";
 
 export type LspCompletion = {
   label: string;
@@ -702,6 +727,8 @@ export type LspCompletion = {
   sortText?: string;
   filterText?: string;
   insertText?: string;
+  /** 2 = 片段(带 `$0` 光标位置),函数补全带括号时用 */
+  insertTextFormat?: number;
   tags?: number[];
   /** 自动导入:选中后在文件顶部补一行 import */
   additionalTextEdits?: { range: LspRange; newText: string }[];
@@ -788,9 +815,50 @@ export type PythonQuery = {
   content?: string;
   line?: number;
   character?: number;
+  /** 行内提示和代码操作的范围终点 */
+  end_line?: number;
+  end_character?: number;
   trigger?: string;
   retrigger?: boolean;
 };
+
+export type LintDiagnostic = {
+  range: LspRange;
+  code: string;
+  message: string;
+  url: string;
+  ignore: { range: LspRange; newText: string } | null;
+  fix: { title: string; safe: boolean; edits: { range: LspRange; newText: string }[] } | null;
+};
+
+/** ruff 检查编辑器内容 */
+export async function lintCode(
+  body: { workspace: string; path: string; content: string },
+): Promise<{ ok: boolean; result?: LintDiagnostic[]; error?: string }> {
+  const res = await apiFetch("/api/code/lint", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+
+export type CodeSymbol = {
+  name: string;
+  kind: number;
+  container: string;
+  path: string;
+  range: LspRange;
+};
+
+/** 全项目符号搜索 */
+export async function fetchCodeSymbols(
+  workspace: string,
+  query: string,
+): Promise<{ ok: boolean; symbols?: CodeSymbol[]; error?: string }> {
+  return getJson(`/api/code/symbols?workspace=${encodeURIComponent(workspace)}&query=${encodeURIComponent(query)}`);
+}
 
 /** 代码查看器的 POST:{ok:false} 是正常结果(版本冲突、语义功能关闭),交给调用方处理 */
 async function postCode<T>(url: string, body: unknown, init: RequestInit = {}): Promise<T> {

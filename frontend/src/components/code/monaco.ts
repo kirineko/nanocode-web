@@ -22,8 +22,9 @@ import "@fontsource/0xproto/400.css";
 import "@fontsource/0xproto/400-italic.css";
 import "@fontsource/0xproto/700.css";
 
-import { fetchCodeFile, fetchPython, formatCode, releaseCodeFile, saveCodeFile } from "../../api";
-import type { LspCompletion, LspRange, PythonFeature, PythonQuery, PythonResponse } from "../../api";
+import { fetchCodeFile, fetchPython, formatCode, lintCode, releaseCodeFile, saveCodeFile } from "../../api";
+import type { LintDiagnostic, LspCompletion, LspRange, PythonFeature, PythonQuery, PythonResponse } from "../../api";
+import { registerGhostText } from "./ghost";
 import { classSignature, cleanDoc, formatSignature, shortDetail, sourceFile } from "./pytext";
 import { fontFace, readCodeFont, SEMANTIC_MODIFIERS, SEMANTIC_RULES, SEMANTIC_TYPES, THEME } from "./theme";
 
@@ -51,11 +52,24 @@ const LANGUAGES: { id: string; extensions?: string[]; filenames?: string[] }[] =
   { id: "diff", extensions: [".diff", ".patch"] },
 ];
 
+// return/pass/break/continue/raise 之后回车退一级缩进。行里括号没配对(还在多行表达式里)时不退;
+// 只认两层嵌套,更深的不匹配,退回默认的保持缩进
+const PAIR = String.raw`\((?:[^()]|\([^()]*\))*\)|\[(?:[^\[\]]|\[[^\[\]]*\])*\]|\{(?:[^{}]|\{[^{}]*\})*\}`;
+const BLOCK_EXIT = new RegExp(
+  String.raw`^\s+(?:(?:return|raise)\b(?:[^()\[\]{}#\\]|${PAIR})*|pass|break|continue)\s*(?:#.*)?$`,
+);
+
 async function init(): Promise<void> {
   self.MonacoEnvironment = { getWorker: () => new EditorWorker() };
   for (const language of LANGUAGES) monaco.languages.register(language);
-  // 自带括号配对、冒号后回车缩进、按缩进折叠
-  monaco.languages.setLanguageConfiguration("python", pythonConf);
+  // 自带括号配对、冒号后回车缩进、按缩进折叠;另外补上「跳出当前块的语句之后回退一级」
+  monaco.languages.setLanguageConfiguration("python", {
+    ...pythonConf,
+    onEnterRules: [
+      { beforeText: BLOCK_EXIT, action: { indentAction: monaco.languages.IndentAction.Outdent } },
+      ...(pythonConf.onEnterRules ?? []),
+    ],
+  });
 
   const highlighter = await createHighlighterCore({
     themes: [import("@shikijs/themes/github-light-default")],
@@ -103,6 +117,7 @@ async function init(): Promise<void> {
   monaco.editor.setTheme(THEME);
   registerPythonProviders();
   registerFormatProviders();
+  registerGhostText(docOf);
   // 补全旁的说明面板默认收起,只能看到名字;独立版没有对应的编辑器选项,只能写它读的那个存储键(0, 0 = 用户级)
   StandaloneServices.get(IStorageService).store("expandSuggestionDocs", true, 0, 0);
   monaco.editor.registerEditorOpener({
@@ -405,7 +420,7 @@ export async function revertDoc(doc: Doc): Promise<void> {
 }
 
 // 引用窗口按 URI 找模型,只保留最近一次查询的目标。等打开标签的微任务完成再回收。
-const previews = { definition: new Set<Doc>(), references: new Set<Doc>() };
+const previews = { definition: new Set<Doc>(), references: new Set<Doc>(), typedef: new Set<Doc>() };
 let cleanupPending = false;
 export function scheduleCleanup(): void {
   if (cleanupPending) return;
@@ -414,7 +429,7 @@ export function scheduleCleanup(): void {
     cleanupPending = false;
     for (const doc of docs.values()) {
       if (doc.tab || doc.busy || doc.model.isAttachedToEditor() || isDirty(doc)) continue;
-      if (!previews.definition.has(doc) && !previews.references.has(doc)) discardDoc(doc);
+      if (!Object.values(previews).some((batch) => batch.has(doc))) discardDoc(doc);
     }
   });
 }
@@ -422,6 +437,7 @@ export function scheduleCleanup(): void {
 export function releasePanel(workspace: string): void {
   previews.definition = new Set();
   previews.references = new Set();
+  previews.typedef = new Set();
   for (const doc of docs.values()) {
     if (doc.workspace === workspace) doc.tab = false;
   }
@@ -431,8 +447,7 @@ export function releasePanel(workspace: string): void {
 /** 连模型一起丢掉,下次打开重新读盘 */
 export function discardDoc(doc: Doc): void {
   const isDirtyBuffer = isDirty(doc);
-  previews.definition.delete(doc);
-  previews.references.delete(doc);
+  for (const batch of Object.values(previews)) batch.delete(doc);
   docs.delete(doc.model.uri.toString());
   doc.model.dispose();
   if (isDirtyBuffer) void releaseCodeFile(doc.workspace, doc.path).catch(() => undefined);
@@ -566,7 +581,7 @@ async function query(
   model: monaco.editor.ITextModel,
   feature: PythonFeature,
   position?: monaco.Position,
-  extra?: Pick<PythonQuery, "trigger" | "retrigger">,
+  extra?: Pick<PythonQuery, "trigger" | "retrigger" | "end_line" | "end_character">,
 ): Promise<{ doc: Doc; data: PythonResponse } | null> {
   const doc = docOf(model.uri);
   if (!doc || doc.missing) return null;
@@ -606,7 +621,7 @@ function toRange(range: LspRange): monaco.IRange {
 async function locations(
   model: monaco.editor.ITextModel,
   position: monaco.Position,
-  feature: "definition" | "references",
+  feature: "definition" | "references" | "typedef",
 ): Promise<monaco.languages.Location[]> {
   const batch = new Set<Doc>();
   previews[feature] = batch;
@@ -662,6 +677,7 @@ const semanticsChanged = new monaco.Emitter<void>();
 export function refreshSemantics(): void {
   for (const doc of docs.values()) symbolCache.delete(doc.model);
   semanticsChanged.fire();
+  inlayChanged.fire();
 }
 
 /** 大纲、吸顶标题、面包屑共用一份,按内容版本缓存 */
@@ -737,6 +753,13 @@ function toCompletion(
     sortText: item.sortText,
     filterText: item.filterText,
     insertText: item.insertText ?? item.label,
+    // 函数补全带括号:光标停在括号里,顺手弹出参数提示
+    ...(item.insertTextFormat === 2
+      ? {
+          insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet,
+          command: { id: "editor.action.triggerParameterHints", title: "参数提示" },
+        }
+      : {}),
     tags: item.tags,
     range,
     additionalTextEdits: item.additionalTextEdits?.map(toEdit),
@@ -837,28 +860,147 @@ type LspDiagnostic = {
   tags?: number[];
 };
 
-/** 把 ty 的诊断画成波浪线。只查能改的 Python 文件:依赖库里的告警看了也没法处理 */
+/** 最近一次 ruff 检查的结果,快速修复从这里取;内容版本对不上就作废 */
+const lintResults = new WeakMap<monaco.editor.ITextModel, { version: number; items: LintDiagnostic[] }>();
+
+// 没用到的东西画成淡色,和 VSCode 一样
+const UNUSED_CODES = new Set(["F401", "F841"]);
+
+/** 把 ty 的诊断和 ruff 的告警画成波浪线。只查能改的 Python 文件:依赖库里的告警看了也没法处理 */
 export async function diagnose(model: monaco.editor.ITextModel): Promise<void> {
-  if (model.getLanguageId() !== "python" || !docOf(model.uri)?.editable) return;
+  const doc = docOf(model.uri);
+  if (model.getLanguageId() !== "python" || !doc?.editable) return;
   const version = model.getVersionId();
-  const found = await query(model, "diagnostics");
   // 请求期间又改过了,行列号已经对不上,等下一次
-  if (model.isDisposed() || model.getVersionId() !== version) return;
+  const stale = () => model.isDisposed() || model.getVersionId() !== version;
   const { Error, Warning, Info, Hint } = monaco.MarkerSeverity;
-  const severities = [Error, Warning, Info, Hint];
-  monaco.editor.setModelMarkers(
-    model,
-    "ty",
-    ((found?.data.result ?? []) as LspDiagnostic[]).map((item) => ({
-      ...toRange(item.range),
-      severity: severities[(item.severity ?? 1) - 1],
-      message: item.message,
-      code: item.code === undefined ? undefined : String(item.code),
-      source: "ty",
-      tags: item.tags,
-    })),
-  );
+  // 两边独立显示,只有 ty 确实报了同一位置的同类错误才去重。
+  let style: LintDiagnostic[] | undefined;
+  const covered = new Set<string>();
+  const location = (code: string, range: LspRange) => `${code}:${range.start.line}:${range.start.character}`;
+  const checkTypes = async () => {
+    const found = await query(model, "diagnostics");
+    if (stale()) return;
+    const diagnostics = (found?.data.result ?? []) as LspDiagnostic[];
+    for (const item of diagnostics) {
+      if (item.code === "unresolved-reference") covered.add(location("F821", item.range));
+      if (item.code === "invalid-syntax") covered.add(location("invalid-syntax", item.range));
+    }
+    const severities = [Error, Warning, Info, Hint];
+    monaco.editor.setModelMarkers(
+      model,
+      "ty",
+      diagnostics.map((item) => ({
+        ...toRange(item.range),
+        severity: severities[(item.severity ?? 1) - 1],
+        message: item.message,
+        code: item.code === undefined ? undefined : String(item.code),
+        source: "ty",
+        tags: item.tags,
+      })),
+    );
+    if (style && covered.size) showStyle(style);
+  };
+  const checkStyle = async () => {
+    const found = await lintCode({ workspace: doc.workspace, path: doc.path, content: model.getValue() }).catch(
+      () => null,
+    );
+    if (stale()) return;
+    style = found?.result ?? [];
+    showStyle(style);
+  };
+  const showStyle = (all: LintDiagnostic[]) => {
+    const items = all.filter((item) => !covered.has(location(item.code === "E999" ? "invalid-syntax" : item.code, item.range)));
+    lintResults.set(model, { version, items });
+    monaco.editor.setModelMarkers(
+      model,
+      "ruff",
+      items.map((item) => ({
+        ...toRange(item.range),
+        severity: Warning,
+        message: item.message,
+        code: item.url ? { value: item.code, target: monaco.Uri.parse(item.url) } : item.code,
+        source: "ruff",
+        tags: UNUSED_CODES.has(item.code) ? [monaco.MarkerTag.Unnecessary] : undefined,
+      })),
+    );
+  };
+  await Promise.all([checkTypes(), checkStyle()]);
 }
+
+type LspAction = { title: string; edits: { range: LspRange; newText: string }[] };
+
+function quickFix(
+  model: monaco.editor.ITextModel,
+  title: string,
+  edits: { range: monaco.IRange; text: string }[],
+  markers: monaco.editor.IMarkerData[],
+): monaco.languages.CodeAction {
+  const versionId = model.getVersionId();
+  return {
+    title,
+    kind: "quickfix",
+    diagnostics: markers,
+    edit: { edits: edits.map((textEdit) => ({ resource: model.uri, textEdit, versionId })) },
+  };
+}
+
+async function codeActions(
+  model: monaco.editor.ITextModel,
+  markers: monaco.editor.IMarkerData[],
+): Promise<monaco.languages.CodeAction[]> {
+  if (!docOf(model.uri)?.editable) return [];
+  const actions: monaco.languages.CodeAction[] = [];
+  const lint = lintResults.get(model);
+  const version = model.getVersionId();
+  const ruff = lint && lint.version === version ? lint.items : [];
+  const ignores: monaco.languages.CodeAction[] = [];
+  for (const marker of markers) {
+    if (marker.source !== "ruff") continue;
+    const code = typeof marker.code === "object" ? marker.code.value : marker.code;
+    const item = ruff.find((entry) => {
+      const range = toRange(entry.range);
+      return entry.code === code && monaco.Range.equalsRange(range, marker);
+    });
+    if (!item) continue;
+    if (item.fix) {
+      const title = item.fix.safe ? `ruff: ${item.fix.title}` : `ruff: ${item.fix.title}(可能改变行为)`;
+      actions.push(quickFix(model, title, item.fix.edits.map(toEdit), [marker]));
+    }
+    if (item.ignore) {
+      ignores.push(quickFix(model, `ruff: 忽略本行 ${item.code}`, [toEdit(item.ignore)], [marker]));
+    }
+  }
+  const typed = markers.filter((marker) => marker.source === "ty");
+  if (typed.length) {
+    const span = typed.reduce((all, marker) => monaco.Range.plusRange(all, marker), monaco.Range.lift(typed[0]));
+    const found = await query(model, "actions", span.getStartPosition(), {
+      end_line: span.endLineNumber - 1,
+      end_character: span.endColumn - 1,
+    });
+    if (found && model.getVersionId() === version) {
+      for (const action of (found.data.result ?? []) as LspAction[]) {
+        const edits = action.edits.map(toEdit);
+        const title = action.title
+          .replace(/^import /, "导入 ")
+          .replace(/^Ignore '(.+)' for this line$/, "ty: 忽略本行 $1");
+        const fix = quickFix(model, title, edits, typed);
+        (action.title.startsWith("Ignore ") ? ignores : actions).push(fix);
+      }
+    }
+  }
+  // 「忽略」类放最后,别让回车默认选中它
+  return [...actions, ...ignores];
+}
+
+const inlayChanged = new monaco.Emitter<void>();
+type LspHint = {
+  position: { line: number; character: number };
+  label: string;
+  kind?: number;
+  paddingLeft: boolean;
+  paddingRight: boolean;
+};
 
 function registerPythonProviders(): void {
   const languages = monaco.languages;
@@ -946,5 +1088,36 @@ function registerPythonProviders(): void {
   });
   languages.registerDocumentSymbolProvider("python", {
     provideDocumentSymbols: documentSymbols,
+  });
+  languages.registerTypeDefinitionProvider("python", {
+    provideTypeDefinition: (model, position) => locations(model, position, "typedef"),
+  });
+  languages.registerCodeActionProvider(
+    "python",
+    {
+      async provideCodeActions(model, _range, context) {
+        return { actions: await codeActions(model, context.markers), dispose: () => undefined };
+      },
+    },
+    { providedCodeActionKinds: ["quickfix"] },
+  );
+  languages.registerInlayHintsProvider("python", {
+    onDidChangeInlayHints: inlayChanged.event,
+    async provideInlayHints(model, range) {
+      const found = await query(model, "inlay", new monaco.Position(range.startLineNumber, range.startColumn), {
+        end_line: range.endLineNumber - 1,
+        end_character: range.endColumn - 1,
+      });
+      return {
+        hints: ((found?.data.result ?? []) as LspHint[]).map((hint) => ({
+          position: { lineNumber: hint.position.line + 1, column: hint.position.character + 1 },
+          label: hint.label,
+          kind: hint.kind,
+          paddingLeft: hint.paddingLeft,
+          paddingRight: hint.paddingRight,
+        })),
+        dispose: () => undefined,
+      };
+    },
   });
 }

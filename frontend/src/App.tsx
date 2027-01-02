@@ -216,6 +216,9 @@ export default function App() {
           maximized={code.maximized}
           onToggleMaximize={code.toggleMaximize}
           onClose={code.close}
+          completion={shell.config?.completion ?? null}
+          onConfig={shell.setConfig}
+          onOpenConfig={() => shell.setShowConfig(true)}
         />
       )}
 

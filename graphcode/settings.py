@@ -324,6 +324,30 @@ TERMINAL_READY_TIMEOUT = 5.0
 CODE_COMPLETION_MAX = 300
 CODE_COMPLETION_DOC_CHARS = 2000
 CODE_DIAGNOSTICS_MAX = 500  # 单个文件最多标这么多处问题
+# 行内类型提示:长泛型能占满一整行,截短到这个长度(完整类型仍可悬停看)
+CODE_INLAY_LABEL_CHARS = 60
+# 全项目符号搜索最多返回这么多:再多靠继续输入缩小范围
+CODE_SYMBOLS_MAX = 200
+
+# ---- 代码查看器的灰字补全(DeepSeek FIM,见 viewer/fim.py)
+# 实测 deepseek-flash 首字 0.2~0.4s、整条约 0.4~0.6s;v4-pro 输入未命中价是它的 4.4 倍
+FIM_MODEL = "deepseek-flash"
+FIM_PREFIX_CHARS = 12_000  # 光标前最多带这么多,约 3~4K token
+FIM_PREFIX_STEP = 3_000  # 窗口起点按整步移动:缓存按前缀匹配,起点每挪一行实测命中归零
+FIM_SUFFIX_CHARS = 3_000
+FIM_CONTEXT_CHARS = 4_000  # 同项目被导入模块的签名
+FIM_CONTEXT_FILES = 6  # 包括跟进再导出的文件,避免导入多时逐个解析
+FIM_CONTEXT_FILE_BYTES = 256 * 1024  # 只为提取签名,跳过大模块,限制每次停顿的解析成本
+FIM_IMPORT_CHARS = 1_000  # 窗口外的导入另给少量空间,避免大段导入挤掉光标附近代码
+FIM_LINE_TOKENS = 64  # 光标在行中间时只补这一行
+FIM_BLOCK_TOKENS = 192
+FIM_MAX_LINES = 12  # 灰字太长看不过来,也挡住下面的代码
+FIM_TIMEOUT = 8.0
+# 这些文件里常是密钥,不发给云端;小写后用 fnmatch 匹配文件名
+FIM_SECRET_NAMES = (
+    ".env", ".env.*", "*.env", ".envrc", ".netrc", ".npmrc", ".pypirc", "*.pem", "*.key", "*.p12", "*.pfx",
+    "id_rsa*", "id_ed25519*", "*.secret", "*secrets*", "*credentials*",
+)
 
 # ---- Python 环境发现(见 graphcode/envs)
 # 六个平台的 ms-python.python VSIX 实测 8.6~10.8 MiB,pet 解出来 4.8~16 MB。
