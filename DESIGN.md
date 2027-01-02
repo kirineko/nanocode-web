@@ -31,7 +31,7 @@ graphcode/
 ├─ cli.py           终端交互(REPL:对话、/c、/compact)
 ├─ common/          通用:runtime.py(按线程隔离的停止信号/审批/思考强度/工作区)、paths.py(工具与审批共用的路径解析)、
 │                   text.py(截断、content 解析、token 估算)、artifacts.py(超大工具输出落盘)、
-│                   instructions.py(AGENTS.md 项目说明书注入)、
+│                   instructions.py(AGENTS.md 项目说明书注入)、mentions.py(输入框 `@路径` 附带文件)、
 │                   images.py(图片识别与存取)、capture.py(收集本轮产生的图片)
 ├─ storage/         db.py(连接/表结构/checkpoint 清理)、sessions.py(会话表读写)、
 │                   history.py(界面历史流水:只追加、分页、增量)
@@ -58,7 +58,8 @@ frontend/src/
 │                   精简模式的过程折叠块)、Composer、ConfigToggle + ConfigModal(配置弹窗)、
 │                   WorkspacePicker、ApprovalModal、ContextBar、JobsDrawer、Modal、icons、
 │                   CodeDock(右侧停靠区)、code/(懒加载的代码查看器:CodePanel、FileTree、QuickOpen、TerminalPanel、terminals.ts、monaco.ts、theme.ts)
-└─ utils/           turns.ts(工具卡片状态变换)、exchanges.ts(精简模式分组)、workspace.ts(工作区归拢/时间格式)
+└─ utils/           turns.ts(工具卡片状态变换)、exchanges.ts(精简模式分组)、workspace.ts(工作区归拢/时间格式)、
+                    mentions.ts(`@` 引用)、fileMatch.ts(文件模糊匹配)
 
 `graphcode` 命令(`graphcode/launch.py`)默认起 Web 服务。
 ```
@@ -964,6 +965,35 @@ SKILL.md 立刻生效、不用重启;输出按 name 排序保持稳定(顺序一
 **刻意没做的**:按 skill 动态增删工具 schema(`include_tools` 那套)。现在的 14 个工具常驻
 也没多大 schema 开销,而动态工具集要把静态的 `bind_tools(tools)` 拆开 —— 等真有一个 skill
 需要它再算。
+
+## 输入框 `@` 引用文件
+
+用户已经点名了文件,让模型再花一次 `read` 往返是白费。消息里的 `@路径` 在发给模型前读出
+内容,作为 `<attached_files>` 附在这条消息后面(`common/mentions.py`)。
+
+- **和斜杠命令同一个结构**:界面流水记原话,给模型的是带附件的内容,两者同一个消息 id。
+  排队/插队消息走另一条路(`worker.enqueue_queued`),那里同样补附件,读的是交接那一刻的
+  文件,也就是上一轮改完之后的内容。CLI 不处理 `@`;
+- **只认存在的普通文件和目录**,所以邮箱、`@dataclass`、`@types/node` 原样放行。`@` 前面是
+  ASCII 字母数字时不算引用;中文后面直接跟 `@`、路径后面紧跟中文(「看@a.py然后…」)都要认,
+  裸路径在下一个 `@` 前结束,路径里含 `@` 时用引号。先试整段,再从最后一段的中文字符处往短了试,
+  但不能退到上一级目录,否则文件名打错可能附上整个目录清单。FIFO 和设备文件不收,读起来会卡住整轮;
+- 相对路径在交接时解析符号链接并检查归属,不能借工作区里的链接读取外部文件。候选清单也过滤
+  越界链接,发送时仍须重查,因为排队期间链接可能变了。工作区里以 `~` 开头的名称插入时加 `./`,
+  避免和手打的主目录路径混淆。是否展开 `~` 必须看原文,Path 会先去掉 `./`;
+- 只从用户打的字里找引用:技能正文里提到的 `@README.md` 不算;
+- **限额**:实测本仓库 169 个源文件与文档,字符数中位 5K、p95 21K,只有 4 个超过 30K。
+  单文件 30K(超出的截在整行上,并写明 `read` 的起始行),一条消息合计 60K、最多 10 个路径,
+  目录按完整条目截断并标明省略数量。标签、分隔符和提示也占总额度,超出的路径只列名字,
+  剩余空间不够时只报数量。二进制文件和图片只说明没附内容;
+- **附件内容不进日志**,也不参与工具组选择(`select_tool_groups` 看的还是原话,免得文件里
+  出现「搜索」之类的词就多加载一组工具);
+- **菜单**:清单用查看器的 `GET /api/code/files?mentions=true`(同一套忽略目录和上限),目录由文件路径
+  推出来。匹配和 ⌘P 共用 `utils/fileMatch.ts`。和斜杠菜单不同,`@` 可以出现在任意位置,
+  所以按光标处的记号判断;运行中也弹,因为排队消息同样生效。Esc 之后接着往下打不再弹,
+  删短或整段改写算新的引用;
+- 历史气泡只高亮**工作区里确实有的**路径,匹配规则和后端一致。清单里没有的(绝对路径、
+  被忽略目录里的文件)不高亮,但后端照样附带;删掉的文件翻历史时也不再高亮。
 
 ## 图片输入与思考强度
 
