@@ -727,6 +727,18 @@ ty 停止读 stdin 时，大文件的 didOpen 或 didChange 能填满管道，�
 - 图片标签页不建 Monaco 模型，在编辑区上盖一层预览。类型按文件头认(PNG、JPEG、GIF、WebP)，写错后缀也能看；SVG 是文本，只能看后缀。图片要带 token 请求，所以先 fetch 再喂给 `<img>`。SVG 里能写脚本：`<img>` 里不会执行，但 `blob:` 地址继承本应用的源，右键「在新标签页打开」就会执行，所以 SVG 用 `data:` 地址(源是隔离的)，接口本身也带 `Content-Security-Policy: sandbox`。SVG 可以切到源码编辑，有未保存修改时预览编辑器里的内容。首次打开图片用文件接口的 `resolve_only` 获取规范路径，确保符号链接和目标共用标签、源码模式和草稿。下载期间的刷新合并为一次补查，否则每 3 秒刷新会反复取消还没下完的图片。
 - 未保存的内容只在内存里：关面板不丢，刷新页面会丢，`beforeunload` 拦一下。打开的标签页也不跨刷新保存。
 
+### 保存时格式化(`viewer/formatting.py`)
+
+用 `ruff`，单个源文件约 5 ms，2 MB 约 82 ms，放在保存路径上感觉不到。
+
+- 写盘前在编辑器里改，不在保存接口里改：返回时用户可能已经又敲了字，服务端直接写盘会覆盖。前端请求期间内容变过就丢掉结果，按当前内容保存。改动交给 Monaco 拆成最小编辑，光标和滚动留在原处，`⌘Z` 只撤掉格式化。
+- 默认开关看项目：从文件往上找得到 `ruff` 配置才开，免得保存一次就把没用 `ruff` 的项目整个改写。配置无法解析或表类型异常时默认关闭，仍允许打开 Python 文件。手动拨过的按工作区记在 localStorage，拨回和配置一致时删掉记录。
+- import 排序是单独一步 `ruff check --select I --fix-only`，`ruff format` 不排序。命令行的 `--select` 会盖掉项目的 `select` / `extend-select`(实测项目开了 `ALL` 加 `F401` 自动修复也不受影响)，所以不会删掉刚写下、还没用到的 import；完全重复的 import 行会合并。项目把 `I` 设为不可修复时不排序。
+- 传 `--force-exclude`：经 stdin 传入的文件默认无视项目的排除列表。
+- 默认用应用自带的 `ruff`，只有用户手动选择虚拟环境或 Conda 环境后，才优先使用该环境里的可执行文件。自动找到的 .venv、.conda 和 ty 配置都可能来自仓库，不能因为点了保存就运行其中的程序。子进程环境和语言服务器一样走白名单。
+- 选区格式化时 Ruff 返回全文，先按当前模型统一换行符，再去掉相同的首尾。这样交给 Monaco 的编辑只覆盖实际变化，避免多选区时因全文范围重叠而连中间未选中的行一起格式化。只有整篇格式化才应用项目换行符。
+- Monaco 右键菜单默认画在 Shadow DOM 里，拿不到主题的颜色变量，背景是透明的，要设 `useShadowDOM: false`。
+
 ### 接口与访问范围
 
 | 接口 | 说明 |
@@ -736,6 +748,7 @@ ty 停止读 stdin 时，大文件的 didOpen 或 didChange 能填满管道，�
 | `POST /api/code/file` | 保存，返回新版本号或 `conflict` |
 | `POST /api/code/release` | 丢掉语言服务器里某个文件的编辑器内容 |
 | `POST /api/code/create` | 在工作区里新建空文件或目录 |
+| `POST /api/code/format` | 用 `ruff` 整理编辑器内容并返回，不写盘；只接受工作区里的 `.py` / `.pyi` |
 | `GET /api/code/image` | 预览用的图片原始字节；版本号没变回 204。最大 `CODE_IMAGE_BYTES=10MB` |
 | `POST /api/code/python/{feature}` | 语义着色、大纲、定义、引用、悬停、高亮、补全、签名提示、诊断 |
 
