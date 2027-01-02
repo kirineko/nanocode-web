@@ -17,13 +17,17 @@
  *  已输入的文本透明、补全的那段是灰字,看起来就像字已经在那儿了。为什么用镜像层而不是
  *  直接改 textarea 的值:textarea 没法只给后半截上灰色,Tab 接受时要真的写进输入框。
  *  键盘:Tab / →(光标在末尾)接受,Esc 忽略。
+ *
+ *  两个菜单:开头打 `/` 选技能,任意位置打 `@` 引用文件,键盘操作相同。
  */
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ClipboardEvent, DragEvent, MutableRefObject, ReactNode } from "react";
 import { MAX_ATTACHMENTS } from "../constants";
 import type { PendingImage } from "../hooks/useAttachments";
+import type { FileMentions } from "../hooks/useFileMentions";
 import type { SlashCommands } from "../hooks/useSlashCommands";
+import { MentionMenu } from "./MentionMenu";
 import { SlashMenu } from "./SlashMenu";
 import { PaperclipIcon } from "./icons";
 
@@ -53,6 +57,8 @@ type Props = {
   onStop: () => void;
   /** 输入框的斜杠命令(技能)菜单状态与动作(见 hooks/useSlashCommands) */
   slash: SlashCommands;
+  /** `@` 文件菜单(见 hooks/useFileMentions) */
+  mention: FileMentions;
   /** 输入卡片下方的会话级工具条(人工审批 / 思考强度 / 压缩 / 摘要) */
   tools?: ReactNode;
 };
@@ -66,10 +72,25 @@ export function Composer(props: Props) {
   const ghostRef = useRef<HTMLDivElement | null>(null);
   // 输入法组合中(打拼音还没选字):这时候的草稿是拼音,不该拿去补全
   const [composing, setComposing] = useState(false);
-  const showGhost = Boolean(props.suggestion) && !busy && !composing;
-  // 斜杠命令菜单:输入法组合中不弹(那会儿的字母是拼音);正在生成时输入框本来就是禁用的
-  const showMenu = props.slash.open && !busy && !composing;
-  const menuActive = props.slash.index;
+  // 斜杠命令菜单:输入法组合中不弹(那会儿的字母是拼音);运行中发的消息不展开技能,也不弹
+  const showSlash = props.slash.open && !busy && !composing;
+  // 排队和插队的消息同样附带文件,所以运行中也弹
+  const showMention = props.mention.open && !showSlash && !composing;
+  const showGhost = Boolean(props.suggestion) && !busy && !composing && !showMention;
+  // 选中引用后光标要落在插入内容后面,得等受控的 value 写进 DOM 再设
+  const pendingCaretRef = useRef<number | null>(null);
+
+  useLayoutEffect(() => {
+    const caret = pendingCaretRef.current;
+    if (caret === null) return;
+    pendingCaretRef.current = null;
+    textareaRef.current?.setSelectionRange(caret, caret);
+  }, [props.input]);
+
+  const chooseMention = (index: number) => {
+    pendingCaretRef.current = props.mention.choose(index);
+  };
+  const menu = showSlash ? props.slash : showMention ? props.mention : null;
 
   // 内容变化时把高度调到刚好装下(先归零再量 scrollHeight,才能跟着缩小回去)
   useEffect(() => {
@@ -101,10 +122,20 @@ export function Composer(props: Props) {
       onDrop={props.onDrop}
       onDragOver={(e) => e.preventDefault()}
     >
-      {showMenu && (
+      {showMention && (
+        <MentionMenu
+          items={props.mention.items}
+          index={props.mention.index}
+          loading={props.mention.loading}
+          onHover={props.mention.hover}
+          onChoose={chooseMention}
+        />
+      )}
+
+      {showSlash && (
         <SlashMenu
           items={props.slash.items}
-          index={menuActive}
+          index={props.slash.index}
           query={props.slash.query ?? ""}
           onHover={props.slash.hover}
           onChoose={props.slash.choose}
@@ -142,7 +173,11 @@ export function Composer(props: Props) {
           <textarea
             ref={textareaRef}
             value={props.input}
-            onChange={(e) => props.setInput(e.target.value)}
+            onChange={(e) => {
+              props.setInput(e.target.value);
+              props.mention.setCaret(e.target.selectionStart);
+            }}
+            onSelect={(e) => props.mention.setCaret(e.currentTarget.selectionStart)}
             onPaste={props.onPaste}
             onScroll={(e) => {
               // 文本超过 MAX_TEXTAREA_HEIGHT 后 textarea 会内部滚动:镜像层得跟着滚
@@ -160,22 +195,25 @@ export function Composer(props: Props) {
             onKeyDown={(e) => {
               const el = e.currentTarget;
               const atEnd = el.selectionStart === el.value.length && el.selectionEnd === el.value.length;
-              // 斜杠命令菜单开着时,方向键/回车/Tab/Esc 归菜单(输入法组合中不拦)
-              if (showMenu && !e.nativeEvent.isComposing) {
-                const hasItems = props.slash.items.length > 0;
-                if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+              // 菜单开着时,方向键/回车/Tab/Esc 归菜单(输入法组合中不拦)
+              if (menu && !e.nativeEvent.isComposing) {
+                const hasItems = menu.items.length > 0;
+                if (hasItems && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
                   e.preventDefault();
-                  props.slash.move(e.key === "ArrowDown" ? 1 : -1);
+                  menu.move(e.key === "ArrowDown" ? 1 : -1);
                   return;
                 }
-                if (hasItems && (e.key === "Enter" || (e.key === "Tab" && !e.shiftKey))) {
+                // Shift+Enter 留给换行,运行中的 Ctrl/⌘+Enter 仍然插队。
+                const plain = !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey;
+                if (hasItems && plain && (e.key === "Enter" || e.key === "Tab")) {
                   e.preventDefault();
-                  props.slash.choose(props.slash.index);
+                  if (showSlash) props.slash.choose(menu.index);
+                  else chooseMention(menu.index);
                   return;
                 }
                 if (e.key === "Escape") {
                   e.preventDefault();
-                  props.slash.dismiss();
+                  menu.dismiss();
                   return;
                 }
                 // 没有候选时回车照常发送(「/usr/bin/python 报错」这种普通消息不该被挡住)
@@ -204,7 +242,7 @@ export function Composer(props: Props) {
                 ? "补充消息…"
                 : props.images.length > 0
                   ? "给图片补充说明（可留空）"
-                  : "输入消息，/ 选技能，可粘贴图片"
+                  : "输入消息，@ 引用文件，/ 选技能，可粘贴图片"
             }
             rows={1}
           />

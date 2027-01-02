@@ -22,6 +22,7 @@ import { useSessions } from "./hooks/useSessions";
 import { useSidebar } from "./hooks/useSidebar";
 import { useSuggestions } from "./hooks/useSuggestions";
 import { useSlashCommands } from "./hooks/useSlashCommands";
+import { useFileMentions } from "./hooks/useFileMentions";
 import { hasOlderHistory } from "./constants";
 import { groupByWorkspace, recentWorkspaces } from "./utils/workspace";
 
@@ -43,6 +44,7 @@ export default function App() {
   const suggest = useSuggestions(store, shell.suggestEnabled, composingRef);
   // 输入框的斜杠命令(技能)菜单:候选按当前工作区取(项目级 skill 随工作区变)
   const slash = useSlashCommands(store.input, store.setInput, shell.currentWorkspace);
+  const mention = useFileMentions(store.input, store.setInput, shell.currentWorkspace);
 
   const sidebar = useSidebar();
   const code = useCodePanel();
@@ -150,6 +152,7 @@ export default function App() {
           earlierTurns={store.history.earlier_turns ?? 0}
           compact={shell.compactMode}
           skillNames={slash.names}
+          mentionPaths={mention.known}
           chatRef={shell.chatRef}
           onScroll={shell.onChatScroll}
           onResume={(action, segments) => void control.resume(action, segments)}
@@ -175,6 +178,7 @@ export default function App() {
           onSend={(mode) => void send(mode)}
           onStop={() => void control.stop()}
           slash={slash}
+          mention={mention}
           tools={
             <SessionTools
               sessionId={store.sessionId}

@@ -110,6 +110,28 @@
   color: var(--muted);
 }
 
+/* `@` 文件菜单:一条一行(图标 · 名字 · 目录),一屏放得下更多 */
+.mention-menu {
+  --slash-item-h: 30px;
+  --slash-rows: 8;
+}
+
+.mention-menu .slash-item {
+  flex-direction: row;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 8px;
+}
+
+.mention-menu .slash-name {
+  flex: 0 0 auto;
+  font-weight: 500;
+}
+
+.mention-menu .slash-desc {
+  min-width: 0;
+}
+
 /* 输入卡片:文本框 + 底部一行按钮,作为一个整体发亮(聚焦时描蓝边 + 一圈微光) */
 .composer-box {
   display: flex;

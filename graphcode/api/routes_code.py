@@ -76,13 +76,23 @@ def code_tree(workspace: str = "", path: str = ""):
 
 
 @router.get("/api/code/files")
-def code_files(workspace: str = ""):
+def code_files(workspace: str = "", mentions: bool = False):
     """快速打开用的全量文件清单。"""
     try:
         root = _root(workspace)
     except files.ViewerError as err:
         return _fail(err)
-    paths = [files.display_path(root, Path(e.path)) for e in files.walk_files(root)]
+    paths = []
+    for entry in files.walk_files(root):
+        path = Path(entry.path)
+        # 菜单插入的是相对路径,不应推荐发送时会被拒绝的外部链接。
+        if mentions and entry.is_symlink():
+            try:
+                if not path.resolve(strict=True).is_relative_to(root):
+                    continue
+            except (OSError, RuntimeError):
+                continue
+        paths.append(files.display_path(root, path))
     return {"ok": True, "files": paths, "truncated": len(paths) >= CODE_LIST_MAX}
 
 

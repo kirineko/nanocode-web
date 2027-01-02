@@ -35,6 +35,7 @@ from graphcode.api.snapshot import (
     task_progress,
 )
 from graphcode.common.capture import ImageCapture
+from graphcode.common.mentions import mention_attachments, with_mentions
 from graphcode.common.notices import subscribe, unsubscribe
 from graphcode.common.runtime import (
     image_capture,
@@ -282,6 +283,10 @@ def run_stream(
         groups = select_tool_groups(user_message)
         set_loaded_tool_groups(groups)
         content = expanded if skill is not None else user_message
+        # `@路径` 只从用户打的字里找,技能正文里的 `@README.md` 之类不算他点名的
+        attachments = mention_attachments(user_message, session.workspace or None)
+        if attachments:
+            content = f"{content}\n\n{attachments}"
         receipts = abandoned_script(session.session_id)
         log_messages(session.session_id, receipts)
         emit_tool_ends(events, receipts)
@@ -605,12 +610,18 @@ def enqueue_queued(session: Session, events: EventQueue, reason: str | None) -> 
     """先提交 checkpoint 再记流水。写失败由外层把整批放回队首,仍可撤销。"""
     queued = session.handing_off
     logger.info("排队/插队消息入队: %d 条%s", len(queued), f"(挂起原因 {reason})" if reason else "")
+    # 和直接发送一样:给模型的带附件,界面流水与队列事件仍用原文。文件在交接时读,拿到的是
+    # 上一轮改完之后的内容。
     messages = [HumanMessage(content=item["content"], id=item["id"]) for item in queued]
+    enriched = [
+        message.model_copy(update={"content": with_mentions(message.content, session.workspace)})
+        for message in messages
+    ]
     cfg = config_for(session.session_id)
     snapshot = agent_graph.get_state(cfg)
     existing = snapshot.values.get("user_input") or []
     # 自然结束时从图入口重新路由;挂起时保留原节点,让它补齐被取消的工具结果。
-    changes: dict[str, Any] = {"user_input": [*existing, *messages]}
+    changes: dict[str, Any] = {"user_input": [*existing, *enriched]}
     if not reason:
         # 自然结束后消费的排队消息是独立任务,不能继承上一轮的长任务授权。
         changes.update(llm_calls=0, task_budget=new_budget())

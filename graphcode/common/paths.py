@@ -68,5 +68,11 @@ def target_path(path: str) -> Path:
     virtual = _virtual_target(path)
     if virtual is not None:
         return virtual
-    raw = Path(path).expanduser()
-    return raw if raw.is_absolute() else Path(workspace(), raw)
+    return local_path(path, workspace())
+
+
+def local_path(path: str, root: str) -> Path:
+    """普通本地路径的展开规则。排队消息在进入运行上下文前解析,需要显式传工作区。"""
+    # Path 会先丢掉 ./,因此必须按原文判断,否则 ./~/demo 也会误指向主目录。
+    raw = Path(path).expanduser() if path.startswith("~") else Path(path)
+    return raw if raw.is_absolute() else Path(root, raw)

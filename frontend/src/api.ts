@@ -734,8 +734,9 @@ export function fetchCodeTree(
 
 export function fetchCodeFiles(
   workspace: string,
+  mentions = false,
 ): Promise<{ ok: boolean; error?: string; files?: string[]; truncated?: boolean }> {
-  return getJson(`/api/code/files?${codeQuery({ workspace })}`);
+  return getJson(`/api/code/files?${codeQuery({ workspace, mentions: String(mentions) })}`);
 }
 
 export function fetchCodeFile(

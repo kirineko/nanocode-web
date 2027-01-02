@@ -1,7 +1,7 @@
 /** 消息区:精简模式(只显示问与答,中间过程折叠)/ 详细模式(全部展开)+ 恢复提示 + 错误横幅。 */
 
 import { common } from "lowlight";
-import { memo, useMemo, useRef, useState } from "react";
+import { createContext, memo, useContext, useMemo, useRef, useState } from "react";
 import rehypeHighlight from "rehype-highlight";
 import remarkGfm from "remark-gfm";
 import ReactMarkdown, { type Options } from "react-markdown";
@@ -17,6 +17,7 @@ import type {
   Turn,
 } from "../types";
 import { EXTRA_LANGUAGES } from "../utils/highlight";
+import { splitMentions } from "../utils/mentions";
 import { splitCommand } from "../utils/slashCommands";
 import { MarkdownPre, SourceCode } from "./CodeBlock";
 import { CopyButton } from "./CopyButton";
@@ -55,17 +56,37 @@ type Props = {
   compact: boolean;
   /** 当前工作区装了的 skill 名:用户消息开头的 `/name` 是其中之一时就渲染成芯片 */
   skillNames: Set<string>;
+  /** 工作区里的文件和目录:用户消息里引用到的 `@路径` 高亮显示 */
+  mentionPaths: Set<string>;
   chatRef: { current: HTMLElement | null };
   onScroll: () => void;
   onResume: (action?: "continue" | "stop", segments?: number) => void;
   onLoadMore: () => void;
 };
 
+/** 走 context 而不是逐层传参:清单只有渲染用户文字的叶子节点用得到 */
+const MentionPaths = createContext<Set<string>>(new Set());
+
+function UserText({ text }: { text: string }) {
+  const known = useContext(MentionPaths);
+  return splitMentions(text, known).map((part, i) =>
+    typeof part === "string" ? (
+      part
+    ) : (
+      <span key={i} className="mention-chip">
+        {part.mention}
+      </span>
+    ),
+  );
+}
+
 export function ChatArea(props: Props) {
   return (
-    <LightboxProvider>
-      <Transcript {...props} />
-    </LightboxProvider>
+    <MentionPaths value={props.mentionPaths}>
+      <LightboxProvider>
+        <Transcript {...props} />
+      </LightboxProvider>
+    </MentionPaths>
   );
 }
 
@@ -127,7 +148,9 @@ function Transcript(props: Props) {
       {props.queued.map((item) => (
         <div className={`turn user queued ${item.mode}`} key={item.id}>
           <div className="user-bubble">
-            <div className="user-text">{item.text}</div>
+            <div className="user-text">
+              <UserText text={item.text} />
+            </div>
           </div>
           <div className="queued-tag" role="status">
             <span className="queued-dot" aria-hidden="true" />
@@ -420,10 +443,11 @@ const UserTurn = memo(function UserTurn({
                   <span className="skill-chip" title="这条消息按 /命令 展开了该技能的说明">
                     /{command.name}
                   </span>
-                  {command.rest && ` ${command.rest}`}
+                  {command.rest && " "}
+                  {command.rest && <UserText text={command.rest} />}
                 </>
               ) : (
-                part.text
+                <UserText text={part.text} />
               )}
             </div>
           );

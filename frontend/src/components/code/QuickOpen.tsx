@@ -2,26 +2,10 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { fetchCodeFiles } from "../../api";
+import { scorePath } from "../../utils/fileMatch";
 import { baseName, FileIcon } from "./FileIcon";
 
 const MAX_RESULTS = 60;
-
-/** 分数越小越靠前;不匹配返回 -1。文件名命中优先于只有目录命中 */
-function score(path: string, query: string): number {
-  if (!query) return path.length;
-  const name = baseName(path).toLowerCase();
-  const full = path.toLowerCase();
-  if (name.startsWith(query)) return name.length - query.length;
-  const inName = name.indexOf(query);
-  if (inName >= 0) return 1000 + inName + name.length;
-  if (full.includes(query)) return 2000 + full.length;
-  let from = 0;
-  for (const char of query) {
-    from = full.indexOf(char, from) + 1;
-    if (from === 0) return -1;
-  }
-  return 3000 + full.length;
-}
 
 export function QuickOpen({
   workspace,
@@ -54,7 +38,7 @@ export function QuickOpen({
     // 没输入时先列最近打开的
     const opened = new Set(recent);
     return (files ?? [])
-      .map((path) => [path, score(path, needle)] as const)
+      .map((path) => [path, scorePath(path, needle)] as const)
       .filter(([, value]) => value >= 0)
       .sort(
         (a, b) =>

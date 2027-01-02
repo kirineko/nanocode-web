@@ -12,6 +12,7 @@
 import { useEffect, useRef } from "react";
 import { fetchSuggestion } from "../api";
 import { SUGGEST_DEBOUNCE_MS, SUGGEST_MIN_DRAFT } from "../constants";
+import { mentionAt } from "../utils/mentions";
 import { commandQuery } from "../utils/slashCommands";
 import type { MutableRefObject } from "react";
 import type { ChatStore } from "./useChatStore";
@@ -49,8 +50,8 @@ export function useSuggestions(
     abortRef.current = null;
 
     if (!enabled || busy || !sessionId) return;
-    // 正在打斜杠命令(`/web…`):输入框此时弹的是技能菜单,续写没有意义,还白发一次请求
-    if (commandQuery(draft) !== null) return;
+    // 正在打斜杠命令或 `@` 引用:输入框此时弹的是菜单,续写没有意义,还白发一次请求
+    if (commandQuery(draft) !== null || mentionAt(draft, draft.length)) return;
     if (draft.trim().length < SUGGEST_MIN_DRAFT) return;
     if (draft === dismissedRef.current) return; // 这个草稿被 Esc 忽略过
 

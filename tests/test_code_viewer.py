@@ -58,6 +58,16 @@ def test_tree_and_file_list_hide_ignored(client, root):
     assert get(client, "files", root)["files"] == ["main.py", "pkg/__init__.py", "pkg/util.py"]
 
 
+@pytest.mark.skipif(os.name != "posix", reason="Windows 创建符号链接需要额外权限")
+def test_mention_list_omits_external_links(client, root, tmp_path):
+    outside = tmp_path / "outside.py"
+    outside.touch()
+    (root / "outside.py").symlink_to(outside)
+    (root / "alias.py").symlink_to(root / "main.py")
+    paths = get(client, "files", root, mentions=True)["files"]
+    assert "alias.py" in paths and "outside.py" not in paths
+
+
 def test_file_read_and_unchanged(client, root):
     first = get(client, "file", root, path="main.py")
     assert first["content"] == MAIN and first["external"] is False

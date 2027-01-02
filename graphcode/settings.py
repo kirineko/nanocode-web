@@ -240,6 +240,14 @@ SKILLS_MAX_CHARS = 12_000  # 提示词里那段 skill 列表最多多少字符(�
 # 实测本机 14 个真 skill 未截断是 5970 字符(约 2000 token):说 4000 会把后一半 skill
 # 直接截掉。12K 字符 ≈ 4000 token,占 1M 窗口的 0.4%,留到 50 个 skill 也还够用。
 
+# ------------------------------------------------------------- 输入框 @ 文件
+# 实测本仓库 169 个源文件与文档:字符数中位 5K、p95 21K,只有 4 个超过 30K。超出的截断后让模型
+# 用 read 接着读。总量 60K 字符(代码约 1.5 万 token),本地 32K 窗口的模型也装得下。
+MENTION_FILE_CHARS = 30_000
+MENTION_TOTAL_CHARS = 60_000
+MENTION_MAX_PATHS = 10  # 超过的只列路径
+MENTION_DIR_ENTRIES = 200  # @ 目录只列一层,最多这么多项
+
 # 工具结果里的固定文案(前后端都按它们判断取消/拒绝/中断)
 CANCELLED_TOOL_RESULT = "error: cancelled by user"
 REJECTED_TOOL_RESULT = "error: tool call rejected by user (未通过人工审批)"
