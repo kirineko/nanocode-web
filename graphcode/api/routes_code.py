@@ -22,7 +22,7 @@ from graphcode.settings import (
     CODE_LIST_MAX,
     DEFAULT_CWD,
 )
-from graphcode.viewer import files, pyls
+from graphcode.viewer import files, formatting, pyls
 
 logger = logging.getLogger(__name__)
 
@@ -106,6 +106,9 @@ def code_file(path: str, workspace: str = "", known: str = "", resolve_only: boo
         "version": version,
         "external": not target.is_relative_to(root),
     }
+    if target.suffix in PYTHON_SUFFIXES:
+        # 配置文件可能随时被改,内容没变也要带上
+        body["ruff_config"] = formatting.config_path(root, target)
     if known == version:
         return {**body, "unchanged": True}
     return {**body, "content": text, "editable": editable}
@@ -172,6 +175,33 @@ def code_save(body: SaveBody):
         return {"ok": False, "conflict": True, "version": version, "error": "磁盘上的文件已经变了"}
     logger.info("查看器保存文件 %s(%d 字符)", files.display_path(root, target), len(body.content))
     return {"ok": True, "version": version}
+
+
+class FormatBody(BaseModel):
+    path: str
+    content: str
+    workspace: str = ""
+    imports: bool = False
+    layout: bool = False
+    lines: tuple[int, int] | None = None
+
+
+@router.post("/api/code/format")
+def code_format(body: FormatBody):
+    """用 ruff 整理编辑器里的内容,只返回结果,不写盘。"""
+    try:
+        root = _root(body.workspace)
+        target = files.resolve_file(root, body.path)
+        if target.suffix not in PYTHON_SUFFIXES or not files.own_source(root, target):
+            raise files.ViewerError("只能格式化工作区里的 Python 文件")
+        if len(body.content.encode("utf-8")) > CODE_FILE_BYTES:
+            raise files.ViewerError("文件过大")
+        content = formatting.tidy(
+            root, target, body.content, imports=body.imports, layout=body.layout, lines=body.lines
+        )
+    except files.ViewerError as err:
+        return _fail(err)
+    return {"ok": True, "content": content}
 
 
 class CreateBody(BaseModel):

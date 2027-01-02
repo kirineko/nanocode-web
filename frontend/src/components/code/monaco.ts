@@ -9,6 +9,8 @@ import "monaco-editor/editor/contrib/semanticTokens/browser/documentSemanticToke
 import * as monaco from "monaco-editor/editor/editor.api";
 import { StandaloneServices } from "monaco-editor/editor/standalone/browser/standaloneServices";
 import { IStorageService } from "monaco-editor/platform/storage/common/storage";
+import { IEditorWorkerService } from "monaco-editor/editor/common/services/editorWorker";
+import { FormattingEdit } from "monaco-editor/editor/contrib/format/browser/formattingEdit";
 import { conf as pythonConf } from "monaco-editor/languages/definitions/python/python";
 import EditorWorker from "monaco-editor/editor/editor.worker?worker";
 import { shikiToMonaco, textmateThemeToMonacoTheme } from "@shikijs/monaco";
@@ -20,7 +22,7 @@ import "@fontsource/0xproto/400.css";
 import "@fontsource/0xproto/400-italic.css";
 import "@fontsource/0xproto/700.css";
 
-import { fetchCodeFile, fetchPython, releaseCodeFile, saveCodeFile } from "../../api";
+import { fetchCodeFile, fetchPython, formatCode, releaseCodeFile, saveCodeFile } from "../../api";
 import type { LspCompletion, LspRange, PythonFeature, PythonQuery, PythonResponse } from "../../api";
 import { classSignature, cleanDoc, formatSignature, shortDetail, sourceFile } from "./pytext";
 import { fontFace, readCodeFont, SEMANTIC_MODIFIERS, SEMANTIC_RULES, SEMANTIC_TYPES, THEME } from "./theme";
@@ -100,6 +102,7 @@ async function init(): Promise<void> {
   });
   monaco.editor.setTheme(THEME);
   registerPythonProviders();
+  registerFormatProviders();
   // 补全旁的说明面板默认收起,只能看到名字;独立版没有对应的编辑器选项,只能写它读的那个存储键(0, 0 = 用户级)
   StandaloneServices.get(IStorageService).store("expandSuggestionDocs", true, 0, 0);
   monaco.editor.registerEditorOpener({
@@ -192,6 +195,8 @@ export type Doc = {
   version: string;
   external: boolean;
   editable: boolean;
+  /** ruff 会采用的项目配置,空串表示没有 */
+  ruffConfig: string;
   /** 磁盘上已经删掉了,显示的是旧内容 */
   missing: boolean;
   readError: string;
@@ -251,6 +256,7 @@ export function loadDoc(workspace: string, path: string): Promise<Doc> {
           version: file.version,
           external: file.external,
           editable: Boolean(file.editable),
+          ruffConfig: file.ruff_config ?? "",
           missing: false,
           readError: "",
           generation: 0,
@@ -273,13 +279,11 @@ export function isDirty(doc: Doc): boolean {
   return doc.editable && doc.model.getAlternativeVersionId() !== doc.savedId;
 }
 
-/** 只改有差异的那一段:光标、滚动和折叠留在原处,撤销栈也还在 */
-function replaceText(model: monaco.editor.ITextModel, text: string): void {
-  const { CRLF, LF } = monaco.editor.EndOfLineSequence;
-  model.pushStackElement();
-  model.pushEOL(text.includes("\r\n") ? CRLF : LF);
+/** 剪去相同的首尾,按模型当前的换行符计算位置,避免从 CRLF 中间切开。 */
+function changedSpan(model: monaco.editor.ITextModel, text: string) {
   const old = model.getValue();
   const next = text.replace(/\r\n|\r|\n/g, model.getEOL());
+  if (old === next) return null;
   const limit = Math.min(old.length, next.length);
   let start = 0;
   while (start < limit && old[start] === next[start]) start++;
@@ -292,7 +296,16 @@ function replaceText(model: monaco.editor.ITextModel, text: string): void {
     model.getPositionAt(start),
     model.getPositionAt(old.length - end),
   );
-  model.pushEditOperations([], [{ range, text: next.slice(start, next.length - end) }], () => null);
+  return { range, text: next.slice(start, next.length - end) };
+}
+
+/** 只改有差异的那一段:光标、滚动和折叠留在原处,撤销栈也还在 */
+function replaceText(model: monaco.editor.ITextModel, text: string): void {
+  const { CRLF, LF } = monaco.editor.EndOfLineSequence;
+  model.pushStackElement();
+  model.pushEOL(text.includes("\r\n") ? CRLF : LF);
+  const edit = changedSpan(model, text);
+  if (edit) model.pushEditOperations([], [edit], () => null);
   model.pushStackElement();
 }
 
@@ -328,6 +341,7 @@ export async function refreshDoc(doc: Doc): Promise<void> {
   doc.missing = !file.ok && Boolean(file.missing);
   doc.readError = !file.ok && !doc.missing ? file.error || "读取失败" : "";
   doc.conflict = null;
+  if (file.ok) doc.ruffConfig = file.ruff_config ?? "";
   if (!file.ok) {
     if (doc.missing && isDirty(doc)) doc.conflict = "";
   } else if (!file.unchanged) {
@@ -338,29 +352,37 @@ export async function refreshDoc(doc: Doc): Promise<void> {
   onChange?.(doc);
 }
 
-/** 保存;返回出错原因(空串 = 没出错)。磁盘版本对不上时记到 doc.conflict,force 才覆盖 */
-export async function saveDoc(doc: Doc, force = false): Promise<string> {
-  if (doc.busy || !doc.editable || (!isDirty(doc) && !doc.missing) || (doc.conflict !== null && !force)) return "";
+/** 保存。error 是保存失败的原因;note 是保存成功但没能格式化的原因。
+ *  tidy 时先整理 import 并格式化,失败就按原样保存。磁盘版本对不上时记到 doc.conflict,force 才覆盖 */
+export async function saveDoc(doc: Doc, force = false, tidy = false): Promise<{ error: string; note: string }> {
+  const done = { error: "", note: "" };
+  if (doc.busy || !doc.editable || (!isDirty(doc) && !doc.missing) || (doc.conflict !== null && !force)) return done;
   doc.busy = true;
   doc.generation++;
   const base = doc.conflict ?? (doc.missing ? "" : doc.version);
-  const at = doc.model.getAlternativeVersionId();
   try {
+    const failed = tidy && canTidy(doc) ? await tidyDoc(doc, { imports: true, layout: true }) : "";
+    // 格式化期间标签可能已经被关掉并丢弃了修改
+    if (doc.model.isDisposed()) return done;
+    const at = doc.model.getAlternativeVersionId();
     const result = await saveCodeFile(doc.workspace, doc.path, doc.model.getValue(), base);
-    if (doc.model.isDisposed()) return "";
-    if (result.ok) markSaved(doc, result.version ?? "", at);
-    else if (result.conflict) {
+    if (doc.model.isDisposed()) return done;
+    if (result.ok) {
+      markSaved(doc, result.version ?? "", at);
+      return { error: "", note: failed && `已保存,但没有格式化:${failed}` };
+    }
+    if (result.conflict) {
       doc.readError = "";
       doc.conflict = result.version ?? "";
       doc.missing = doc.conflict === "";
-    } else return result.error || "保存失败";
+    } else return { error: result.error || "保存失败", note: "" };
   } catch (error) {
-    return error instanceof Error ? error.message : String(error);
+    return { error: error instanceof Error ? error.message : String(error), note: "" };
   } finally {
     doc.busy = false;
     scheduleCleanup();
   }
-  return "";
+  return done;
 }
 
 /** 丢掉编辑内容,换成磁盘上的版本 */
@@ -426,6 +448,110 @@ window.addEventListener("pagehide", () => {
     if (isDirty(doc)) void releaseCodeFile(doc.workspace, doc.path);
   }
 });
+
+// ------------------------------------------------------------------ ruff 格式化
+
+export function canTidy(doc: Doc): boolean {
+  return doc.editable && /\.pyi?$/i.test(doc.path);
+}
+
+type Tidy = { imports?: boolean; layout?: boolean; lines?: [number, number] };
+
+/** 整理后的全文,带上换行符(项目配置可能要求和现在不一样的换行符) */
+async function requestTidy(doc: Doc, options: Tidy): Promise<monaco.languages.TextEdit> {
+  const request = { workspace: doc.workspace, path: doc.path, content: doc.model.getValue(), ...options };
+  const range = doc.model.getFullModelRange();
+  const result = await formatCode(request);
+  if (!result.ok || result.content === undefined) throw new Error(result.error || "格式化失败");
+  const { CRLF, LF } = monaco.editor.EndOfLineSequence;
+  return { range, text: result.content, eol: result.content.includes("\r\n") ? CRLF : LF };
+}
+
+/** 把整理结果写进编辑器,⌘Z 能撤销。返回没做成的原因(空串 = 做成了) */
+async function tidyDoc(doc: Doc, options: Tidy): Promise<string> {
+  const version = doc.model.getVersionId();
+  // 结果作废时的说法:标签关掉了不用提示,内容改过要告诉用户;null 表示结果还能用
+  const stale = () => {
+    if (doc.model.isDisposed()) return "";
+    return doc.model.getVersionId() === version ? null : "期间内容又改了";
+  };
+  try {
+    const full = await requestTidy(doc, options);
+    const early = stale();
+    if (early !== null) return early;
+    // 整篇替换会把光标甩到文末,交给编辑器的 worker 拆成最小改动
+    const worker = StandaloneServices.get(IEditorWorkerService);
+    const edits = await worker.computeMoreMinimalEdits(doc.model.uri, [full]);
+    const late = stale();
+    if (late !== null) return late;
+    const editor = monaco.editor.getEditors().find((item) => item.getModel() === doc.model);
+    if (editor && edits?.length) FormattingEdit.execute(editor, edits, true);
+    else if (!editor) replaceText(doc.model, full.text);
+    return "";
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
+  }
+}
+
+const formatListeners = new Set<(error: string) => void>();
+/** 手动格式化、整理 import 的结果(空串 = 成功),提示条用 */
+export function onFormatResult(listener: (error: string) => void): () => void {
+  formatListeners.add(listener);
+  return () => formatListeners.delete(listener);
+}
+
+function report(error: string): void {
+  for (const listener of formatListeners) listener(error);
+}
+
+/** 「格式化文档」「格式化选定内容」走 Monaco 自带的命令,它负责光标、撤销和期间改动的取消 */
+function registerFormatProviders(): void {
+  const format = async (model: monaco.editor.ITextModel, lines?: [number, number]) => {
+    const doc = docOf(model.uri);
+    if (!doc || !canTidy(doc)) return [];
+    const version = model.getVersionId();
+    try {
+      const full = await requestTidy(doc, { layout: true, lines });
+      if (model.isDisposed() || version !== model.getVersionId()) return [];
+      // Monaco 会合并相交的编辑并重算选区。不能给每个选区都返回全文范围,
+      // 也不能把局部结果里的换行符应用到整个模型。
+      const edit = lines ? changedSpan(model, full.text) : full;
+      report("");
+      return edit ? [edit] : [];
+    } catch (error) {
+      report(error instanceof Error ? error.message : String(error));
+      return [];
+    }
+  };
+  monaco.languages.registerDocumentFormattingEditProvider("python", {
+    displayName: "ruff",
+    provideDocumentFormattingEdits: (model) => format(model),
+  });
+  monaco.languages.registerDocumentRangeFormattingEditProvider("python", {
+    displayName: "ruff",
+    provideDocumentRangeFormattingEdits(model, range) {
+      // 选区停在下一行行首时,那一行不算
+      const partial = range.endColumn === 1 && range.endLineNumber > range.startLineNumber;
+      return format(model, [range.startLineNumber, range.endLineNumber - (partial ? 1 : 0)]);
+    },
+  });
+}
+
+export function addOrganizeImports(editor: monaco.editor.IStandaloneCodeEditor): void {
+  editor.addAction({
+    id: "graphcode.organizeImports",
+    label: "整理 import",
+    keybindings: [monaco.KeyMod.Shift | monaco.KeyMod.Alt | monaco.KeyCode.KeyO],
+    contextMenuGroupId: "1_modification",
+    contextMenuOrder: 1.4,
+    precondition: "editorLangId == python && !editorReadonly",
+    async run() {
+      const model = editor.getModel();
+      const doc = model && docOf(model.uri);
+      if (doc && canTidy(doc)) report(await tidyDoc(doc, { imports: true }));
+    },
+  });
+}
 
 // ------------------------------------------------------------------ Python 语义
 

@@ -378,3 +378,72 @@ def test_image_refusals(client, root, tmp_path, monkeypatch):
     assert fetch_image(client, root, path="gone.png").json()["missing"] is True
     monkeypatch.setattr("graphcode.viewer.files.CODE_IMAGE_BYTES", 8)
     assert "超过" in fetch_image(client, root, path="dot.png").json()["error"]
+
+
+def format_code(client, root, content, path="m.py", **options):
+    (root / path).parent.mkdir(parents=True, exist_ok=True)
+    (root / path).write_text("")
+    body = {"workspace": str(root), "path": path, "content": content, **options}
+    return client.post("/api/code/format", json=body).json()
+
+
+def test_format_sorts_imports_without_removing_any(client, root):
+    # 项目启用了 F 和自动修复时,保存也不能删掉刚写下、还没用到的 import
+    (root / "pyproject.toml").write_text(
+        '[tool.ruff.format]\nquote-style="single"\n[tool.ruff.lint]\nselect=["ALL"]\nextend-fixable=["F401"]\n'
+    )
+    result = format_code(client, root, 'import sys\nimport os\nx="a"\n', imports=True, layout=True)
+    assert result["content"] == "import os\nimport sys\n\nx = 'a'\n"
+    # 单独格式化不动 import 顺序
+    result = format_code(client, root, "import sys\nimport os\n", layout=True)
+    assert result["content"] == "import sys\nimport os\n"
+
+
+def test_format_range_exclude_and_errors(client, root):
+    source = "a=1\nb=2\nc=3\n"
+    assert format_code(client, root, source, layout=True, lines=[2, 2])["content"] == "a=1\nb = 2\nc=3\n"
+    assert format_code(client, root, source, layout=True, lines=[3, 3])["content"] == "a=1\nb=2\nc = 3\n"
+    (root / "ruff.toml").write_text('extend-exclude=["gen"]\n')
+    assert format_code(client, root, source, path="gen/m.py", layout=True)["content"] == source
+    broken = format_code(client, root, "def f(:\n", imports=True, layout=True)
+    assert not broken["ok"] and "parse" in broken["error"]
+    assert "Python" in format_code(client, root, "x", path="a.txt", layout=True)["error"]
+
+
+def test_format_config_decides_default(client, root):
+    (root / "m.py").write_text("x = 1\n")
+    (root / "pyproject.toml").write_text('[project]\nname="x"\n')
+    assert get(client, "file", root, path="m.py")["ruff_config"] == ""
+    (root / "pyproject.toml").write_text("[tool.ruff]\n")
+    assert get(client, "file", root, path="m.py")["ruff_config"] == "pyproject.toml"
+
+
+@pytest.mark.parametrize("config", ["tool = 1", 'tool = "ruff"', "[tool]\nruff = false", "[tool.ruff"])
+def test_invalid_config_keeps_python_readable(client, root, config):
+    # 父目录有配置时,子目录的配置损坏也要安全退回关闭状态。
+    (root / "ruff.toml").write_text("")
+    (root / "pkg" / "pyproject.toml").write_text(config)
+    result = get(client, "file", root, path="pkg/util.py")
+    assert result["content"] == UTIL and result["ruff_config"] == ""
+
+
+def test_format_only_trusts_manually_selected_env(root):
+    from graphcode import envs
+    from graphcode.viewer import formatting
+
+    bundled = formatting.ruff_binary(root, root / "m.py")
+    venv = root / ".venv"
+    scripts, suffix = (venv / "Scripts", ".exe") if os.name == "nt" else (venv / "bin", "")
+    scripts.mkdir(parents=True)
+    (venv / "pyvenv.cfg").write_text("version = 3.14\n")
+    for name in ("python", "ruff"):
+        (scripts / (name + suffix)).write_text("")
+        (scripts / (name + suffix)).chmod(0o755)
+    assert formatting.ruff_binary(root, root / "m.py") == bundled
+    envs.save_choice(root, str(venv))
+    assert formatting.ruff_binary(root, root / "m.py") == scripts / ("ruff" + suffix)
+    envs.save_choice(root, "")
+    assert formatting.ruff_binary(root, root / "m.py") == bundled
+    # 项目 ty 配置指定的环境来自仓库内容,不执行它里面的程序
+    (root / "ty.toml").write_text('[environment]\npython = ".venv"\n')
+    assert formatting.ruff_binary(root, root / "m.py") == bundled

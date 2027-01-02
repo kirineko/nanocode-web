@@ -89,7 +89,7 @@ def _read_bytes(path: Path) -> bytes:
     return data
 
 
-def _own_source(root: Path, path: Path) -> bool:
+def own_source(root: Path, path: Path) -> bool:
     return path.is_relative_to(root) and not IGNORE_DIRS.intersection(path.relative_to(root).parts[:-1])
 
 
@@ -98,7 +98,7 @@ def read_text(root: Path, path: Path) -> tuple[str, str, bool]:
     with file_write_lock:
         data = _read_bytes(path)
     try:
-        return data.decode("utf-8-sig"), _digest(data), _own_source(root, path)
+        return data.decode("utf-8-sig"), _digest(data), own_source(root, path)
     except UnicodeDecodeError:
         return data.decode("utf-8-sig", errors="replace"), _digest(data), False
 
@@ -125,7 +125,7 @@ def write_text(root: Path, path: Path, content: str, base: str) -> tuple[bool, s
 
     base 为空表示文件本来就不存在(编辑期间被删了,用户选择写回)。
     """
-    if not _own_source(root, path):
+    if not own_source(root, path):
         raise ViewerError("依赖库和工作区外的文件是只读的")
     with file_write_lock:
         old = _existing(path)

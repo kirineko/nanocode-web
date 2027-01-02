@@ -26,6 +26,8 @@ dependencies = [
     "pydantic>=2.0",
     "pyyaml>=6.0",
     "ty>=1.5.0",
+    # 查看器保存时格式化;自动选择环境时只运行应用自带的 ruff
+    "ruff>=0.17.8",
     "pydantic-monty==1.7.0",
     "pywin32>=311 ; sys_platform == 'win32'",
     "pywinpty>=3.0 ; sys_platform == 'win32'",

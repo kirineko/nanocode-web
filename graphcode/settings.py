@@ -293,6 +293,7 @@ CODE_IMAGE_BYTES = 10 * 1024 * 1024  # 预览图片的上限:整张要进浏览�
 CODE_LIST_MAX = 20_000  # 快速打开与改动扫描最多看这么多文件(广度优先,丢的是深层文件)
 # 目录树与清单里不显示的缓存和系统文件,和 IGNORE_DIRS 叠加
 CODE_HIDDEN_NAMES = {".DS_Store", ".ruff_cache", ".pytest_cache", ".mypy_cache"}
+CODE_FORMAT_TIMEOUT = 10.0  # 单次 ruff 秒数;本仓库实测一个源文件约 5ms,2MB 约 82ms
 CODE_TY_SERVERS = 2  # 常驻语言服务器个数(一个工作区一个),超出关掉最久没用的
 CODE_TY_DOCS = 32  # 单个服务器保持打开的文档数
 CODE_TY_TIMEOUT = 10.0  # 单次查询秒数;本仓库实测跳转/悬停 <10ms,首次语义着色约 120ms

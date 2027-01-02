@@ -22,6 +22,8 @@ import {
   useTerminals,
 } from "./terminals";
 import {
+  addOrganizeImports,
+  canTidy,
   diagnose,
   discardDoc,
   docOf,
@@ -31,6 +33,7 @@ import {
   loadDoc,
   loadFont,
   monaco,
+  onFormatResult,
   onSemanticStatus,
   refreshDoc,
   refreshSemantics,
@@ -49,6 +52,8 @@ import type { CodeFont } from "./theme";
 
 const TREE_KEY = "graphcode.code.tree";
 const WRAP_KEY = "graphcode.code.wrap";
+/** 手动拨过的「保存时格式化」,按工作区记;没拨过就看项目有没有 ruff 配置 */
+const FORMAT_KEY = "graphcode.code.formatOnSave";
 /** 面板窄于它时文件树盖在代码上面,选完文件就收起(与 code.css 的容器查询一致) */
 const NARROW_PANEL = 560;
 /** 编辑区窄于它时不显示缩略图:半屏下那 80px 留给代码更值 */
@@ -75,6 +80,14 @@ type Memory = {
   forward: Spot[];
 };
 const memories = new Map<string, Memory>();
+
+function formatChoices(): Record<string, boolean> {
+  try {
+    return JSON.parse(localStorage.getItem(FORMAT_KEY) ?? "{}") ?? {};
+  } catch {
+    return {};
+  }
+}
 
 /** 依赖库的路径又长又带缓存哈希,面包屑只留能认出来源的那段;完整路径在悬停提示里 */
 function crumbParts(path: string, library: boolean): string[] {
@@ -133,6 +146,7 @@ export default function CodePanel(props: Props) {
   const [treeOpen, setTreeOpen] = useState(() => readFlag(TREE_KEY, true));
   const [wrap, setWrap] = useState(() => readFlag(WRAP_KEY, false));
   const [font, setFont] = useState(readCodeFont);
+  const [formatChoice, setFormatChoice] = useState<boolean | undefined>(() => formatChoices()[workspace]);
   const [quick, setQuick] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
   const [terminalHeight, setTerminalHeight] = useState(readTerminalHeight);
@@ -151,6 +165,7 @@ export default function CodePanel(props: Props) {
   const activeDoc = memory.active ? findDoc(workspace, memory.active) : undefined;
   const isPython = activeDoc?.model.getLanguageId() === "python";
   const dirty = activeDoc ? isDirty(activeDoc) : false;
+  const formats = (doc: Doc) => formatChoice ?? doc.ruffConfig !== "";
   // 编辑器回调靠它判断「改过/没改过」有没有翻转,打字时不用每个键都重渲染
   const dirtyRef = useRef(dirty);
   dirtyRef.current = dirty;
@@ -324,8 +339,8 @@ export default function CodePanel(props: Props) {
     const doc = findDoc(workspace, memory.active);
     if (!doc) return;
     const recreated = doc.missing;
-    const error = await saveDoc(doc, force);
-    setBanner(error && `保存失败:${error}`);
+    const { error, note } = await saveDoc(doc, force, formats(doc));
+    setBanner(error ? `保存失败:${error}` : note);
     if (recreated) setRefreshKey((n) => n + 1);
     render();
     scheduleDiagnose();
@@ -425,6 +440,20 @@ export default function CodePanel(props: Props) {
     saveFlag(WRAP_KEY, !wrap);
     setWrap(!wrap);
   };
+  const toggleFormat = (doc: Doc) => {
+    const next = !formats(doc);
+    // 拨回和项目配置一致时不再记,之后接着跟配置走
+    const choice = next === (doc.ruffConfig !== "") ? undefined : next;
+    const all = formatChoices();
+    if (choice === undefined) delete all[workspace];
+    else all[workspace] = choice;
+    try {
+      localStorage.setItem(FORMAT_KEY, JSON.stringify(all));
+    } catch {
+      // 存不下就只在这次打开期间生效
+    }
+    setFormatChoice(choice);
+  };
   const changeFont = (next: CodeFont) => {
     saveCodeFont(next);
     setFont(next);
@@ -469,10 +498,13 @@ export default function CodePanel(props: Props) {
           scrollbar: { verticalScrollbarSize: 10, horizontalScrollbarSize: 10 },
           // 悬停提示不能被面板边缘裁掉
           fixedOverflowWidgets: true,
+          // 右键菜单默认画在 Shadow DOM 里,拿不到主题的颜色变量,背景是透明的
+          useShadowDOM: false,
           // 中文注释里的全角标点会被当成「易混淆字符」框起来
           unicodeHighlight: { ambiguousCharacters: false, nonBasicASCII: false },
         });
         sizeSuggestWidget(editor);
+        addOrganizeImports(editor);
         editorRef.current = editor;
         const created = editor;
         const later = () => {
@@ -542,6 +574,7 @@ export default function CodePanel(props: Props) {
   }, [ready, font]);
 
   useEffect(() => onSemanticStatus(setSemanticError), []);
+  useEffect(() => onFormatResult((error) => setBanner(error && `格式化失败:${error}`)), []);
 
   useEffect(() => {
     if (!ready || !running) return;
@@ -764,6 +797,25 @@ export default function CodePanel(props: Props) {
           </button>
         ) : (
           <>
+            {activeDoc && canTidy(activeDoc) && (
+              <button
+                type="button"
+                className={`code-text-btn ${formats(activeDoc) ? "on" : ""}`}
+                aria-pressed={formats(activeDoc)}
+                onClick={() => toggleFormat(activeDoc)}
+                title={[
+                  formatChoice !== undefined
+                    ? `已手动${formatChoice ? "开启" : "关闭"}`
+                    : activeDoc.ruffConfig
+                      ? `项目有 ruff 配置(${activeDoc.ruffConfig}),默认开启`
+                      : "项目没有 ruff 配置,默认关闭",
+                  "开启后保存时用 ruff 整理 import 并格式化,不删除未使用的 import",
+                  "随时可用:⇧⌥F 格式化,⇧⌥O 整理 import",
+                ].join("\n")}
+              >
+                保存格式化
+              </button>
+            )}
             <button type="button" className="code-text-btn" disabled={!isPython} onClick={showOutline} title={`大纲:跳到类或函数 (${MOD}⇧O)`}>
               大纲
             </button>
@@ -844,6 +896,8 @@ export default function CodePanel(props: Props) {
                   <dd>{MOD}P</dd>
                   <dt>保存</dt>
                   <dd>{MOD}S</dd>
+                  <dt>格式化 / 整理 import</dt>
+                  <dd>⇧⌥F / ⇧⌥O</dd>
                   <dt>补全</dt>
                   <dd>边打边出 / ⌃Space</dd>
                   <dt>跳转到定义</dt>

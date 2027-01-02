@@ -674,6 +674,8 @@ export type CodeFileResponse = {
   /** 只随 content 一起返回:依赖库、工作区外和非 UTF-8 文件只读 */
   editable?: boolean;
   unchanged?: boolean;
+  /** 只有 .py / .pyi 带:ruff 会采用的项目配置,空串表示没有 */
+  ruff_config?: string;
 };
 
 export type LspPosition = { line: number; character: number };
@@ -816,6 +818,19 @@ export function saveCodeFile(
   base: string,
 ): Promise<{ ok: boolean; error?: string; conflict?: boolean; version?: string }> {
   return postCode("/api/code/file", { workspace, path, content, base });
+}
+
+/** 用 ruff 整理内容,只返回结果不写盘 */
+export function formatCode(body: {
+  workspace: string;
+  path: string;
+  content: string;
+  imports?: boolean;
+  layout?: boolean;
+  /** 含首尾的行号,只格式化这几行 */
+  lines?: [number, number];
+}): Promise<{ ok: boolean; error?: string; content?: string }> {
+  return postCode("/api/code/format", body);
 }
 
 export function createCodeEntry(
