@@ -498,8 +498,8 @@ export default function CodePanel(props: Props) {
           readOnlyMessage: { value: "只读:依赖库、工作区外和非 UTF-8 的文件不能在这里改" },
           // 只用语言服务器的候选,不拿文件里出现过的单词凑数
           wordBasedSuggestions: "off",
-          // Monaco 默认有灰字时不弹候选列表,AI 补全一开类型补全就「消失」了;两者同时给,
-          // 列表里选中哪项,灰字跟着续写哪项
+          // 让列表优先,只预览和输入前缀吻合的部分,模糊匹配时避免在词中间插入多段灰字。
+          suggest: { preview: true, previewMode: "prefix" },
           quickSuggestions: { other: "on", comments: "off", strings: "off" },
           automaticLayout: true,
           ...fontOptions(font),
@@ -948,7 +948,7 @@ export default function CodePanel(props: Props) {
                   <dd>边打边出 / ⌃Space</dd>
                   {props.completion?.enabled && (
                     <>
-                      <dt>接受 AI 灰字</dt>
+                      <dt>接受候选 / AI 灰字</dt>
                       <dd>Tab</dd>
                     </>
                   )}
@@ -1023,7 +1023,7 @@ export default function CodePanel(props: Props) {
                   ? `${ghost.error}(点击关闭)`
                   : [
                       `AI 灰字补全(${props.completion.model}):${props.completion.enabled ? "已开启" : "已关闭"},点击切换`,
-                      `Tab 接受 · ${IS_MAC ? "⌘" : "Ctrl+"}→ 接受一个词 · Esc 忽略 · ${IS_MAC ? "⌥" : "Alt+"}\\ 手动触发`,
+                      `Tab 优先接受列表候选，列表关闭后接受灰字 · ${IS_MAC ? "⌘" : "Ctrl+"}→ 接受一个词 · Esc 忽略 · ${IS_MAC ? "⌥" : "Alt+"}\\ 手动触发`,
                     ].join("\n")
             }
           >

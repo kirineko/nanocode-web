@@ -16,11 +16,11 @@ export type GhostStatus = { busy: boolean; error: string };
 let enabled = false;
 let status: GhostStatus = { busy: false, error: "" };
 let pausedUntil = 0;
-let pending = 0;
+const pending = new Set<AbortController>();
 const listeners = new Set<(status: GhostStatus) => void>();
 
 function publish(error = status.error): void {
-  const next = { busy: pending > 0, error };
+  const next = { busy: pending.size > 0, error };
   if (next.busy === status.busy && next.error === status.error) return;
   status = next;
   for (const listener of listeners) listener(status);
@@ -38,6 +38,8 @@ export function setGhostEnabled(next: boolean): void {
   pausedUntil = 0;
   publish("");
   if (next) return;
+  for (const abort of pending) abort.abort();
+  cache = [];
   for (const editor of monaco.editor.getEditors()) editor.trigger("ghost", "editor.action.inlineSuggest.hide", {});
 }
 
@@ -59,10 +61,11 @@ function recall(uri: string, prefix: string, suffix: string): string | null {
 async function request(doc: Doc, uri: string, prefix: string, suffix: string, token: monaco.CancellationToken) {
   const abort = new AbortController();
   const cancel = token.onCancellationRequested(() => abort.abort());
-  pending++;
+  pending.add(abort);
   publish();
   try {
     const result = await completeCode({ workspace: doc.workspace, path: doc.path, prefix, suffix }, abort.signal);
+    if (abort.signal.aborted) return "";
     if (!result.ok) throw new Error(result.error || "补全失败");
     const text = result.text ?? "";
     cache = [{ uri, prefix, suffix, text }, ...cache].slice(0, CACHE_SIZE);
@@ -74,10 +77,32 @@ async function request(doc: Doc, uri: string, prefix: string, suffix: string, to
     publish(error instanceof Error ? error.message : String(error));
     return "";
   } finally {
-    pending--;
+    pending.delete(abort);
     publish();
     cancel.dispose();
   }
+}
+
+// ty 冷启动可能很慢。只让自动灰字多等一个防抖周期,手动触发不等。
+const lookups = new WeakMap<monaco.editor.ITextModel, Promise<unknown>>();
+
+export function trackSuggestions<T>(model: monaco.editor.ITextModel, lookup: Promise<T>): Promise<T> {
+  lookups.set(model, lookup);
+  return lookup.finally(() => {
+    if (lookups.get(model) === lookup) lookups.delete(model);
+  });
+}
+
+async function waitForSuggestions(lookup: Promise<unknown>): Promise<void> {
+  // 等到下一轮事件循环,让 Monaco 先按当前输入过滤候选。确有选中项时它会取消旧的灰字请求。
+  await new Promise<void>((resolve) => {
+    const timeout = window.setTimeout(resolve, DEBOUNCE_MS);
+    const settled = () => {
+      window.clearTimeout(timeout);
+      window.setTimeout(resolve, 0);
+    };
+    void lookup.then(settled, settled);
+  });
 }
 
 export function registerGhostText(docOf: (uri: monaco.Uri) => Doc | undefined): void {
@@ -87,24 +112,22 @@ export function registerGhostText(docOf: (uri: monaco.Uri) => Doc | undefined): 
     async provideInlineCompletions(model, position, context, token) {
       const doc = docOf(model.uri);
       if (!enabled || !doc?.editable || doc.missing || token.isCancellationRequested) return empty;
+      // 列表预览归 Monaco。选中项还没写入,可能带自动导入、占位符或额外编辑,
+      // 此时按假想的前缀续写既浪费请求,也无法保证 Tab 后的光标位置正确。
+      if (context.selectedSuggestionInfo) return empty;
       const explicit = context.triggerKind === monaco.languages.InlineCompletionTriggerKind.Explicit;
-      // 光标夹在一个词中间时补什么都会和后半个词打架
-      if (!explicit && /^[\p{L}\p{N}_]/u.test(model.getLineContent(position.lineNumber).slice(position.column - 1))) {
-        return empty;
+      const lookup = lookups.get(model);
+      if (!explicit && lookup) {
+        await waitForSuggestions(lookup);
+        if (!enabled || token.isCancellationRequested || model.isDisposed()) return empty;
       }
-      // 补全列表开着时,只有「选中项再往后续写」的灰字才会显示。片段(函数带括号)续在括号外面没有意义
-      const picked = context.selectedSuggestionInfo;
-      if (picked?.isSnippetText) return empty;
-      const start = picked ? picked.range : monaco.Range.fromPositions(position);
-      const end = picked ? monaco.Range.lift(picked.range).getEndPosition() : position;
+      // 光标夹在一个词中间时补什么都会和后半个词打架
+      const { lineNumber, column } = position;
+      if (!explicit && /^[\p{L}\p{N}_]/u.test(model.getLineContent(lineNumber).slice(column - 1))) return empty;
       const LF = monaco.editor.EndOfLinePreference.LF;
-      const head = picked?.text ?? "";
-      const prefix = model.getValueInRange(new monaco.Range(1, 1, start.startLineNumber, start.startColumn), LF) + head;
+      const prefix = model.getValueInRange(new monaco.Range(1, 1, lineNumber, column), LF);
       const last = model.getLineCount();
-      const suffix = model.getValueInRange(
-        new monaco.Range(end.lineNumber, end.column, last, model.getLineMaxColumn(last)),
-        LF,
-      );
+      const suffix = model.getValueInRange(new monaco.Range(lineNumber, column, last, model.getLineMaxColumn(last)), LF);
       if (!prefix.trim() && !suffix.trim()) return empty;
 
       const uri = model.uri.toString();
@@ -114,18 +137,66 @@ export function registerGhostText(docOf: (uri: monaco.Uri) => Doc | undefined): 
         text = await request(doc, uri, prefix, suffix, token);
       }
       if (!text || token.isCancellationRequested) return empty;
-      return { items: [{ insertText: head + text, range: start }] };
+      return { items: [{ insertText: text, range: monaco.Range.fromPositions(position) }] };
     },
     disposeInlineCompletions: () => undefined,
   });
 }
 
 export function addGhostActions(editor: monaco.editor.IStandaloneCodeEditor): void {
-  editor.addAction({
+  const suggest = editor.getContribution("editor.contrib.suggestController") as unknown as {
+    cancelSuggestWidget?(): void;
+    onWillInsertSuggestItem?: monaco.IEvent<unknown>;
+  } | null;
+
+  // 直接触发内联模型。重复执行手动补全命令还会重复播报无障碍提示,打断上一次播报。
+  const inline = editor.getContribution("editor.contrib.inlineCompletionsController") as unknown as {
+    model?: { get(): { stop(): void; trigger(tx: undefined, options: { explicit: boolean }): Promise<void> } | undefined };
+  } | null;
+  const trigger = (explicit: boolean) => {
+    const model = inline?.model?.get();
+    if (model?.trigger) void model.trigger(undefined, { explicit });
+    else editor.trigger("ghost", "editor.action.inlineSuggest.trigger", { explicit });
+  };
+
+  // Monaco 只为 acceptSelectedSuggestion 命令续写,鼠标点选不经过该命令。
+  // 等同步的自动导入和片段插入结束后再触发。相同版本和位置的自动请求由 Monaco 合并。
+  const insertion = suggest?.onWillInsertSuggestItem?.(() => {
+    const model = editor.getModel();
+    queueMicrotask(() => {
+      if (enabled && model && !model.isDisposed() && editor.getModel() === model && editor.hasTextFocus()) {
+        trigger(false);
+      }
+    });
+  });
+
+  // 只关列表会重新触发原位置的自动灰字。先停掉本轮续写,避免用户按两次 Esc。
+  const dismiss = editor.addAction({
+    id: "graphcode.dismissSuggestions",
+    label: "收起候选和灰字",
+    keybindings: [monaco.KeyCode.Escape],
+    precondition: "editorTextFocus && suggestWidgetVisible",
+    run: () => {
+      inline?.model?.get()?.stop?.();
+      editor.trigger("ghost", "hideSuggestWidget", {});
+    },
+  });
+
+  const manual = editor.addAction({
     id: "graphcode.triggerGhost",
     label: "AI 补全",
     keybindings: [monaco.KeyMod.Alt | monaco.KeyCode.Backslash],
     precondition: "!editorReadonly",
-    run: () => editor.trigger("ghost", "editor.action.inlineSuggest.trigger", {}),
+    run: () => {
+      if (!enabled) return;
+      // hideSuggestWidget 命令只在列表已显示时生效,还在等 ty 时也要取消,否则迟到的列表会盖住灰字。
+      suggest?.cancelSuggestWidget?.();
+      trigger(true);
+    },
+  });
+  editor.onDidDispose(() => {
+    insertion?.dispose();
+    dismiss.dispose();
+    manual.dispose();
   });
 }

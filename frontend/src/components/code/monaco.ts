@@ -24,7 +24,7 @@ import "@fontsource/0xproto/700.css";
 
 import { fetchCodeFile, fetchPython, formatCode, lintCode, releaseCodeFile, saveCodeFile } from "../../api";
 import type { LintDiagnostic, LspCompletion, LspRange, PythonFeature, PythonQuery, PythonResponse } from "../../api";
-import { registerGhostText } from "./ghost";
+import { registerGhostText, trackSuggestions } from "./ghost";
 import { classSignature, cleanDoc, formatSignature, shortDetail, sourceFile } from "./pytext";
 import { fontFace, readCodeFont, SEMANTIC_MODIFIERS, SEMANTIC_RULES, SEMANTIC_TYPES, THEME } from "./theme";
 
@@ -1019,9 +1019,12 @@ function registerPythonProviders(): void {
   });
   languages.registerCompletionItemProvider("python", {
     triggerCharacters: [".", '"', "'"],
-    async provideCompletionItems(model, position, context) {
-      const found = await query(model, "completion", position, { trigger: context.triggerCharacter });
-      if (!found) return { suggestions: [] };
+    async provideCompletionItems(model, position, context, token) {
+      const found = await trackSuggestions(
+        model,
+        query(model, "completion", position, { trigger: context.triggerCharacter }),
+      );
+      if (!found || token.isCancellationRequested) return { suggestions: [] };
       const word = model.getWordUntilPosition(position);
       const range = new monaco.Range(position.lineNumber, word.startColumn, position.lineNumber, position.column);
       const start = new monaco.Position(position.lineNumber, word.startColumn);
