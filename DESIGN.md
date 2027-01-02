@@ -714,6 +714,36 @@ ty 对类只给 `<class 'Linear'>`。选中某一项时(Monaco 的 `resolveCompl
 
 ty 停止读 stdin 时，大文件的 didOpen 或 didChange 能填满管道，线程卡在写入或刷新缓冲区，根本走不到等待响应的超时检查。每次写入由独立定时器看守，超过 `CODE_TY_TIMEOUT` 就直接终止子进程，让持锁的写线程退出并触发重启。
 
+函数和方法补出来自动带括号(ty 的 `completions.completeFunctionParentheses`，走 LSP 片段)，光标停在括号里并弹出参数提示。ty 按上下文决定：装饰器、基类列表、`except`、类型注解和后面已有 `(` 时不补。
+
+`ruff check` 单独走 `/api/code/lint`，按编辑器内容和项目配置检查，和 ty 分开标记(来源 `ruff`)。检查时传 `--no-fix --no-fix-only`，避免项目的自动修复配置吞掉告警。只有 ty 在同一位置报了同类错误，前端才隐藏重复的 F821 或语法错误。列号从码点换成 UTF-16，否则表情符号后的波浪线错位。F401、F841 画成淡色。文件有语法错误时 ruff 只报语法错误，所以其他告警要等代码能解析才出现。
+
+快速修复：ruff 的修复用检查结果里带的编辑(`display` 级别的不给)，另加「忽略本行」。用 Python 分词器定位已有注释，把规则并入原来的 `noqa`，因为 Ruff 只认第一条指令。ty 的修复在后端按范围重新拉一次诊断再调 `codeAction`，不信任浏览器传回的诊断；只保留改当前文件的动作。自动导入会给多个候选且都标 `isPreferred`，不自动应用。
+
+行内类型提示丢掉含 `Unknown` 的项(否则缺依赖时满屏噪音)，过长截到 `CODE_INLAY_LABEL_CHARS=60`。转到类型定义、全项目符号(`workspace/symbol`，`⌘P` 输入 `#`)只返回工作区自己的源码。符号搜索结果绑定工作区和查询词，防止防抖期间回车误选旧结果。`return`、`raise` 等之后回车退一级缩进，用 Monaco 的 `onEnterRules`。
+
+Monaco 0.58 默认 `quickSuggestions.other = "offWhenInlineCompletions"`：有灰字时不弹候选列表，打开 AI 补全后类型补全像坏了一样，所以显式设回 `on`。
+
+### 灰字补全(`viewer/fim.py` + `components/code/ghost.ts`)
+
+用 DeepSeek 的 FIM 接口(`POST /beta/completions`，`deepseek-flash`，带 `suffix`，流式)。实测首字 0.2–0.4 s，整段 0.35–0.6 s。和联网搜索一样用 DeepSeek 模型服务那份 Key，开关存在 `config.json` 的 `completion.enabled`，默认关闭。聊天和搜索也会用到这份 Key，自动发送代码需要用户单独开启。
+
+提示构造：
+
+- 不带跨文件上下文时模型会编字段名(实测 `item.price_cents * item.quantity`)。把被 `import` 的同项目模块的类字段和函数签名按原样代码放在提示开头后就写对了；换成注释形式的实测会返回空。最多 `FIM_CONTEXT_FILES=6` 个、`FIM_CONTEXT_CHARS=4000` 字符。直接导入和再导出共享文件数预算，超过 256 KiB 的模块跳过，避免每次停顿都解析大文件。超过 16 个字符的字符串默认值换成 `...`。
+- 光标前最多 `FIM_PREFIX_CHARS=12000` 字符。缓存按前缀匹配：同一提示命中约 94%，继续打字约 70%，窗口起点挪一行就归零。所以起点按 `FIM_PREFIX_STEP=3000` 整步移动。对裁掉的开头用正则找到候选导入，再用 AST 单独解析并重建导入语句，最多补回 `FIM_IMPORT_CHARS=1000` 字符，避免带出同行的赋值和注释。
+- 价格(每百万 token，平时/高峰)：命中 $0.003/$0.006，未命中 $0.15/$0.3，输出 $0.6/$1.2；北京时间工作日 9–12、14–18 点为高峰。按 3K 提示、命中 70% 估算，非高峰 1000 次约 $0.17。
+
+结果处理(都是实测遇到的)：
+
+- 模型会一路写下去(补 `push` 顺带写完 `pop`、`peek`)，按缩进截到当前代码块、最多 `FIM_MAX_LINES=12` 行，截到后直接断流，不再付输出费用。
+- 光标后这一行还有代码时只补一行(`stop: ["\n"]`)。`print(|)` 会补出多余的右括号，按括号配对去掉。
+- 在函数后面的空行上，模型常把上一行 `return ...` 原样再抄一遍，整段丢掉。
+
+前端停顿 200 ms 才请求，继续打字或移走光标就 `abort`，后端发现浏览器断开后取消上游请求(实测 27 ms 关闭连接)。照着灰字打、按词接受、撤销时直接用缓存。出错(余额、限流)后静默 30 s。光标在单词中间时不自动请求。补全列表开着时灰字只接在选中项后面；选中函数项(片段)时不显示，接受后再在括号里补参数。
+
+隐私：开启后光标前后代码和上述签名会发给 DeepSeek，界面和 README 写明了这一点。`.env`、密钥和证书类文件(`FIM_SECRET_NAMES`)既不能补全，也不会作为跨文件上下文；只补全工作区自己的源码。代码正文不进日志，只记耗时和字符数。
+
 ### 编辑与保存
 
 补全要打字才用得上，所以工作区里的文本文件可以改，`⌘/Ctrl+S` 保存。依赖库、工作区外、非 UTF-8 的文件只读(按 UTF-8 存回去会损坏)。
@@ -750,8 +780,11 @@ ty 停止读 stdin 时，大文件的 didOpen 或 didChange 能填满管道，�
 | `POST /api/code/release` | 丢掉语言服务器里某个文件的编辑器内容 |
 | `POST /api/code/create` | 在工作区里新建空文件或目录 |
 | `POST /api/code/format` | 用 `ruff` 整理编辑器内容并返回，不写盘；只接受工作区里的 `.py` / `.pyi` |
+| `POST /api/code/lint` | `ruff check` 编辑器内容，带位置和可用修复 |
+| `GET /api/code/symbols` | 全项目符号搜索，最多 `CODE_SYMBOLS_MAX=200` |
+| `POST /api/code/complete` | DeepSeek FIM 灰字补全；浏览器断开时取消上游请求 |
 | `GET /api/code/image` | 预览用的图片原始字节；版本号没变回 204。最大 `CODE_IMAGE_BYTES=10MB` |
-| `POST /api/code/python/{feature}` | 语义着色、大纲、定义、引用、悬停、高亮、补全、签名提示、诊断 |
+| `POST /api/code/python/{feature}` | 语义着色、大纲、定义、类型定义、引用、悬停、高亮、补全、签名提示、诊断、行内提示、快速修复 |
 
 文件树和快速打开都跳过目录符号链接，避免展开指向祖先的链接时无限递归。路径先 `resolve()` 再判归属。工作区外只放行语言服务器跳转到过的文件(标准库、typeshed)，否则读接口等于任意文件读取。工作区由客户端指定，但能过 `SecurityMiddleware` 的人本来就能在对话里跑 `bash`，这里没有另设限制。语义功能受 `GRAPHCODE_LSP_ROOTS` 限制，和写后诊断一致。补全每敲一个字请求一次，成功的语义查询只记 DEBUG。
 
