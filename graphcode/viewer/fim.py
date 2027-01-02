@@ -9,6 +9,7 @@ import asyncio
 import json
 import logging
 import re
+import textwrap
 import time
 from collections.abc import Iterator
 from fnmatch import fnmatch
@@ -19,6 +20,7 @@ import httpx
 
 from graphcode import config
 from graphcode.settings import (
+    FIM_AUTO_LINES,
     FIM_BLOCK_TOKENS,
     FIM_CONTEXT_CHARS,
     FIM_CONTEXT_FILE_BYTES,
@@ -311,41 +313,78 @@ def _indent(line: str) -> int:
     return len(line) - len(line.lstrip())
 
 
-def cut_block(generated: str, line_prefix: str, next_line: str, *, final: bool) -> tuple[str, bool]:
-    """只留下光标所在代码块的这一段。返回 (保留的文本, 后面是否不用再等了)。
+def _short_boundary(source: str, count: int, python: bool) -> bool:
+    """只在完整语句后提前返回。按物理行硬切会留下半个调用、字典或没有正文的 if。"""
+    # 长行可能是压缩后的源码,不在事件循环里反复解析超出提示窗口的文本。
+    if len(source) > FIM_PREFIX_CHARS:
+        return False
+    if not python:
+        # 其他语言没有统一的语法树,只对括号配平且有明确结束符的片段提前收尾。
+        return (
+            count >= FIM_AUTO_LINES
+            and source.rstrip().endswith((";", "}"))
+            and all(source.count(a) == source.count(b) for a, b in ("()", "[]", "{}"))
+            and source.count('"') % 2 == source.count("'") % 2 == 0
+            and source.count("`") % 2 == 0
+        )
+    if count < FIM_AUTO_LINES and "return" not in source and "raise" not in source:
+        return False
+    try:
+        tree = ast.parse(textwrap.dedent(source))
+    except (SyntaxError, ValueError, RecursionError):
+        # 光标可能在多行语句中间,仅凭当前片段确认不了边界,交给原有的代码块规则。
+        return False
+    if not tree.body:
+        return False
+    # 两行就写完的返回或抛错不必等下一段。嵌套分支里的 return 后可能还有正常路径。
+    last = tree.body[-1]
+    if isinstance(last, ast.FunctionDef | ast.AsyncFunctionDef):
+        last = last.body[-1]
+    return count >= FIM_AUTO_LINES or isinstance(last, ast.Return | ast.Raise)
 
-    实测模型会一路写下去(补一个 push 顺带写完 pop、peek、size),灰字太长既看不过来,
-    也白花时间和输出费用。规则:缩进退到光标之外就停;空行之后回到同级也停;和下一行已有代码
-    重复就停;最多 FIM_MAX_LINES 行。
-    """
+
+def cut_block(
+    generated: str, line_prefix: str, next_line: str, *, final: bool, explicit: bool = False, python: bool = True
+) -> tuple[str, bool]:
+    """返回 (保留的文本, 是否可以断流)。流中最后一行可能只有半个词,不能参与截断判断。"""
     pieces = generated.split("\n")
-    # 流式时最后一段可能还没写完,不参与判断
     complete = pieces if final else pieces[:-1]
-    if not complete:
-        return generated, False
-    base = _indent(line_prefix) if line_prefix.strip() else len(line_prefix)
-    opener = (line_prefix + complete[0]).rstrip().endswith(":")
-    kept = [complete[0]]
-    blank = False
-    for line in complete[1:]:
-        stripped = line.strip()
-        if not stripped:
-            blank = True
-            kept.append(line)
-            continue
-        indent = _indent(line)
-        continuation = bool(_CONTINUATION.match(stripped))
-        repeats = len(stripped) > 3 and stripped == next_line.strip() and indent == _indent(next_line)
-        # 还没写出任何内容时的空行只是段落间隔,不能当成「这段写完了」
-        written = any(kept_line.strip() for kept_line in kept)
-        dedent = indent < base or (blank and written and indent <= base and not continuation)
-        # `if x:` 后面只要缩进更深的行,同级的下一条语句不算
-        outside = opener and bool(line_prefix.strip()) and indent <= base and not continuation
-        if repeats or dedent or outside or len(kept) >= FIM_MAX_LINES:
-            return "\n".join(kept).rstrip(), True
-        blank = False
+    base = _indent(line_prefix)
+    following = next_line.strip()
+    kept: list[str] = []
+    count = 0
+    blank = opener = False
+    for index, line in enumerate(complete):
+        if index >= FIM_MAX_LINES:
+            break
+        full = line if index else line_prefix + line
+        stripped = full.strip()
+        # 第一行也可能原样抄了下方代码。闭括号只有在片段里没有对应开括号时才去掉。
+        if following and stripped == following and _indent(full) == _indent(next_line):
+            if len(stripped) > 3:
+                break
+            opening = {")": "(", "]": "[", "}": "{"}.get(stripped)
+            if opening:
+                before = line_prefix + "\n".join(kept)
+                if before.count(opening) <= before.count(stripped):
+                    break
+        if not index:
+            opener = bool(line_prefix.strip()) and full.rstrip().endswith(":")
+        elif stripped:
+            indent = _indent(line)
+            continuation = bool(_CONTINUATION.match(stripped))
+            if indent < base or (indent == base and (opener or (blank and count)) and not continuation):
+                break
         kept.append(line)
-    return generated if not final else "\n".join(kept).rstrip(), False
+        blank = not stripped
+        if line.strip():
+            count += 1
+            if not explicit and count > 1 and _short_boundary(line_prefix + "\n".join(kept), count, python):
+                break
+    else:
+        if len(kept) < FIM_MAX_LINES:
+            return generated.rstrip() if final else generated, False
+    return "\n".join(kept).rstrip(), True
 
 
 def _imbalance(text: str) -> int:
@@ -411,7 +450,7 @@ def _status_error(status: int) -> FimError:
     return FimError(f"{reason}(HTTP {status})")
 
 
-async def complete(root: Path, path: Path, prefix: str, suffix: str) -> dict:
+async def complete(root: Path, path: Path, prefix: str, suffix: str, *, explicit: bool = False) -> dict:
     """返回 {"text": 要插入到光标处的内容};没有可补的时为空串。"""
     line_prefix = prefix[prefix.rfind("\n") + 1 :]
     rest, _, below = suffix.partition("\n")
@@ -419,6 +458,12 @@ async def complete(root: Path, path: Path, prefix: str, suffix: str) -> dict:
     # 光标后这一行还有内容时只补这一行
     single = bool(rest.strip())
     next_line = next((line for line in below.split("\n") if line.strip()), "")
+
+    def cut(text: str, *, final: bool) -> tuple[str, bool]:
+        return cut_block(
+            text, line_prefix, next_line, final=final, explicit=explicit, python=path.suffix.lower() in PYTHON_SUFFIXES
+        )
+
     prompt, tail = await asyncio.to_thread(build_prompt, root, path, prefix, suffix)
     body = {
         "model": FIM_MODEL,
@@ -442,13 +487,16 @@ async def complete(root: Path, path: Path, prefix: str, suffix: str) -> dict:
             if response.status_code != 200:
                 raise _status_error(response.status_code)
             async for line in response.aiter_lines():
-                if not line.startswith("data: ") or line == "data: [DONE]":
+                if line == "data: [DONE]":
+                    break
+                if not line.startswith("data: "):
                     continue
                 chunk = json.loads(line[6:])
                 piece = chunk["choices"][0].get("text") or ""
                 text += piece
                 if not single and "\n" in piece:
-                    text, done = cut_block(text, line_prefix, next_line, final=False)
+                    text = text.replace("\r\n", "\n")
+                    text, done = cut(text, final=False)
                     if done:
                         break  # 断开流,服务端停止生成
     except httpx.TimeoutException as exc:
@@ -459,7 +507,7 @@ async def complete(root: Path, path: Path, prefix: str, suffix: str) -> dict:
         text = trim_overlap(text.split("\n")[0], line_prefix, rest)
     else:
         if not done:
-            text, _ = cut_block(text, line_prefix, next_line, final=True)
+            text, _ = cut(text, final=True)
         text = text.rstrip()
     if repeats_above(prefix, text):
         text = ""

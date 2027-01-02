@@ -158,8 +158,8 @@ def test_switch_and_route(client, root, monkeypatch):
         body = {"workspace": str(root), "path": path, "prefix": prefix}
         return client.post("/api/code/complete", json=body).json()
 
-    async def answer(*args):
-        return {"text": "pass"}
+    async def answer(*args, explicit):
+        return {"text": "long" if explicit else "pass"}
 
     monkeypatch.setattr(fim, "complete", answer)
     # 没有 key 时不开
@@ -173,9 +173,68 @@ def test_switch_and_route(client, root, monkeypatch):
     assert client.post("/api/config/completion", json={"enabled": True}).json()["ok"]
     assert complete("shop/service.py") == {"ok": True, "text": "pass"}
 
+    body = {"workspace": str(root), "path": "shop/service.py", "prefix": SERVICE, "explicit": True}
+    assert client.post("/api/code/complete", json=body).json()["text"] == "long"
+
     (root / ".env").write_text("TOKEN=1\n")
     assert complete(".env", "TOKEN=") == {"ok": True, "text": ""}
 
     assert client.post("/api/config/completion", json={"enabled": False}).json()["ok"]
     assert config.fim_enabled() is False
     assert complete("shop/service.py")["disabled"]
+
+
+@pytest.mark.parametrize(
+    ("prefix", "generated", "expected"),
+    [
+        ("    total = ", "sum(items)\n    return total\n    extra()", "sum(items)\n    return total"),
+        (
+            "    ",
+            "if not items:\n        return 0\n    return sum(items)\n    extra()",
+            "if not items:\n        return 0\n    return sum(items)",
+        ),
+        ("", "a = 1\nb = 2\nif a:\n    use(b)\nextra()", "a = 1\nb = 2\nif a:\n    use(b)"),
+        ("    ", "a = 1\n    b = call(\n        a,\n    )\n    extra()", "a = 1\n    b = call(\n        a,\n    )"),
+        (
+            "def total(items):",
+            "\n    value = sum(items)\n    return value\n    extra()",
+            "\n    value = sum(items)\n    return value",
+        ),
+    ],
+)
+def test_automatic_stops_at_complete_statements(prefix, generated, expected):
+    assert fim.cut_block(generated, prefix, "", final=True) == (expected, True)
+
+
+def test_short_completion_waits_for_whole_lines():
+    partial = "a = 1\nb = 2\ntot"
+    assert fim.cut_block(partial, "", "", final=False) == (partial, False)
+    full = partial + "al = a + b"
+    assert fim.cut_block(full + "\nmore()", "", "", final=False) == (full, True)
+    assert fim.cut_block(full + "\nmore()", "", "", final=True, explicit=True)[0].endswith("more()")
+    assert fim.cut_block("a();\nb();\nc();\nd();", "", "", final=True, python=False)[0] == "a();\nb();\nc();"
+
+
+def test_short_completion_respects_existing_suffix():
+    assert fim.cut_block("return value", "    ", "    return value", final=True) == ("", True)
+    assert fim.cut_block("a,\n    b,\n    )", "    ", "    )", final=True)[0] == "a,\n    b,"
+    assert fim.cut_block("call(\n    a,\n)", "", ")", final=True)[0] == "call(\n    a,\n)"
+
+
+def test_complete_breaks_stream_before_unused_lines(root, monkeypatch):
+    class Stream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            for piece in ("a = 1\r", "\n    b = 2\n    tot", "al = a + b\n"):
+                yield _stream(piece).content.split(b"data: [DONE]")[0]
+            pytest.fail("三行已经完整,不应等待下一个分块")
+
+    _upstream(monkeypatch, lambda request: httpx.Response(200, stream=Stream()))
+    result = asyncio.run(fim.complete(root, root / "shop" / "service.py", SERVICE, ""))
+    assert result["text"] == "a = 1\n    b = 2\n    total = a + b"
+
+
+def test_manual_completion_keeps_longer_block(root, monkeypatch):
+    block = "a = 1\n    b = 2\n    c = 3\n    return a + b + c"
+    _upstream(monkeypatch, lambda request: _stream(block))
+    result = asyncio.run(fim.complete(root, root / "shop" / "service.py", SERVICE, "", explicit=True))
+    assert result["text"] == block

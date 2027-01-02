@@ -58,13 +58,15 @@ function recall(uri: string, prefix: string, suffix: string): string | null {
   return null;
 }
 
-async function request(doc: Doc, uri: string, prefix: string, suffix: string, token: monaco.CancellationToken) {
+async function request(
+  doc: Doc, uri: string, prefix: string, suffix: string, explicit: boolean, token: monaco.CancellationToken,
+) {
   const abort = new AbortController();
   const cancel = token.onCancellationRequested(() => abort.abort());
   pending.add(abort);
   publish();
   try {
-    const result = await completeCode({ workspace: doc.workspace, path: doc.path, prefix, suffix }, abort.signal);
+    const result = await completeCode({ workspace: doc.workspace, path: doc.path, prefix, suffix, explicit }, abort.signal);
     if (abort.signal.aborted) return "";
     if (!result.ok) throw new Error(result.error || "补全失败");
     const text = result.text ?? "";
@@ -134,7 +136,7 @@ export function registerGhostText(docOf: (uri: monaco.Uri) => Doc | undefined): 
       let text = explicit ? null : recall(uri, prefix, suffix);
       if (text === null) {
         if (!explicit && Date.now() < pausedUntil) return empty;
-        text = await request(doc, uri, prefix, suffix, token);
+        text = await request(doc, uri, prefix, suffix, explicit, token);
       }
       if (!text || token.isCancellationRequested) return empty;
       return { items: [{ insertText: text, range: monaco.Range.fromPositions(position) }] };
@@ -182,6 +184,31 @@ export function addGhostActions(editor: monaco.editor.IStandaloneCodeEditor): vo
     },
   });
 
+  // 逐行接受后光标停在下一行行首。Monaco 默认把此时的 Tab 当缩进,
+  // 只在这次部分接受后让 Tab 接受剩余灰字,正常编辑时保留原有的缩进和片段跳转。
+  const afterLine = editor.createContextKey<boolean>("graphcodeAfterGhostLine", false);
+  const moved = editor.onDidChangeCursorPosition(() => afterLine.reset());
+  const visible = "editorTextFocus && !editorReadonly && inlineSuggestionVisible && !suggestWidgetVisible";
+  const acceptRest = editor.addAction({
+    id: "graphcode.acceptGhostRest",
+    label: "接受剩余 AI 灰字",
+    keybindings: [monaco.KeyCode.Tab],
+    precondition: visible + " && graphcodeAfterGhostLine && !editorTabMovesFocus && !inSnippetMode",
+    run: () => editor.trigger("ghost", "editor.action.inlineSuggest.commit", {}),
+  });
+
+  // 让 Monaco 保留未接受的灰字和撤销边界,逐行确认无需再次调用模型。
+  const acceptLine = editor.addAction({
+    id: "graphcode.acceptGhostLine",
+    label: "接受一行 AI 灰字",
+    keybindings: [monaco.KeyMod.Alt | monaco.KeyCode.Enter],
+    precondition: visible,
+    run: () => {
+      editor.trigger("ghost", "editor.action.inlineSuggest.acceptNextLine", {});
+      afterLine.set(editor.getPosition()?.column === 1);
+    },
+  });
+
   const manual = editor.addAction({
     id: "graphcode.triggerGhost",
     label: "AI 补全",
@@ -197,6 +224,9 @@ export function addGhostActions(editor: monaco.editor.IStandaloneCodeEditor): vo
   editor.onDidDispose(() => {
     insertion?.dispose();
     dismiss.dispose();
+    moved.dispose();
+    acceptRest.dispose();
+    acceptLine.dispose();
     manual.dispose();
   });
 }

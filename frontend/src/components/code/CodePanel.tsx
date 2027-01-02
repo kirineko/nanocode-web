@@ -950,6 +950,8 @@ export default function CodePanel(props: Props) {
                     <>
                       <dt>接受候选 / AI 灰字</dt>
                       <dd>Tab</dd>
+                      <dt>逐行接受 AI 灰字</dt>
+                      <dd>{IS_MAC ? "⌥" : "Alt+"}Enter</dd>
                     </>
                   )}
                   <dt>跳转到定义</dt>
@@ -1023,7 +1025,7 @@ export default function CodePanel(props: Props) {
                   ? `${ghost.error}(点击关闭)`
                   : [
                       `AI 灰字补全(${props.completion.model}):${props.completion.enabled ? "已开启" : "已关闭"},点击切换`,
-                      `Tab 优先接受列表候选，列表关闭后接受灰字 · ${IS_MAC ? "⌘" : "Ctrl+"}→ 接受一个词 · Esc 忽略 · ${IS_MAC ? "⌥" : "Alt+"}\\ 手动触发`,
+                      `Tab 优先接受列表候选，列表关闭后接受灰字 · ${IS_MAC ? "⌘" : "Ctrl+"}→ 接受一个词 · ${IS_MAC ? "⌥" : "Alt+"}Enter 接受一行 · Esc 忽略 · ${IS_MAC ? "⌥" : "Alt+"}\\ 手动触发`,
                     ].join("\n")
             }
           >

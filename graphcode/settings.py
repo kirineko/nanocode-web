@@ -341,7 +341,8 @@ FIM_CONTEXT_FILE_BYTES = 256 * 1024  # 只为提取签名,跳过大模块,限制
 FIM_IMPORT_CHARS = 1_000  # 窗口外的导入另给少量空间,避免大段导入挤掉光标附近代码
 FIM_LINE_TOKENS = 64  # 光标在行中间时只补这一行
 FIM_BLOCK_TOKENS = 192
-FIM_MAX_LINES = 12  # 灰字太长看不过来,也挡住下面的代码
+FIM_AUTO_LINES = 3  # 日常续写偏好两三行,遇到未闭合的语句时允许多等几行
+FIM_MAX_LINES = 12  # 手动补全和等待语句闭合时的硬上限,避免长灰字挡住后文
 FIM_TIMEOUT = 8.0
 # 这些文件里常是密钥,不发给云端;小写后用 fnmatch 匹配文件名
 FIM_SECRET_NAMES = (

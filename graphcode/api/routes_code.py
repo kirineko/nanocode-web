@@ -281,6 +281,7 @@ class CompleteBody(BaseModel):
     workspace: str = ""
     prefix: str
     suffix: str = ""
+    explicit: bool = False
 
 
 @router.post("/api/code/complete")
@@ -299,7 +300,7 @@ async def code_complete(body: CompleteBody, request: Request):
         return _fail(err)
     if fim.is_secret(target):
         return {"ok": True, "text": ""}
-    task = asyncio.create_task(fim.complete(root, target, body.prefix, body.suffix))
+    task = asyncio.create_task(fim.complete(root, target, body.prefix, body.suffix, explicit=body.explicit))
     while not task.done():
         await asyncio.wait({task}, timeout=0.05)
         if not task.done() and await request.is_disconnected():

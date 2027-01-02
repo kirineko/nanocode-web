@@ -614,7 +614,7 @@ export async function saveCompletion(
 
 /** 灰字补全。取消(用户又敲了字)时后端会连带中断对 DeepSeek 的请求 */
 export async function completeCode(
-  body: { workspace: string; path: string; prefix: string; suffix: string },
+  body: { workspace: string; path: string; prefix: string; suffix: string; explicit: boolean },
   signal: AbortSignal,
 ): Promise<{ ok: boolean; text?: string; disabled?: boolean; error?: string }> {
   const res = await apiFetch("/api/code/complete", {
