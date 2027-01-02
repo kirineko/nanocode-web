@@ -2,6 +2,7 @@
 
 import base64
 import os
+import shlex
 import sys
 import threading
 import time
@@ -155,28 +156,35 @@ def test_run_while_busy_is_refused(client, isolated):
 
 @pytest.mark.skipif(WINDOWS, reason="按 POSIX 进程组断言")
 def test_disconnect_kills_shell_and_foreground_job(client, isolated):
-    pidfile = Path(isolated["workspace"]) / "pid"
-    with connect(client, isolated["workspace"]) as socket:
-        until(socket, control="ready")
-        # 忽略 SIGHUP 的前台程序也要被收走
-        socket.send_json({
-            "type": "input",
-            "data": f"sh -c 'trap \"\" HUP; echo $$ > {pidfile}; exec sleep 30'\r",
-        })
+    import fcntl
+
+    # Linux 上父进程先退时,已经退出的孤儿可能仍有 PID。用内核释放的文件锁判断,
+    # 既不依赖 PID 1 何时回收僵尸,也不会在超时后误杀复用该 PID 的其他进程。
+    script = Path(isolated["workspace"]) / "hold.py"
+    script.write_text("""
+import fcntl, signal, time
+signal.signal(signal.SIGHUP, signal.SIG_IGN)
+with open(__file__) as lock:
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    print("lock-held", flush=True)
+    time.sleep(30)
+""", encoding="utf-8")
+    with script.open() as lock:
+        with connect(client, isolated["workspace"]) as socket:
+            until(socket, control="ready")
+            command = shlex.join([sys.executable, str(script)])
+            socket.send_json({"type": "input", "data": command + "\r"})
+            until(socket, b"lock-held")
+            with pytest.raises(BlockingIOError):
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         deadline = time.monotonic() + 10
-        while not pidfile.is_file() or not pidfile.read_text().strip():
-            assert time.monotonic() < deadline
-            time.sleep(0.05)
-    pid = int(pidfile.read_text())
-    deadline = time.monotonic() + 10
-    while time.monotonic() < deadline:
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
-            return
-        time.sleep(0.05)
-    os.kill(pid, 9)
-    raise AssertionError("前台任务没有随终端结束")
+        while time.monotonic() < deadline:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return
+            except BlockingIOError:
+                time.sleep(0.05)
+        pytest.fail("前台任务没有随终端结束")
 
 
 @pytest.mark.skipif(WINDOWS, reason="按 POSIX 进程组断言")
