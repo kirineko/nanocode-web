@@ -41,9 +41,10 @@ graphcode/
 │                   usage.py(上下文计量)、compact.py(压缩 + 摘要)、
 │                   tools/{files,shell,web,background,images}.py
 ├─ viewer/          代码查看器后端:files.py(目录树/读写与越界判定)、pyls.py(常驻 ty 语言服务器)
+├─ terminal/        网页终端:pty.py(登记/回收/选 shell)、posix.py 和 windows.py(伪终端)
 └─ api/             app.py(装配)、schemas.py、runtime.py(Session 表)、snapshot.py(读快照 + 流水转 turns)、
                     stream.py(NDJSON 响应)、worker.py(跑图 + 事件翻译 + 写流水 + 收尾)、
-                    routes_{chat,sessions,config,jobs,code}.py
+                    routes_{chat,sessions,config,jobs,code,terminal}.py
 
 frontend/src/
 ├─ App.tsx          页面装配(只连线)
@@ -56,7 +57,7 @@ frontend/src/
 ├─ components/      Sidebar、HeaderBar(含 Logo/审批开关/界面模式)、ChatArea(含 Markdown/思考块/工具卡/
 │                   精简模式的过程折叠块)、Composer、ConfigToggle + ConfigModal(配置弹窗)、
 │                   WorkspacePicker、ApprovalModal、ContextBar、JobsDrawer、Modal、icons、
-│                   CodeDock(右侧停靠区)、code/(懒加载的代码查看器:CodePanel、FileTree、QuickOpen、monaco.ts、theme.ts)
+│                   CodeDock(右侧停靠区)、code/(懒加载的代码查看器:CodePanel、FileTree、QuickOpen、TerminalPanel、terminals.ts、monaco.ts、theme.ts)
 └─ utils/           turns.ts(工具卡片状态变换)、exchanges.ts(精简模式分组)、workspace.ts(工作区归拢/时间格式)
 
 `graphcode` 命令(`graphcode/launch.py`)默认起 Web 服务。
@@ -741,6 +742,36 @@ ty 停止读 stdin 时，大文件的 didOpen 或 didChange 能填满管道，�
 - `register.all` 只带按视口请求的语义着色，整篇版本的 provider 从不被调用，要另外 import `semanticTokens/browser/documentSemanticTokens`。
 - 应用自己的 `.main` 类和 Monaco 补全行的 `.main` 撞名：`flex-direction: column` 让补全项的名字看不见，最大化时的 `.app.code-max .main` 还会把它整个藏掉。现在应用样式一律限定成 `.app > .main`、`.main > .header`、`svg.icon`。
 - 打开查看器后对话栏变窄：视口 ≤1600px 隐藏顶栏占用条的进度槽，≤1450px 只留 logo；≤900px 查看器盖住整页。面板窄于 560px 时文件树浮在代码上。
+
+## 网页终端(`graphcode/terminal/`)
+
+查看器底部的终端，让改代码和跑代码在一处。和 Agent 的 bash 工具无关：它是用户自己的交互 shell，不经过审批，也不进会话历史。
+
+### 生命周期
+
+一个 WebSocket 一个 shell，连接断开就结束进程。不做「断线重连 + 回放」：那样页面关掉后 shell 还在后台跑，用户看不见也关不掉。代价是刷新页面会结束终端。前端把 xterm 和连接放在组件外(`terminals.ts`)，收起面板、关掉查看器、切换工作区都不断开。同时最多 `TERMINAL_MAX=8` 个。
+
+关闭时和关掉系统终端窗口一样发 SIGHUP，`TERMINAL_STOP_TIMEOUT=1s` 后对 shell 和前台进程组补 SIGKILL。实测带着 `sleep 60` 按 Ctrl+C 停服务，0.3s 退出，无残留。踩过的坑：macOS 上 shell 已退出(或还没接管终端)时 `tcgetpgrp` 返回 0，而 `killpg(0, …)` 是发给自己这一组，第一版关一个已退出的终端会把服务进程一起杀掉。
+
+### 伪终端
+
+POSIX 用 `openpty`。控制终端由一个极小的中间解释器接管(`os.login_tty` 后 `execv`)，不用多线程进程里不安全的 `preexec_fn`。忽略的信号会穿过 exec 继承，要复位：Python 自己忽略 SIGPIPE(`yes | head` 会报 Broken pipe)，后台启动的服务忽略 SIGINT(终端里 Ctrl+C 失效)。Windows 用 ConPTY(`pywinpty`)，拿不到前台进程组，已有输入的终端不再接收新的「运行」命令，避免把命令送进上一个程序的 stdin；Windows 上还没有人工用过，靠类型检查和 CI 里的测试把关。
+
+### 传输与反压
+
+服务端发二进制帧(终端原始字节，拆开的 UTF-8 由 xterm 拼回)，控制消息走 JSON 文本帧。页面渲染完一段才回 `ack`，未确认超过 `TERMINAL_OUTPUT_HIGH=512KB` 就暂停读取，降到 128KB 再继续。程序写满终端缓冲后自然阻塞；不限的话 `yes` 会让浏览器内存暴涨，Ctrl+C 也要等积压渲染完才生效。
+
+启动队列和伪终端写入队列都按字节限制在 `TERMINAL_INPUT_MAX` (4 MiB)，超限只拒绝新到的一帧，保留先前输入。ConPTY 的同步写放在单独的写线程里，正在写的字节也计入上限。写时不持队列锁，否则程序不读 stdin 时连 WebSocket 的确认帧和断开都处理不了。输入超限、运行文件消失等错误带 `recoverable`，页面提示后保留连接。
+
+### Python 环境
+
+macOS 和 Linux 不能只改环境变量：登录 shell 的启动脚本会重排 PATH(`path_helper`、conda init)。做法同 VSCode，shell 起来后执行一次激活命令(venv 用 `source .../activate`，conda 用 `conda activate`，没做过 conda init 时退回改 PATH)，然后清屏。「就绪」按有过输出且安静 0.3s 判断，最多等 5s(本机登录 zsh 约 1.1s)；在这之前用户敲的字和「运行」命令排队，终端应答(ESC 开头)直接放行，免得提示符主题干等光标查询。Windows 直接改环境变量。
+
+「运行」直接用所选解释器的绝对路径，不指望 `python` 指向它；在 macOS 和 Linux 上还会检查前台进程组。但启动排队和命令刚写入时，前台可能仍是 shell，所以从接受请求起就标记忙碌。命令末尾追加 printf，让 shell 在程序返回后输出带随机串的 OSC 控制序列，收到才允许复用。回显中的转义文本不会触发它。中断导致标记没发出时，下一次运行会另开终端。
+
+### 访问控制
+
+浏览器不对 WebSocket 做同源限制，而原来的 `SecurityMiddleware` 只检查 HTTP。不补上的话任何网页都能连本机端口拿到 shell。现在握手走同样的 Host / Origin / token 检查，不通过回 403。浏览器给握手设不了请求头，token 放在子协议 `token.<base64url>` 里；不用查询参数，uvicorn 会把带查询串的 WebSocket 路径写进日志。`websockets` 列为直接依赖：uvicorn 自己不带任何 WebSocket 实现。
 
 ## 项目说明书(AGENTS.md)
 
@@ -1872,6 +1903,7 @@ Python 在 Ubuntu 和 Windows 上分别运行,前端在 Ubuntu 上独立构建�
 | `test_smoke.py` | 隔离本身:数据库/配置都在临时目录 |
 | `test_db_migrations.py` | schema 版本号(新库直接标 v1)、老库自动迁移并保留数据、迁移幂等、迁移失败整步回滚(DDL 也回滚)、来自未来的版本拒绝打开、迁移不产生 backups 目录 |
 | `test_security.py` | Host/Origin 校验(伪造 Host、跨站 POST、非本机 Host 无 Origin 均 403)、token 放行(头或 query)、vite dev 放行、静态资源和图片分开校验、`GRAPHCODE_INSECURE_API=1` 逃生门、启动 URL 带 token 且 token 不进日志 |
+| `test_terminal.py` | WebSocket 握手拒绝跨站与错误 token、真实 shell 输入输出与退出码、运行文件、忙碌时拒绝、断开回收前台任务、不向自己的进程组发信号、数量上限、激活命令 |
 | `test_observability.py` | 日志落到 `<DATA_DIR>/logs/graphcode.log` 并带 `[会话/run]` 前缀、幂等 setup、默认只收 INFO/终端只收 WARNING、`GRAPHCODE_LOG_LEVEL=debug` 放开、模型/工具/审批/压缩/HTTP 请求都在日志里留痕、**密钥与用户消息原文不进日志** |
 
 **取舍**:不追求行覆盖率,只钉「改错就会坏、手动复现很贵」的边界(路径守卫、工具配对、
